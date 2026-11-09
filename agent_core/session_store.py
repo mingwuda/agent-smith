@@ -44,6 +44,9 @@ def _decode_message_content(content: str) -> dict:
                 result["steps"] = payload["steps"]
             if "todo_list" in payload:
                 result["todo_list"] = payload["todo_list"]
+            # 本轮 token 累计（逐条展示用），旧消息无此字段则前端不显示
+            if "usage" in payload:
+                result["usage"] = payload["usage"]
             if result:
                 return result
     except (json.JSONDecodeError, ValueError):
@@ -355,6 +358,9 @@ def get_session_lite(user_id: str, session_id: str, limit: int = 20, offset: int
                 msg_meta["content"] = content_text
                 msg_meta["has_steps"] = bool(parsed.get("steps"))
                 msg_meta["has_todo"] = bool(parsed.get("todo_list"))
+                # 本轮 token 累计（前端在模型名·时间之后展示）；旧消息无此字段
+                if parsed.get("usage"):
+                    msg_meta["usage"] = parsed["usage"]
                 # 保留 content_preview 用于占位显示（侧边栏等场景）
                 msg_meta["content_preview"] = content_text[:120]
             messages.append(msg_meta)

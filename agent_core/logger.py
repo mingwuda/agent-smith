@@ -169,20 +169,48 @@ class DailyLogFileHandler(logging.FileHandler):
         self.stream = open(self.baseFilename, mode=self.mode, encoding=self.encoding)
 
     def _cleanup_old_logs(self) -> None:
-        """删除超过 retain_days 的旧日志文件。"""
+        """删除超过 retain_days 的旧日志文件。
+
+        覆盖三类:
+          1. 正常按天文件 agent.2026-07-22.log（从文件名取日期）
+          2. 无日期的历史残留 agent.log（旧格式，按 mtime 判断）
+          3. 归档文件 agent.log.removed-*（按 mtime 判断）
+
+        ponytail: 归档文件(带 .removed- 前缀)保留期比普通日志更长——
+        它们多为手动留档备查，只清理超过 retain_days*4（约 28 天）的，
+        避免刚归档的备查文件下次 rollover 就被误删。升级路径: 若要统一
+        生命周期，把归档文件也纳入 7 天即可（改下面 _RETAIN_FACTOR）。
+        """
         cutoff = date.today() - timedelta(days=self.retain_days)
-        pattern = f"{self.stem}.*{self.suffix}"
-        for f in self.log_dir.glob(pattern):
+        archive_cutoff = date.today() - timedelta(days=self.retain_days * 4)
+        # ponytail: glob 放宽为 stem.*（不强制 .log 结尾），才能同时覆盖
+        #   按天文件 agent.2026-07-22.log、裸残留 agent.log、归档 agent.log.removed-*
+        # 原模式 f"{stem}.*{suffix}" 只匹配带日期的按天文件，裸/归档文件永远漏网。
+        for f in self.log_dir.glob(f"{self.stem}.*"):
+            name = f.name
             try:
-                # 从文件名提取日期: agent.2026-07-22.log → 2026-07-22
-                name = f.name
-                # 去掉 stem 前缀和 suffix 后缀
+                # 归档文件 agent.log.removed-YYYYMMDDHHMMSS → 按 mtime 与更长保留期判断
+                if ".removed-" in name:
+                    mtime = date.fromtimestamp(f.stat().st_mtime)
+                    if mtime < archive_cutoff:
+                        f.unlink()
+                    continue
+
+                # 无日期历史残留（agent.log，stem 后直接跟 suffix）→ 按 mtime 判断
+                bare = name[len(self.stem):]
+                if bare == self.suffix:
+                    mtime = date.fromtimestamp(f.stat().st_mtime)
+                    if mtime < cutoff:
+                        f.unlink()
+                    continue
+
+                # 正常按天文件 agent.2026-07-22.log → 从文件名提取日期
                 date_str = name[len(self.stem) + 1:-len(self.suffix)]
                 file_date = date.fromisoformat(date_str)
                 if file_date < cutoff:
                     f.unlink()
             except (ValueError, IndexError, OSError):
-                # 文件名不符合预期格式，跳过
+                # 文件名不符合预期格式（如 stem.other.txt 混入），跳过
                 pass
 
     def close(self) -> None:

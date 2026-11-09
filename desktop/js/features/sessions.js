@@ -133,10 +133,10 @@ async function loadSessionMessages(sessionId, source, options = {}) {
           if (msg.timestamp && lastUserTs > 0) {
             try { botElapsed = new Date(msg.timestamp).getTime() - lastUserTs; } catch(e){}
           }
-          var placeholderEl = addBotMessagePlaceholder(content, msg.content_preview, botElapsed, sessionId, msgIndex, msg.model, msg.timestamp);
+          var placeholderEl = addBotMessagePlaceholder(content, msg.content_preview, botElapsed, sessionId, msgIndex, msg.model, msg.timestamp, msg.usage);
           if (placeholderEl) container.appendChild(placeholderEl);
         } else if (role === 'bot') {
-          addMessage(content || msg.content_preview || '', 'bot', msgIndex, { model: msg.model, timestamp: msg.timestamp });
+          addMessage(content || msg.content_preview || '', 'bot', msgIndex, { model: msg.model, timestamp: msg.timestamp, usage: msg.usage });
         } else {
           addMessage(content, role, msgIndex, { timestamp: msg.timestamp });
         }
@@ -168,7 +168,7 @@ async function loadSessionMessages(sessionId, source, options = {}) {
 }
 
 // 历史消息占位卡片（带步骤但尚未展开详情）
-function addBotMessagePlaceholder(content, contentPreview, elapsedMs, sessionId, messageIndex, model, timestamp) {
+function addBotMessagePlaceholder(content, contentPreview, elapsedMs, sessionId, messageIndex, model, timestamp, usage) {
   const container = document.getElementById('messages');
   _lastToolImageHtml = null;
   if (_currentTodoPanel && _currentTodoPanel.parentNode) {
@@ -216,7 +216,7 @@ function addBotMessagePlaceholder(content, contentPreview, elapsedMs, sessionId,
     attachFeedbackBar(ans);
     // ponytail: 折叠态占位创建时就附加模型名+回复时间到 👍👎 之后，
     // 否则刷新后（默认折叠）👍👎 后面是空的（此前只有展开时才补 meta）。
-    if (model || timestamp) appendMetaLine(ans, model || '', timestamp || '');
+    if (model || timestamp || usage) appendMetaLine(ans, model || '', timestamp || '', usage || null);
     responseCard.appendChild(ans);
     currentBotMsgEl = ans;
   }
@@ -327,7 +327,7 @@ async function expandBotMessagePlaceholder(responseCard, sessionId, messageIndex
     // ponytail: 回放 has_steps 卡片的模型名+回复时间与 ✓/✗（👍/👎）同行显示。
     // streaming.js done 分支在回放（_isReplaying）时会跳过 appendMetaLine，故在此手动补挂，
     // 与无 steps 回放消息、实时流式的行为保持一致。
-    if (msg.model || msg.timestamp) appendMetaLine(ans, msg.model || '', msg.timestamp || '');
+    if (msg.model || msg.timestamp || msg.usage) appendMetaLine(ans, msg.model || '', msg.timestamp || '', msg.usage || null);
     currentBotMsgEl = ans;
     responseCard.appendChild(ans);
 
@@ -1054,7 +1054,7 @@ async function _loadOlderMessages() {
           const prevUser = _msgHistory.length > 0 ? new Date(_msgHistory[_msgHistory.length - 1]).getTime() : 0;
           try { botElapsed = new Date(msg.timestamp).getTime() - prevUser; } catch(e){}
         }
-        newEl = addBotMessagePlaceholder(content, msg.content_preview, botElapsed, sessionId, msgIndex, msg.model, msg.timestamp);
+        newEl = addBotMessagePlaceholder(content, msg.content_preview, botElapsed, sessionId, msgIndex, msg.model, msg.timestamp, msg.usage);
       } else if (role === 'bot') {
         newEl = addMessage(content || msg.content_preview || '', 'bot', msgIndex);
       } else {

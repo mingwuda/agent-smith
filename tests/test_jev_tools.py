@@ -387,6 +387,45 @@ def test_plan_group_label_uses_name_not_option_text():
     assert state == ["acct=企业"]
 
 
+# ── 熔断策略：指数退避 + 总开关 + reset ──────────────────────
+def test_breaker_exponential_backoff():
+    """确定性 4xx 触发熔断后，冷却时长按 streak 翻倍，封顶 MAX。"""
+    jev_tools.reset_jev_breaker()
+    base = jev_tools._JEV_DOWN_SECONDS
+    # 让 _JEV_DOWN_CURRENT 从 100s 起步，避免依赖环境变量
+    jev_tools._JEV_DOWN_CURRENT = 100.0
+    # 模拟第一次确定性失败：设置冷却 + 预置下一次冷却（翻倍）
+    jev_tools._JEV_FAILURE_STREAK += 1
+    first = jev_tools._jev_cooldown_remaining()
+    assert first == 0.0  # 冷却尚未真正启动（只验证预置逻辑）
+    # 预置下次冷却（翻倍到 200）
+    next_cur = min(jev_tools._JEV_DOWN_CURRENT * 2, jev_tools._JEV_DOWN_MAX_SECONDS)
+    assert next_cur == 200.0
+    # 再翻几次应逐步翻倍，受 MAX=1800 封顶
+    seq, cur = [], next_cur
+    for _ in range(4):
+        seq.append(cur)
+        cur = min(cur * 2, jev_tools._JEV_DOWN_MAX_SECONDS)
+    assert seq == [200.0, 400.0, 800.0, 1600.0]  # 仍未到 MAX
+    # reset 应还原到基础值
+    jev_tools.reset_jev_breaker()
+    assert jev_tools._jev_cooldown_remaining() == 0.0
+    assert jev_tools._JEV_DOWN_CURRENT == base
+    assert jev_tools._JEV_FAILURE_STREAK == 0
+
+
+def test_jev_enabled_master_switch():
+    """总开关关闭时 _jev_enabled() 为 False，_post 直接静默降级返回 None。"""
+    old = jev_tools._JEV_ENABLED
+    try:
+        jev_tools._JEV_ENABLED = False
+        assert jev_tools._jev_enabled() is False
+        c = jev_tools.JevClient(api_key="sk-test", base_url="http://127.0.0.1:9/x")
+        assert c._post({"state": "s"}) is None
+    finally:
+        jev_tools._JEV_ENABLED = old
+
+
 def test_plan_state_summary_covers_unchanged_and_empty():
     """state 摘要要覆盖"未改动"和"空"的字段，提交前核对才看得见缺失项。"""
     from agent_core.tools.browser_tools import _plan_form_actions

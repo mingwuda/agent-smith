@@ -42,6 +42,8 @@ class SettingsRequest(BaseModel):
     api_timeout_seconds: float = 120.0
     api_host_ips: str = ""
     context_window_tokens: int = 0
+    # 全局压缩触发阈值比例（占窗口比例，0~1）。0 = 自动（回落 per-model 策略 / COMPACTION_RATIO）。
+    compaction_ratio: float = 0.0
     tavily_search_enabled: bool = False
     tavily_api_key: str = ""
     tavily_search_url: str = "https://api.tavily.com/search"
@@ -247,6 +249,11 @@ def save_settings(req: SettingsRequest, request: Request):
     cfg.llm_hard_timeout_seconds = max(30.0, float(req.llm_hard_timeout_seconds or 600.0))
     cfg.api_host_ips = req.api_host_ips or cfg.api_host_ips
     cfg.context_window_tokens = max(0, int(req.context_window_tokens or 0))
+    try:
+        cr = float(req.compaction_ratio or 0)
+        cfg.compaction_ratio = cr if 0 < cr <= 0.95 else 0.0
+    except (ValueError, TypeError):
+        cfg.compaction_ratio = 0.0
     # 审核模型：仅在显式提交时更新，避免未提交此字段的请求（如 quickSwitch）清空
     if req.review_provider_id is not None:
         cfg.review_provider_id = req.review_provider_id
@@ -299,6 +306,10 @@ def save_settings(req: SettingsRequest, request: Request):
         os.environ["AGENT_CONTEXT_WINDOW_TOKENS"] = str(cfg.context_window_tokens)
     else:
         os.environ.pop("AGENT_CONTEXT_WINDOW_TOKENS", None)
+    if cfg.compaction_ratio:
+        os.environ["AGENT_COMPACTION_RATIO"] = str(cfg.compaction_ratio)
+    else:
+        os.environ.pop("AGENT_COMPACTION_RATIO", None)
     os.environ["TAVILY_SEARCH_ENABLED"] = "1" if cfg.tavily_search_enabled else "0"
     if cfg.tavily_api_key:
         os.environ["TAVILY_API_KEY"] = cfg.tavily_api_key

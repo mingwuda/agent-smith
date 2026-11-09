@@ -87,6 +87,9 @@ class AgentConfig:
     llm_rate_limit_max_retries: int = 3
     api_host_ips: str = ""
     context_window_tokens: int = 0
+    # 全局压缩触发阈值比例（占上下文窗口比例）。0 = 自动（回落 context_manager.COMPACTION_RATIO 或 per-model 策略）。
+    # per-model 策略（context_manager.MODEL_COMPACTION_POLICIES）优先于该全局值。
+    compaction_ratio: float = 0.0
     tavily_search_enabled: bool = False
     tavily_api_key: str = ""
     tavily_search_url: str = "https://api.tavily.com/search"
@@ -221,6 +224,7 @@ class AgentConfig:
             "AGENT_LLM_RATE_LIMIT_MAX_RETRIES": ("llm_rate_limit_max_retries", int),
             "AGENT_API_HOST_IPS": ("api_host_ips", str),
             "AGENT_CONTEXT_WINDOW_TOKENS": ("context_window_tokens", int),
+            "AGENT_COMPACTION_RATIO": ("compaction_ratio", float),
             "TAVILY_SEARCH_ENABLED": ("tavily_search_enabled", _env_bool),
             "TAVILY_API_KEY": ("tavily_api_key", str),
             "TAVILY_SEARCH_URL": ("tavily_search_url", str),
@@ -247,6 +251,12 @@ class AgentConfig:
         config.api_max_retries = max(0, int(config.api_max_retries or 0))
         config.api_timeout_seconds = max(60.0, float(config.api_timeout_seconds or 120.0))
         config.context_window_tokens = max(0, int(config.context_window_tokens or 0))
+        # 压缩阈值比例：0=自动；合法区间 (0, 0.95]，越界则回落 0（自动）
+        try:
+            cr = float(config.compaction_ratio or 0)
+            config.compaction_ratio = cr if 0 < cr <= 0.95 else 0.0
+        except (ValueError, TypeError):
+            config.compaction_ratio = 0.0
         
         # 3. 填充默认值
         if not config.skills_dir:
@@ -448,6 +458,7 @@ class AgentConfig:
             "llm_rate_limit_max_retries": self.llm_rate_limit_max_retries,
             "api_host_ips": self.api_host_ips,
             "context_window_tokens": self.context_window_tokens,
+            "compaction_ratio": self.compaction_ratio,
             "tavily_search_enabled": self.tavily_search_enabled,
             "tavily_api_key": self.tavily_api_key,
             "tavily_search_url": self.tavily_search_url,
@@ -516,6 +527,7 @@ class AgentConfig:
             "llm_rate_limit_max_retries": self.llm_rate_limit_max_retries,
             "api_host_ips": self.api_host_ips,
             "context_window_tokens": self.context_window_tokens,
+            "compaction_ratio": self.compaction_ratio,
             "tavily_search_enabled": bool(self.tavily_search_enabled),
             "tavily_api_key_configured": bool(tavily_key),
             "tavily_api_key_preview": tavily_key[:8] + "..." if len(tavily_key) > 8 else ("已设置" if tavily_key else "未设置"),

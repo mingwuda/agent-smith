@@ -596,6 +596,7 @@ async def _drive_agent_stream(
     get_inbox_manager().restore(uid, session_id)  # 刷新/重启后恢复未消费的干预消息
     final_content = ""
     error_content = ""
+    turn_usage = None   # 本轮 token 累计（done 事件携带），用于落历史 + 前端逐条展示
     forwarded_terminal_event = False
     _turn_flushed = False   # next_turn 桶是否已在本轮结束后落历史（防重复）
 
@@ -649,6 +650,7 @@ async def _drive_agent_stream(
                     elif data.get("type") == "done":
                         # 拦截原始 done（仅记录 content），终态段统一构造并下发最终 done，避免双发
                         final_content = data.get("content", "")
+                        turn_usage = data.get("usage") or None
                         forwarded_terminal_event = True
                         continue
                     # ponytail: 其余事件（tool/result/thought/...）统一 publish 到下方
@@ -672,8 +674,8 @@ async def _drive_agent_stream(
             if final_content:
                 final_content = _strip_screenshot_urls(final_content)
                 final_content = _append_artifact_links(final_content, uid, artifact_paths)
-                _save_assistant_result(uid, session_id, req.message, final_content, collected_steps, collected_todo_list, model=effective_model)
-                hub.publish(f"data: {json.dumps({'type': 'done', 'content': final_content, 'model': effective_model}, ensure_ascii=False)}\n\n")
+                _save_assistant_result(uid, session_id, req.message, final_content, collected_steps, collected_todo_list, model=effective_model, usage=turn_usage)
+                hub.publish(f"data: {json.dumps({'type': 'done', 'content': final_content, 'model': effective_model, 'usage': turn_usage}, ensure_ascii=False)}\n\n")
             elif error_content:
                 _save_assistant_result(uid, session_id, req.message, "❌ " + error_content, collected_steps, collected_todo_list, model=effective_model)
             elif artifact_paths:

@@ -698,6 +698,12 @@ def _format_shell_result(raw_output: str, returncode: int, elapsed: float, _ws, 
     if returncode in (126, 127):
         reason = "命令不存在" if returncode == 127 else "命令不可执行（权限不足）"
         mark = f"❌ 命令未执行 (exit code: {returncode}: {reason}, 耗时: {elapsed:.1f}s)"
+        if returncode == 127:
+            # 把 127 从「裸失败码」引导为「可修正指令」：从输出挑出缺失命令名，
+            # 提示改用已存在的替代（如 python→python3），减少模型盲试重试浪费 token。
+            missing = _extract_missing_command(raw_output)
+            if missing:
+                mark += f"\n{_missing_command_hint(missing, raw_output)}"
     elif returncode != 0:
         mark = f"✅ 命令已执行 (exit code: {returncode}, 耗时: {elapsed:.1f}s)"
     elif not raw_output.strip():
@@ -712,6 +718,47 @@ def _format_shell_result(raw_output: str, returncode: int, elapsed: float, _ws, 
         + _truncate(raw_output)
     )
     return summary
+
+
+def _extract_missing_command(output: str) -> str:
+    """从 shell 输出里挑出「command not found」缺失的命令名。
+
+    典型形态（取「command not found」前紧邻的冒号分隔段）：
+      ``bash: python: command not found``        → python
+      ``bash: line 1: pip: command not found``   → pip（跳过 shell 名/行号段）
+      ``zsh: foo: command not found``            → foo
+    只取含 ``command not found`` 的报错行，避免误吞用户 echo 的自由文本。
+    返回命令名（小写）或空串。
+    """
+    import re
+    for line in output.splitlines():
+        if "command not found" not in line:
+            continue
+        # 取「command not found」前最近的一个 ``name:`` 段。跳过 shell 名（bash/zsh/sh）
+        # 与行号段（line 1）等前缀，命令名是紧邻报错短语的那个。
+        m = re.search(r"([A-Za-z_][\w.-]*)\s*:\s*command not found", line)
+        if not m:
+            continue
+        name = m.group(1).lower()
+        if name in ("bash", "zsh", "sh", "dash"):
+            continue
+        return name
+    return ""
+
+
+# 已知「缺失命令 → 可修正替代」映射，减少模型盲试。
+_MISSING_CMD_HINTS = {
+    "python": "python3",
+    "pip": "pip3 / python3 -m pip",
+}
+
+
+def _missing_command_hint(cmd: str, output: str) -> str:
+    """针对缺失命令生成可修正引导；无已知替代时给通用提示。"""
+    alt = _MISSING_CMD_HINTS.get(cmd)
+    if alt:
+        return f"💡 本机缺少 `{'/'.join(alt.split())}`，请改用 `{alt.split()[0]}`（本机只挂了 python3）后重试。"
+    return f"💡 命令 `{cmd}` 在本机不存在，请先用 `which {cmd}` 确认，或改用已安装的替代命令。"
 
 
 def _truncate(text: str) -> str:

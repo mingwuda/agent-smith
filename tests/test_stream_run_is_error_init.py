@@ -55,3 +55,21 @@ def test_tool_end_branch_initializes_is_error_unconditionally():
 
     # 无条件读取点必须存在（读取方依赖上面的初始化）
     assert '"error": is_error' in src, "tool_result 事件的 error 字段应读取 is_error"
+
+
+def test_tool_result_full_sent_for_every_tool():
+    """tool_result 事件必须对【所有】工具下发 result_full（曾只限 run_python）。
+
+    此前 `result_full` 被 `if tool_name == "run_python"` 限定，run_shell / read_file /
+    git 等工具的用户侧只能看到 400 字符摘要，而模型侧本来看到最多 20000 字符
+    （各工具 _MAX_OUTPUT_CHARS）。用户无法核对 agent 的依据。
+
+    源码级哨兵：谁再把 result_full 变成条件下发，CI 立刻红。
+    """
+    src = _stream_run_source()
+    assert '"result_full": full_output' in src, (
+        "tool_result 应无条件下发 result_full=full_output"
+    )
+    assert 'full_output if tool_name == "run_python"' not in src, (
+        "result_full 不应再按工具名条件下发（会让其它工具的用户侧只剩 400 字符）"
+    )

@@ -767,7 +767,21 @@ class AgentRunMixin:
         step_count = len(ocr_sink)
         in_tool_call = False        # 当前是否正在产生工具调用
         usage_recorded = False
+        # 本轮（整轮任务，含多次 LLM 调用）token 累计，随 done 事件下发给前端做逐条展示
+        turn_input_tokens = 0
+        turn_output_tokens = 0
+        turn_cached_tokens = 0
         running_tools: dict[str, dict] = {}   # run_id -> {name, step, started_at}
+
+        def _with_usage(done_data: dict) -> dict:
+            """给 done 事件挂上本轮 token 累计；无数据时不挂（前端据此不显示用量）。"""
+            if turn_input_tokens or turn_output_tokens:
+                done_data["usage"] = {
+                    "input_tokens": turn_input_tokens,
+                    "output_tokens": turn_output_tokens,
+                    "cached_tokens": turn_cached_tokens,
+                }
+            return done_data
         last_progress_at = 0.0
         cancelled = False
         loop_guard_triggered = False
@@ -991,7 +1005,7 @@ class AgentRunMixin:
                             final_buffer = await _synthesize_guard_summary(
                                 self, run_config, _subagent_results, final_buffer
                             )
-                            done_data = {"type": "done", "content": final_buffer}
+                            done_data = _with_usage({"type": "done", "content": final_buffer})
                             if current_todo_list:
                                 done_data["todo_list"] = current_todo_list
                             _done_yielded = True
@@ -1149,7 +1163,7 @@ class AgentRunMixin:
                             final_buffer = await _synthesize_guard_summary(
                                 self, run_config, _subagent_results, final_buffer
                             )
-                            done_data = {"type": "done", "content": final_buffer}
+                            done_data = _with_usage({"type": "done", "content": final_buffer})
                             if current_todo_list:
                                 done_data["todo_list"] = current_todo_list
                             _done_yielded = True
@@ -1428,7 +1442,12 @@ class AgentRunMixin:
                         "tool": tool_name,
                         "step": step_for_tool,
                         "result": _truncate(output_str, 400),
-                        "result_full": full_output if tool_name == "run_python" else "",
+                        # 完整结果一律下发（不再只限 run_python）：用户需要核对 agent 的依据，
+                        # 而模型侧本来就能看到最多 20000 字符（各工具自身 _MAX_OUTPUT_CHARS），
+                        # UI 只给 400 会让「模型看到 50 倍于用户」。
+                        # ponytail: 天花板是流日志体积——长会话每步多约 20KB jsonl；
+                        # 若日后成为负担，改成前端按需拉 /tool-result?run_id= 即可。
+                        "result_full": full_output,
                         "error": is_error,
                         "status": _tool_status,
                         "error_kind": error_kind,
@@ -1530,13 +1549,16 @@ class AgentRunMixin:
                         final_buffer = await _synthesize_guard_summary(
                             self, run_config, _subagent_results, final_buffer
                         )
-                        yield _sse({"type": "done", "content": final_buffer})
+                        yield _sse(_with_usage({"type": "done", "content": final_buffer}))
                         break
                 elif kind == "on_chat_model_end" and node == "agent":
                     # fix #1: 调用正常结束 → 清除在飞标记，硬超时计时钟失效
                     llm_call_in_flight = False
                     output = event.get("data", {}).get("output")
                     input_tok, output_tok, cached_tok = _extract_usage_tokens(output)
+                    turn_input_tokens += input_tok
+                    turn_output_tokens += output_tok
+                    turn_cached_tokens += cached_tok
                     run_id = event.get("run_id", "")[:12]
 
                     # 记录 LLM 响应摘要
@@ -1612,7 +1634,7 @@ class AgentRunMixin:
                         )
                 except Exception:
                     pass
-                done_data = {"type": "done", "content": final_buffer}
+                done_data = _with_usage({"type": "done", "content": final_buffer})
                 if current_todo_list:
                     done_data["todo_list"] = current_todo_list
                 yield _sse(done_data)

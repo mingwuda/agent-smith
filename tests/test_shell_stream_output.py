@@ -126,6 +126,31 @@ def test_next_run_clears_previous_residue():
 
 # ── 末尾 '| tail -N' 管道剥离（实时输出被 tail 全缓冲掐死的修复）──
 
+def test_missing_command_extracted():
+    """从 127 报错里提取缺失命令名，跳过 shell 名/行号前缀。"""
+    from tools.shell_tools import _extract_missing_command as ex
+    assert ex("bash: line 1: python: command not found") == "python"
+    assert ex("bash: pip: command not found") == "pip"
+    assert ex("zsh: foo: command not found") == "foo"
+    assert ex("sh: node: command not found") == "node"
+    # 非报错行 / 无「command not found」→ 不提取
+    assert ex("some echo no error") == ""
+    assert ex("") == ""
+
+
+def test_exit_127_adds_missing_command_hint():
+    """127 且能识别出缺失命令时，输出应追加可修正引导（python→python3）。"""
+    from tools.shell_tools import _format_shell_result as fmt
+    out = fmt("bash: line 1: python: command not found", 127, 0.1, _ws=None, before_files={})
+    assert "命令未执行 (exit code: 127" in out
+    assert "python3" in out
+    # 126/非 127 不追加缺失命令引导
+    out26 = fmt("some output", 126, 0.1, _ws=None, before_files={})
+    assert "命令不可执行" in out26
+    out_ok = fmt("hello", 0, 0.1, _ws=None, before_files={})
+    assert "命令未执行" not in out_ok
+
+
 def test_strip_tail_pipe_basic():
     """剥离命令末尾的 '2>&1 | tail -N' 管道段（2>&1 属于命令本体，保留）。"""
     assert _strip_tail_pipe("docker run --rm foo bash /x.sh 2>&1 | tail -15") == "docker run --rm foo bash /x.sh 2>&1"

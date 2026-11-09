@@ -112,7 +112,7 @@ def _request_effective_model(model_override: str = "", provider_override: str = 
     return _current_model_name()
 
 
-def _save_assistant_result(uid: str, session_id: str, user_message: str, result: str, steps: Optional[list[dict]] = None, todo_list: Optional[dict] = None, model: str = ""):
+def _save_assistant_result(uid: str, session_id: str, user_message: str, result: str, steps: Optional[list[dict]] = None, todo_list: Optional[dict] = None, model: str = "", usage: Optional[dict] = None):
     # ── 写边界守卫：失败请求不落脏 assistant 消息 ─────────────────────────
     # 根因：agent.py 失败路径把 "❌ " + error_content 当 assistant 落盘 →
     # 下轮 session_messages_to_langchain 把它转成 AIMessage 回灌 LLM →
@@ -125,12 +125,14 @@ def _save_assistant_result(uid: str, session_id: str, user_message: str, result:
     # 存储前剥离历史浏览器截图引用，防止旧截图 URL 持久化到 session store
     result = _strip_screenshot_urls(result)
     content = result
-    if steps or todo_list:
+    if steps or todo_list or usage:
         payload = {"text": result}
         if steps:
             payload["steps"] = steps
         if todo_list:
             payload["todo_list"] = todo_list
+        if usage:
+            payload["usage"] = usage
         content = json.dumps(payload, ensure_ascii=False)
     session_store.add_message(uid, session_id, "assistant", content, model=model or _current_model_name())
     title = user_message[:30] + ("..." if len(user_message) > 30 else "")

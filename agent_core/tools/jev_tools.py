@@ -48,8 +48,21 @@ DEFAULT_RETRIES = 1           # 瞬时失败重试次数
 # （shell 门控 / loop_guard / 验证码二次校验）都共用 _post，因此在这里统一熔断。
 # 只有「确定性失败」（HTTP 4xx，如 451 法务封锁、401 鉴权失败）才熔断；
 # 超时 / 连接错误等单次瞬时异常只做本次降级，不影响后续调用。
+# 指数退避：确定性 4xx 冷却时长逐次翻倍（300s→600s→...），到上限封顶。
+# 实测 451 是持续性故障（法务封锁），固定 300s 到期后仍反复撞 451，近 3 天累计 221 次
+# 熔断 —— 越撞越频繁。指数退避让冷却期随失败次数拉长，减少无谓探测。
 _JEV_DOWN_UNTIL = 0.0
 _JEV_DOWN_SECONDS = float(os.getenv("JEV_DOWN_SECONDS", "300"))
+_JEV_DOWN_MAX_SECONDS = float(os.getenv("JEV_DOWN_MAX_SECONDS", "1800"))
+_JEV_DOWN_CURRENT = _JEV_DOWN_SECONDS          # 本轮熔断使用的冷却时长
+_JEV_FAILURE_STREAK = 0                        # 连续确定性失败次数（驱动指数退避）
+# 总开关：显式设为 "0" 时，Jev 整体静默关闭（挂关键路径的调用直接降级，避免每次任务白撞 451）。
+_JEV_ENABLED = os.getenv("JEV_ENABLED", "1") not in ("0", "false", "False")
+
+
+def _jev_enabled() -> bool:
+    """Jev 是否启用（供测试与「长期不可用时整体关闭」场景使用）。"""
+    return _JEV_ENABLED
 
 
 def _jev_cooldown_remaining() -> float:
@@ -59,8 +72,10 @@ def _jev_cooldown_remaining() -> float:
 
 def reset_jev_breaker() -> None:
     """清除熔断状态（供测试与「服务恢复后立即重试」场景使用）。"""
-    global _JEV_DOWN_UNTIL
+    global _JEV_DOWN_UNTIL, _JEV_DOWN_CURRENT, _JEV_FAILURE_STREAK
     _JEV_DOWN_UNTIL = 0.0
+    _JEV_DOWN_CURRENT = _JEV_DOWN_SECONDS
+    _JEV_FAILURE_STREAK = 0
 
 # 从环境读取 key（与 agent_core/config.py 的 env 映射保持一致）
 _ENV_KEY = "TYPESAFE_API_KEY"
@@ -82,7 +97,11 @@ class JevClient:
 
     def _post(self, payload: dict) -> Optional[dict]:
         """发送请求并解析响应。失败返回 None。"""
-        global _JEV_DOWN_UNTIL
+        global _JEV_DOWN_UNTIL, _JEV_DOWN_CURRENT, _JEV_FAILURE_STREAK
+        # 总开关关闭：整体静默降级（长期 451 场景下避免每次任务白撞一次再熔断）。
+        if not _jev_enabled():
+            logger.debug("Jev: 已整体关闭（JEV_ENABLED=0），跳过")
+            return None
         if not self.api_key:
             logger.debug("Jev: 未配置 TYPESAFE_API_KEY，跳过")
             return None
@@ -110,11 +129,18 @@ class JevClient:
                 last_err = e
                 # 鉴权/参数错误等确定性失败不重试；瞬时（5xx/限流）重试
                 if e.code < 500:
-                    # 确定性失败 → 熔断，后续调用不再逐个付超时/连接成本
-                    _JEV_DOWN_UNTIL = time.time() + _JEV_DOWN_SECONDS
+                    # 确定性失败 → 熔断，后续调用不再逐个付超时/连接成本。
+                    # 指数退避：连续失败越多，冷却越久（_JEV_DOWN_CURRENT 逐次翻倍，封顶 MAX），
+                    # 避免持续性 451 到期后反复白撞。
+                    _JEV_DOWN_UNTIL = time.time() + _JEV_DOWN_CURRENT
+                    _JEV_FAILURE_STREAK += 1
                     logger.warning(
-                        "Jev: HTTP %s %s —— 熔断 %.0fs（期间静默降级，不再逐条探测）",
-                        e.code, e.reason, _JEV_DOWN_SECONDS,
+                        "Jev: HTTP %s %s —— 熔断 %.0fs（第 %d 次确定性失败，期间静默降级）",
+                        e.code, e.reason, _JEV_DOWN_CURRENT, _JEV_FAILURE_STREAK,
+                    )
+                    # 为下次熔断预置更长的冷却（本次失败已计入 streak）
+                    _JEV_DOWN_CURRENT = min(
+                        _JEV_DOWN_CURRENT * 2, _JEV_DOWN_MAX_SECONDS
                     )
                     return None
             except Exception as e:

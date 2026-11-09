@@ -576,10 +576,18 @@ body[data-theme="dark"] .chat-tab:hover { background:rgba(255,255,255,.05); }
   }
   .reasoning-block .reasoning-header {
     display: flex; align-items: center; gap: 6px;
-    padding: 7px 12px; cursor: default; user-select: none;
+    padding: 7px 12px; cursor: pointer; user-select: none;
     font-size: 12px; font-weight: 600; color: #6d4fc4;
     background: #efeafb;
   }
+  /* 思考块折叠：点 header 收起/展开（事件委托见 streaming.js），▾ 指示当前状态 */
+  .reasoning-block .reasoning-header::after {
+    content: '\25BE'; font-size: 10px; opacity: .55; transition: transform .15s;
+  }
+  .reasoning-block.collapsed .reasoning-header::after { transform: rotate(-90deg); }
+  .reasoning-block.collapsed .reasoning-content { display: none; }
+  /* thought-block 的内容是已渲染的 markdown HTML，不保留源码空白（否则块之间出现空行） */
+  .reasoning-block.thought-block .reasoning-content { white-space: normal; }
   .reasoning-block .reasoning-state {
     margin-left: auto; font-weight: 400; font-size: 11px; color: #9b87d4;
   }

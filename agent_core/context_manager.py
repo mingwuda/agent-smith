@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import uuid
 from dataclasses import dataclass, field
 from typing import Iterable, Optional
@@ -36,6 +37,20 @@ RECENT_MAX_MESSAGES = 24         # 最近轮 verbatim 上限（约等于「最�
 SUMMARY_MAX_CHARS = 6000         # 摘要文本安全上限（分层后实际远小于此）
 
 
+def _global_compaction_ratio() -> float:
+    """全局压缩触发阈值比例：优先读环境变量 AGENT_COMPACTION_RATIO（设置页可配），
+    未设置/非法时回落模块默认 COMPACTION_RATIO。per-model 策略仍优先于该全局值。"""
+    raw = os.getenv("AGENT_COMPACTION_RATIO", "").strip()
+    if raw:
+        try:
+            val = float(raw)
+            if 0 < val <= 0.95:
+                return val
+        except (ValueError, TypeError):
+            pass
+    return COMPACTION_RATIO
+
+
 @dataclass
 class CompactionPolicy:
     """单个模型的压缩策略（参考 dsh-compaction 的 modelPolicies 语义）。
@@ -61,6 +76,7 @@ MODEL_COMPACTION_POLICIES: dict[str, CompactionPolicy] = {
     "qwen-long": CompactionPolicy(threshold_ratio=0.85),
     "mimo-v2.5-pro": CompactionPolicy(threshold_ratio=0.85),
     "gpt-4.1": CompactionPolicy(threshold_ratio=0.85),
+    "agnes": CompactionPolicy(threshold_ratio=0.85),
     # 常规窗口模型：保持默认 0.4，但显式声明供配置参考
     "deepseek-chat": CompactionPolicy(),
     "qwen-plus": CompactionPolicy(),
@@ -169,8 +185,8 @@ def compaction_threshold_tokens(model: str, configured: int = 0) -> int:
 
 
 def _threshold_ratio_for(model: str) -> float:
-    """返回模型的触发阈值比例（per-model 策略优先，否则全局 COMPACTION_RATIO）。"""
-    return resolve_compaction_policy(model).threshold_ratio or COMPACTION_RATIO
+    """返回模型的触发阈值比例（per-model 策略优先，否则全局 _global_compaction_ratio()）。"""
+    return resolve_compaction_policy(model).threshold_ratio or _global_compaction_ratio()
 
 
 def _retain_tokens_for(model: str, threshold: int) -> int:

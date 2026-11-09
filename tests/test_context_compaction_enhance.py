@@ -195,6 +195,8 @@ def test_resolve_compaction_policy_per_model():
     assert CM.resolve_compaction_policy("qwen-long").threshold_ratio == 0.85
     assert CM.resolve_compaction_policy("qwen-long-latest").threshold_ratio == 0.85
     assert CM.resolve_compaction_policy("gpt-4.1").threshold_ratio == 0.85
+    # agnes 系列（当前生产主力）也按超大窗口策略，避免阈值 0.4 导致过度压缩
+    assert CM.resolve_compaction_policy("agnes-3.0-flash").threshold_ratio == 0.85
     # 未命中 → 默认 None（回落 COMPACTION_RATIO=0.4）
     assert CM.resolve_compaction_policy("gpt-4o").threshold_ratio is None
     assert CM.resolve_compaction_policy("my-custom-model").threshold_ratio is None
@@ -212,3 +214,29 @@ def test_compaction_threshold_uses_policy():
 def test_compaction_retain_follows_policy_default():
     # 未配 retain 时用默认 RECENT_BUDGET_RATIO=0.5 × threshold
     assert CM._retain_tokens_for("gpt-4o", 1000) == 500
+
+
+def test_global_compaction_ratio_env(tmp_path, monkeypatch):
+    """设置页可调「压缩触发阈值」：env AGENT_COMPACTION_RATIO 覆盖无策略模型的全局比例。
+
+    - 未设/非法 → 回落默认 COMPACTION_RATIO
+    - 合法值 → 无策略模型按该值；per-model 策略仍优先（不被 env 覆盖）
+    """
+    import os
+    # 清理
+    monkeypatch.delenv("AGENT_COMPACTION_RATIO", raising=False)
+    assert CM._global_compaction_ratio() == CM.COMPACTION_RATIO
+
+    monkeypatch.setenv("AGENT_COMPACTION_RATIO", "0.5")
+    assert CM._global_compaction_ratio() == 0.5
+    # 无策略模型随 env 变
+    assert CM.compaction_threshold_tokens("gpt-4o", 10000) == 5000  # 0.5 × 10000
+    # per-model 策略（qwen-long 0.85）优先于全局 env
+    assert CM.compaction_threshold_tokens("qwen-long", 10000) == 8500  # 0.85 × 10000
+
+    # 非法值回落默认
+    monkeypatch.setenv("AGENT_COMPACTION_RATIO", "abc")
+    assert CM._global_compaction_ratio() == CM.COMPACTION_RATIO
+    # 越界值(>0.95)也回落
+    monkeypatch.setenv("AGENT_COMPACTION_RATIO", "1.5")
+    assert CM._global_compaction_ratio() == CM.COMPACTION_RATIO

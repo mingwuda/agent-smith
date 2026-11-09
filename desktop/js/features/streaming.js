@@ -19,6 +19,23 @@ var _reasoningFadeTimer = null;// 思考完成后「延时 3s 淡出关闭」的
 var _thinkingEl = null;        // thought 事件在第二段顶部临时显示的「AI 正在思考...」面板
 var _thinkingFadeTimer = null; // thought 面板「延时 3s 淡出关闭」的定时器
 var _frontendFetchTimeoutMs = 300000; // 前端 fetch 总超时（ms），由「参数设置」的单轮硬超时联动放大
+var _finalRenderRaf = 0;       // 最终答案流式渲染的 rAF 句柄（0=无挂起）
+
+// ponytail: token 流若每个 chunk 都 `innerHTML = renderMarkdown(全文)`，第 N 个 chunk 要解析
+// N 个字符 → 整轮 O(n²)（长回复卡顿根因）。用 rAF 合并，一帧最多渲染一次；
+// done 时调用 _cancelFinalRender() 取消挂起的渲染，交给权威 HTML，避免覆盖复制按钮/元信息。
+function _scheduleFinalRender(el, container) {
+  if (_finalRenderRaf) return;
+  _finalRenderRaf = requestAnimationFrame(function() {
+    _finalRenderRaf = 0;
+    if (!el || !el.isConnected) return;
+    el.innerHTML = renderMarkdown(currentFinalContent);
+    if (container) smartScroll(container);
+  });
+}
+function _cancelFinalRender() {
+  if (_finalRenderRaf) { cancelAnimationFrame(_finalRenderRaf); _finalRenderRaf = 0; }
+}
 function setFrontendFetchTimeoutMs(ms) { if (Number(ms) > 0) _frontendFetchTimeoutMs = Number(ms); }
 
 // 页面加载时自动从后端读取硬超时配置，避免前端比后端先掐断
@@ -1010,6 +1027,15 @@ async function send(queuedText) {
 }
 
 // ---------- 思考/推理面板定稿（模块级：send() finally 与 handleStreamEvent 共用）----------
+// 思考/推理块折叠：点 header 收起/展开。用事件委托（三处创建点 + 历史回放无需各自绑定），
+// 折叠态由 CSS `.reasoning-block.collapsed` 控制内容 display:none。
+document.addEventListener('click', function(e) {
+  var header = e.target && e.target.closest ? e.target.closest('.reasoning-header') : null;
+  if (!header) return;
+  var block = header.closest('.reasoning-block');
+  if (block) block.classList.toggle('collapsed');
+});
+
 // 注意：这两个函数必须在模块作用域，不能嵌套进 handleStreamEvent。
 // 否则 send() 的 finally 块调用 _finalizeThinking() 会抛 ReferenceError，
 // 导致 finally 在 syncStreamingActive() 之前中断，发送按钮无法从「停止(红色)」还原为「发送」。
@@ -1538,7 +1564,8 @@ function handleStreamEvent(data) {
             if (!reflDiv.isConnected) return;
             if (_historyBodyEl && _historyBodyEl.isConnected) {
               // 标记完成 + 搬入历史（第一段默认折叠），移除 fading 恢复不透明
-              reflDiv.classList.add('done', 'archived');
+              // ponytail: 搬入历史后默认收起（只留标题行），避免历史区被长反思正文撑开
+              reflDiv.classList.add('done', 'archived', 'collapsed');
               reflDiv.classList.remove('fading');
               _historyBodyEl.appendChild(reflDiv);
             } else {
@@ -1603,8 +1630,11 @@ function handleStreamEvent(data) {
       // 然后 thought-block appendChild 到历史末尾，自然排在工具卡之后。
       // 边界：_historyBodyEl 不可用时降级到 currentStepsEl，保持兼容。
       const thoughtDiv = document.createElement('div');
-      thoughtDiv.className = 'thought-block';
-      thoughtDiv.innerHTML = thoughtHtml;
+      // ponytail: 历史里的思考记录复用 reasoning-block 外观 + 可折叠，默认收起（长思考不撑开历史）
+      thoughtDiv.className = 'reasoning-block thought-block collapsed';
+      thoughtDiv.innerHTML =
+        '<div class="reasoning-header">\uD83D\uDCAD ' + escapeHtml(t('modelThinking') || '思考过程') + '</div>' +
+        '<div class="reasoning-content">' + thoughtHtml + '</div>';
       if (_historyBodyEl && _historyBodyEl.isConnected) {
         _historyBodyEl.appendChild(thoughtDiv);
       } else {
@@ -2273,8 +2303,7 @@ function handleStreamEvent(data) {
         }
       }
       currentFinalContent += data.content;
-      currentBotMsgEl.innerHTML = renderMarkdown(currentFinalContent);
-      smartScroll(container);
+      _scheduleFinalRender(currentBotMsgEl, container);
       break;
 
     case 'error':
@@ -2324,6 +2353,7 @@ function handleStreamEvent(data) {
 
     case 'done':
       _finalizeThinking();  // 任务完成，结束 thought 顶部面板
+      _cancelFinalRender(); // 取消挂起的流式渲染，避免它覆盖下面的权威最终 HTML
       hideTyping();
       removeThinkingHint();
       removeGeneratingBadge();
@@ -2375,7 +2405,7 @@ function handleStreamEvent(data) {
         if (!currentBotMsgEl.querySelector('.msg-copy-btn')) attachCopyButton(currentBotMsgEl);
         attachFeedbackBar(currentBotMsgEl);
         // 模型名 + 完成时间示例在 👍/👎 反馈条之后（仅实时流式挂；回放由历史渲染带 meta）
-        if (!_isReplaying) appendMetaLine(currentBotMsgEl, data.model || '', Date.now());
+        if (!_isReplaying) appendMetaLine(currentBotMsgEl, data.model || '', Date.now(), data.usage);
         finalOutputEl = currentBotMsgEl;
       } else if (!_isReplaying) {
         finalOutputEl = document.createElement('div');
@@ -2384,7 +2414,7 @@ function handleStreamEvent(data) {
         attachCopyButton(finalOutputEl);
         attachFeedbackBar(finalOutputEl);
         // 模型名 + 完成时间示例在 👍/👎 反馈条之后
-        appendMetaLine(finalOutputEl, data.model || '', Date.now());
+        appendMetaLine(finalOutputEl, data.model || '', Date.now(), data.usage);
         if (_answerBodyEl) {
           _answerBodyEl.appendChild(finalOutputEl);
         } else if (responseCard) {

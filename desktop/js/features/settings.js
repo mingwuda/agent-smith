@@ -604,7 +604,8 @@ async function saveSettings() {
         self_healing_interval_seconds: Number(document.getElementById('s-self-healing-interval').value || 600),
         api_max_retries: settingsData?.api_max_retries ?? 3,
         api_host_ips: settingsData?.api_host_ips || '',
-        context_window_tokens: settingsData?.context_window_tokens || 0,
+        context_window_tokens: Number(document.getElementById('s-context-window').value || 0),
+        compaction_ratio: Number(document.getElementById('s-compaction-ratio').value || 0),
         tavily_search_enabled: document.getElementById('s-tavily-enabled').checked,
         tavily_api_key: document.getElementById('s-tavily-api-key').value,
         tavily_search_url: document.getElementById('s-tavily-search-url').value,
@@ -730,6 +731,7 @@ async function quickSwitchProvider(providerId) {
         api_timeout_seconds: settingsData.api_timeout_seconds ?? 120,
         api_host_ips: settingsData.api_host_ips || '',
         context_window_tokens: settingsData.context_window_tokens || 0,
+        compaction_ratio: settingsData.compaction_ratio || 0,
         tavily_search_enabled: !!settingsData.tavily_search_enabled,
         tavily_api_key: '',
         tavily_search_url: settingsData.tavily_search_url || 'https://api.tavily.com/search',
@@ -879,6 +881,12 @@ function renderParamsFields(data) {
   if (idle) idle.value = data.llm_idle_timeout_seconds ?? 60;
   if (retries) retries.value = data.llm_idle_max_retries ?? 2;
   if (hard) hard.value = data.llm_hard_timeout_seconds ?? 600;
+
+  // ── 上下文窗口 & 压缩阈值 ──
+  const ctxWin = document.getElementById('s-context-window');
+  if (ctxWin) ctxWin.value = data.context_window_tokens || 0;
+  const compRatio = document.getElementById('s-compaction-ratio');
+  if (compRatio) compRatio.value = data.compaction_ratio || 0;
 
   // ── 任务控制 ──
   const recursion = document.getElementById('s-recursion-limit');

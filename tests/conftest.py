@@ -24,5 +24,11 @@ os.environ["USERPROFILE"] = str(_TMP_HOME)  # Windows 兼容（Path.home 走 USE
 # 在单测里发起真实 HTTP 调用（慢且不稳定）。测试一律走 fake client，弹掉该 key。
 os.environ.pop("TYPESAFE_API_KEY", None)
 
+# 配置隔离：设置页保存时会把这两项写进服务进程的 os.environ，从 agent 内跑 pytest
+# 会继承它们，导致压缩阈值被抬到 128000×0.85 → 压缩类用例「阈值未触发」假失败。
+# 需要这些值的用例自己用 monkeypatch 设置。
+os.environ.pop("AGENT_CONTEXT_WINDOW_TOKENS", None)
+os.environ.pop("AGENT_COMPACTION_RATIO", None)
+
 # pytest 不会自动清理 mkdtemp 目录，注册进程退出钩子确保测试完删掉临时数据
 atexit.register(shutil.rmtree, _TMP_HOME, ignore_errors=True)
