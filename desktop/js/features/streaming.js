@@ -257,6 +257,44 @@ function _visibleRuntime() {
   return (typeof sessionRuntimes !== 'undefined') ? sessionRuntimes.get(visibleSessionKey) : null;
 }
 
+// 干预状态提示统一走 toast：这类「已排队 / 已注入 / 正在收尾」属于瞬时 UI 反馈，
+// 不是对话内容，落进消息区会污染会话流（用户明确要求移到 toast，不进消息区）。
+// ponytail: showToast 定义在 settings.js（加载顺序晚于本文件），只在运行时被调用，
+// 故用 typeof 守卫而非直接引用，避免脚本加载顺序调整后抛 ReferenceError。
+function _uiToast(msg, type) {
+  if (typeof showToast === 'function') { showToast(msg, type || ''); return; }
+  try { console.info('[ui]', msg); } catch (e) { /* noop */ }
+}
+
+// 把「用户干预」渲染成执行轨迹里的一行 step（复用 existing 的 step 容器与晋升机制）。
+// 与正式用户发言区分：图标 + 「干预」标签，视觉上属于执行过程的一部分。
+function _appendInjectedStep(content) {
+  const text = String(content || '').trim();
+  if (!text) return;
+  // currentStepsEl 可能尚未建（极早期注入）；ensureStepsContainer 定义在 handleStreamEvent 内部闭包，
+  // 这里直接按同一降级逻辑兜底：没有容器就退回 toast，绝不写进消息区。
+  const host = (typeof currentStepsEl !== 'undefined' && currentStepsEl) ? currentStepsEl : null;
+  if (!host) { _uiToast('已注入干预：' + text); return; }
+  const row = document.createElement('div');
+  row.className = 'injected-step';
+  row.innerHTML =
+    '<span class="injected-step-icon">⚡</span>' +
+    '<span class="injected-step-label">' + escapeHtml(t('steerLabel') || '干预') + '</span>' +
+    '<span class="injected-step-text"></span>';
+  row.querySelector('.injected-step-text').textContent = text;  // textContent 防 XSS
+  row.title = text;
+  // 干预发生在过去，不属于「当前正在做」的那一个 step，优先进「完整历史」区。
+  // 不用全局 _historyBodyEl：它是跨轮/跨会话的陈旧引用（回放时可能仍指向上一张卡片），
+  // 改从本轮容器向上找到所在卡片 .agent-response，再取卡片内的 .seg-history。
+  // 注意：.seg-time 与 .seg-tool 是同级的兄弟段，不能对 host 直接 closest('.seg-time')。
+  // 注意：_promoteCurrentToHistory 是 handleStreamEvent 内的闭包，外部不可见，故不在此调用。
+  const card = host.closest ? host.closest('.agent-response') : null;
+  const historyEl = card ? card.querySelector('.seg-history') : null;
+  (historyEl || host).appendChild(row);
+  const c = document.getElementById('messages');
+  if (c && typeof smartScroll === 'function') smartScroll(c);
+}
+
 // 渲染当前可见会话的干预队列（每行：↑ 立即干预 / 文本 / × 移除）
 function renderInterventionQueue() {
   const box = document.getElementById('intervention-queue');
@@ -311,11 +349,11 @@ async function promoteQueuedItem(idx) {
     if (res.ok && res.active) {
       rt.interventionQueue.splice(idx, 1);
       renderInterventionQueue();
-      addMessage('⚡ ' + (t('steerQueued') || '打断指令已注入，下一步生效'), 'system');
+      _uiToast('⚡ ' + (t('steerQueued') || '打断指令已注入，下一步生效'));
       return;
     }
     // 正在收尾（后端已无 active run）：保留在队列，本轮 finally 会自动发送
-    addMessage('⚡ 当前回合正在收尾，稍后自动发送', 'system');
+    _uiToast('⚡ 当前回合正在收尾，稍后自动发送', 'warn');
     return;
   }
 
@@ -349,46 +387,45 @@ function steerCurrentRun() {
   const text = (input.value || '').trim();
   const sessionId = currentSessionId || threadId;
   if (!text) {
-    addMessage('⚡ ' + (t('steerEmpty') || '输入不能为空'), 'system');
+    _uiToast('⚡ ' + (t('steerEmpty') || '输入不能为空'), 'warn');
     return;
   }
   if (!streamingActive) {
-    addMessage('⚡ ' + (t('steerNotActive') || '当前无执行任务'), 'system');
+    _uiToast('⚡ ' + (t('steerNotActive') || '当前无执行任务'), 'warn');
     // 无执行任务时回退为普通发送
     send();
     return;
   }
   const btn = document.getElementById('steer-btn');
   if (btn) btn.disabled = true;
-  // 注意：不在本地立即 addUserMessage —— 后端在下个 LLM 边界注入后会回放
-  // 'user_message_injected' 事件（见 handleStreamEvent），由它补渲染正式 user 消息，
+  // 注意：不在本地立即渲染用户消息 —— 后端在下个 LLM 边界注入后会回放
+  // 'user_message_injected' 事件（见 handleStreamEvent），由它渲染进执行轨迹。
   // 避免此处先渲染、事件又渲染导致重复。
   input.value = '';
   pendingAttachments = [];
   renderAttachmentPreview();
   resizeComposer();
-  addMessage('⚡ ' + (t('steerOutgoing') || '正在打断…'), 'system');
 
   injectStepNow(text, sessionId)
     .then(data => {
       if (btn) btn.disabled = false;
       if (data && data.ok && data.active) {
         // 后端会在下个 LLM 边界把该消息注入并回放 user_message_injected 事件（见 stream_run），
-        // 前端届时把该消息作为正式 user 消息补渲染；这里仅提示已注入。
-        addMessage('⚡ ' + (t('steerQueued') || '打断指令已注入（下一步生效）'), 'system');
+        // 前端届时把它渲染进执行轨迹；这里仅 toast 提示已注入。
+        _uiToast('⚡ ' + (t('steerQueued') || '打断指令已注入（下一步生效）'));
       } else if (data && data.active === false) {
         // 后端已无活跃回合（本轮正在收尾）：改走普通发送，避免消息滞留 next_step 桶被下一轮重复注入
-        addMessage('⚡ 当前回合已结束，改为正常发送', 'system');
+        _uiToast('⚡ 当前回合已结束，改为正常发送', 'warn');
         send(text);
       } else {
-        addMessage('⚡ 注入失败，已在输入框保留原文', 'system');
+        _uiToast('⚡ 注入失败，已在输入框保留原文', 'error');
         // 失败时还原输入
         input.value = text;
       }
     })
     .catch(() => {
       if (btn) btn.disabled = false;
-      addMessage('⚡ ' + (t('connectionInterrupted') || '连接中断'), 'system');
+      _uiToast('⚡ ' + (t('connectionInterrupted') || '连接中断'), 'error');
       input.value = text;  // 还原输入，避免丢内容
     });
 }
@@ -782,7 +819,7 @@ async function send(queuedText) {
       pendingAttachments = [];
       renderAttachmentPreview();
       resizeComposer();
-      addMessage('📥 ' + (t('pushQueuedHint') || '已加入干预队列：点 ↑ 立即干预，否则本轮结束后自动发送'), 'system');
+      _uiToast('📥 ' + (t('pushQueuedHint') || '已加入干预队列：点 ↑ 立即干预，否则本轮结束后自动发送'));
     }
     return;
   }
@@ -2232,11 +2269,10 @@ function handleStreamEvent(data) {
 
     case 'user_message_injected': {
       // 实时干预：用户发的打断消息已在 LLM 边界注入（后端 stream_run 回放此事件）。
-      // 补渲染为正式 user 消息，让对话流完整。
+      // 显示在「执行轨迹」而非消息区：它是执行过程的输入，不是一轮正式的对话发言；
+      // 且该内容不落会话历史（session_store 只记初始用户消息），放消息区会在刷新后凭空消失。
       markStreamActivity();
-      if (data && data.content) {
-        addUserMessage(data.content, []);
-      }
+      if (data && data.content) _appendInjectedStep(data.content);
       break;
     }
 
