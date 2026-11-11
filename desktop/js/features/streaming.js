@@ -731,10 +731,9 @@ function beginRoundRender(rt) {
   container.appendChild(responseCard);
   currentStepsEl = bodyEl;  // 工具卡片 / thought / 思考面板 都进第二段 body
 
-  // 物理移除上一轮/上一会话的 todo 面板，避免跨会话泄漏
-  if (_currentTodoPanel && _currentTodoPanel.parentNode) {
-    _currentTodoPanel.remove();
-  }
+  // 丢弃上一轮/上一会话的面板引用，避免跨会话泄漏。
+  // ponytail: 只丢引用、不 remove()——面板现在归属各轮卡片（见 _mountTodoPanelIntoTrack），
+  // 真删会把上一轮历史里的任务清单一起清掉。
   _currentTodoPanel = null;
 
   // 启动耗时计时器（挂在 runtime 上，避免多会话并发时互相清掉对方的定时器）
@@ -2459,12 +2458,14 @@ function handleStreamEvent(data) {
       }
 
       // Done 事件携带最终 todo 清单时，渲染/更新面板（不触发闪烁）
+      // ponytail: 面板收进本轮卡片、落在「执行轨迹末尾（最终回答之前）」并默认折叠。
+      // 旧代码 container.insertBefore(_currentTodoPanel, currentBotMsgEl) 必抛 NotFoundError：
+      // 上面已把 currentBotMsgEl 迁进第三段 seg-answer 的 body，它不再是 #messages 的直接子节点。
+      // 异常跳过本分支后半段，面板就停在 renderTodoPanel 刚 append 的容器末尾 = 最终回答之后。
+      // 挂载位置改由 renderTodoPanel 内部的 _mountTodoPanelIntoTrack() 统一处理。
       if (data.todo_list) {
         renderTodoPanel(data.todo_list, false);
-        // 将 todo 面板移到 bot 消息之前
-        if (currentBotMsgEl && _currentTodoPanel && _currentTodoPanel.nextSibling !== currentBotMsgEl) {
-          container.insertBefore(_currentTodoPanel, currentBotMsgEl);
-        }
+        if (_currentTodoPanel) _currentTodoPanel.classList.add('collapsed');
       }
       smartScroll(container);
       break;
@@ -2492,16 +2493,11 @@ function renderTodoPanel(todoData, hasUpdate) {
   const container = document.getElementById('messages');
   if (!todoData || !todoData.items) return;
 
-  // 找或创建 todo 面板
+  // 找或创建 todo 面板（只在完全脱离 DOM 时重建；已成为卡片内节点就不再搬动）
+  // 新建时默认折叠：任务清单属于「执行轨迹的收尾信息」，不该抢在最终回答之前铺满屏。
   if (!_currentTodoPanel || !document.body.contains(_currentTodoPanel)) {
     _currentTodoPanel = document.createElement('div');
-    _currentTodoPanel.className = 'todo-panel';
-    container.appendChild(_currentTodoPanel);
-  }
-
-  // 始终追加到消息容器末尾（与 steps/bot msg 平级）
-  if (_currentTodoPanel.parentNode === container && container.lastChild !== _currentTodoPanel) {
-    container.appendChild(_currentTodoPanel);
+    _currentTodoPanel.className = 'todo-panel collapsed';
   }
 
   var items = todoData.items || [];
@@ -2549,7 +2545,49 @@ function renderTodoPanel(todoData, hasUpdate) {
   }).join('\n');
 
   _currentTodoPanel.innerHTML = headerHtml + '<div class="todo-body">' + itemsHtml + '</div>';
+  _mountTodoPanelIntoTrack();
   smartScroll(container);
+}
+
+// 把任务清单挂到「本轮执行轨迹的末尾」——即同一张回复卡片内、最终回答段之前。
+// 所有调用点（实时 done / 历史回放 / 占位展开）共用这一套规则，谁也不用再自己 insertBefore。
+// 旧实现各自 container.insertBefore(panel, botMsg)，在实时流式路径上必抛 NotFoundError
+// （botMsg 此时已迁进第三段 body，不再是 #messages 的直接子节点），异常中断后
+// 面板就滞留在容器末尾，表现为「最终回答写完了，任务清单还在它下面」。
+function _mountTodoPanelIntoTrack() {
+  var panel = _currentTodoPanel;
+  if (!panel) return;
+  var card = null;
+  if (currentStepsEl && currentStepsEl.closest) {
+    card = currentStepsEl.closest('.agent-response');
+  }
+  if (!card && currentBotMsgEl && currentBotMsgEl.closest) {
+    card = currentBotMsgEl.closest('.agent-response');
+  }
+
+  if (card) {
+    // 优先落在「最终回答」段之前；历史卡片没有分段结构，则落在最终输出之前
+    var anchor = card.querySelector('.seg-answer') || card.querySelector('.agent-final-output');
+    if (anchor) {
+      if (panel.parentNode !== card || panel.nextElementSibling !== anchor) {
+        card.insertBefore(panel, anchor);
+      }
+    } else if (panel.parentNode !== card) {
+      card.appendChild(panel);
+    }
+    return;
+  }
+
+  // 降级：无回复卡片（旧格式消息），插到 bot 气泡之前
+  var msgAnchor = currentBotMsgEl;
+  if (msgAnchor && msgAnchor.parentNode) {
+    if (panel.parentNode !== msgAnchor.parentNode || panel.nextElementSibling !== msgAnchor) {
+      msgAnchor.parentNode.insertBefore(panel, msgAnchor);
+    }
+    return;
+  }
+  var container = document.getElementById('messages');
+  if (container && panel.parentNode !== container) container.appendChild(panel);
 }
 
 function toggleTodoPanel(event) {

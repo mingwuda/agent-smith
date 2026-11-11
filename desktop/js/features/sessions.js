@@ -171,9 +171,7 @@ async function loadSessionMessages(sessionId, source, options = {}) {
 function addBotMessagePlaceholder(content, contentPreview, elapsedMs, sessionId, messageIndex, model, timestamp, usage) {
   const container = document.getElementById('messages');
   _lastToolImageHtml = null;
-  if (_currentTodoPanel && _currentTodoPanel.parentNode) {
-    _currentTodoPanel.remove();
-  }
+  // ponytail: 只丢引用不 remove()——面板归属各轮卡片，真删会清掉历史轮次的清单
   _currentTodoPanel = null;
   currentBotMsgEl = null;
   currentStepsEl = null;
@@ -334,9 +332,6 @@ async function expandBotMessagePlaceholder(responseCard, sessionId, messageIndex
     if (todoList) {
       renderTodoPanel(todoList, false);
     }
-    if (currentBotMsgEl && _currentTodoPanel) {
-      responseCard.insertBefore(_currentTodoPanel, currentBotMsgEl);
-    }
 
     document.querySelectorAll('.tool-status-dot.running').forEach(d => {
       d.className = 'tool-status-dot done';
@@ -362,10 +357,8 @@ function addBotMessageWithSteps(content, steps, todoList, elapsedMs) {
   const container = document.getElementById('messages');
   // 防止前一条消息的 _lastToolImageHtml 泄漏到当前消息
   _lastToolImageHtml = null;
-  // 防止上一会话的 todo 面板泄漏到当前历史消息中（全局单例，跨会话不清理会串）
-  if (_currentTodoPanel && _currentTodoPanel.parentNode) {
-    _currentTodoPanel.remove();
-  }
+  // 防止上一会话的 todo 面板泄漏到当前历史消息中。
+  // ponytail: 只丢引用不 remove()——面板归属各轮卡片，真删会清掉历史轮次的清单。
   _currentTodoPanel = null;
   // 重置状态，模拟新一轮流式输出的初始条件
   currentBotMsgEl = null;
@@ -434,16 +427,9 @@ function addBotMessageWithSteps(content, steps, todoList, elapsedMs) {
     }
   }
 
-  // 渲染 todo 清单（置于答案之前）
+  // 渲染 todo 清单（挂载位置由 renderTodoPanel 内部统一处理：落在最终回答之前）
   if (todoList) {
     renderTodoPanel(todoList, false);
-  }
-  if (currentBotMsgEl && _currentTodoPanel) {
-    if (responseCard) {
-      responseCard.insertBefore(_currentTodoPanel, currentBotMsgEl);
-    } else {
-      container.insertBefore(_currentTodoPanel, currentBotMsgEl);
-    }
   }
 
   // 清理回放步骤后残留的"执行中/分析中"状态
