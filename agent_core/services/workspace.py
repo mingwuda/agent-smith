@@ -273,6 +273,13 @@ def _safe_attachments(attachments: list[Any]) -> list[dict]:
         mime = (item.mime_type or "").strip().lower()
         ext = Path(item.name or "").suffix.lower()
         data_url = (item.data_url or "").strip()
+        # 兜底：前端给的 mime 不可信时（例如 application/octet-stream），以 data_url 里
+        # 声明的类型为准。否则图片会在下面的 image/ 前缀判断处被静默丢弃 —— 前端缓存旧 JS
+        # 时会必现，用户看到缩略图却送不进模型。
+        if not mime.startswith("image/") and data_url.startswith("data:"):
+            declared = data_url[5:].split(";", 1)[0].strip().lower()
+            if declared.startswith("image/"):
+                mime = declared
         is_zip = mime in ("application/zip", "application/x-zip-compressed") or ext == ".zip"
         is_text = mime.startswith("text/") or ext in TEXT_EXTS
         # 文档类：pdf / word / excel（二进制，保存到工作区供 agent 用文件工具查看）

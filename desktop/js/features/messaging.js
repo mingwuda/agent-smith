@@ -423,6 +423,10 @@ function addFile(file) {
       var ext = lowerName.slice(lowerName.lastIndexOf('.'));
       mime = DOC_MIME[ext] || file.type || 'application/octet-stream';
     }
+    // 图片：必须带上 image/* 类型。前面已拦掉非 image 的其他文件，
+    // 走到这里剩下的就是图片。漏了这条会让 mime 变成 application/octet-stream，
+    // 后端 _safe_attachments 按 image/ 前缀过滤时会把图片静默丢弃。
+    else mime = file.type || 'image/png';
     pendingAttachments.push({
       name: name,
       mime_type: mime,
