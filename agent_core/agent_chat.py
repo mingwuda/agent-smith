@@ -173,16 +173,19 @@ class AgentChatMixin:
         if not tool_steps and outcome == "success":
             return None
 
-        tool_summary = "\n".join(
-            f"- {s.get('tool', '?')}({_truncate_args(s.get('args', {}))})"
-            for s in tool_steps
-        )
+        # P0：反思此前只看「工具名 + 截断 80 字的参数」，看不到任何工具**返回值** ——
+        # 于是总结出的经验是「根据我调了什么猜的」，无法带出处，也无法判断某条规则
+        # 凭什么成立（Anthropic 经验：能闭合学习循环的 agent，其记忆条目都带「怎么知道这是真的」）。
+        # 现在把每组 tool_start/tool_call 与它后面那条 tool_result 配成一对，
+        # 附上状态分类（ok/empty/error/timeout，来自 tool_result.classify）与结果摘要。
+        tool_summary = self._build_evidence_trace(tool_steps, steps)
 
         # 失败 / 用户反馈：走根因 / 纠正分支
         if outcome == "error" or feedback:
             if outcome == "error":
                 instruction = (
                     "这个任务执行失败了。请分析根因，总结一条「不要再这样做」的踩坑经验。\n"
+                    "必须依据上面「工具调用过程」里**实际返回的错误内容**（退出码、报错原文、空结果）判断根因，不要凭空推测。\n"
                     "回复格式：一句话（20 字以内），说明「不要 X」或「应改 Y」。\n"
                     "若无法总结出有用教训，回复：无需记录"
                 )
@@ -204,11 +207,13 @@ class AgentChatMixin:
             context = (
                 "你是一个 AI 助手，刚刚完成了一个多步骤任务。请回顾执行过程，总结可复用的经验。\n\n"
                 f"## 用户需求\n{user_message[:300]}\n\n"
-                f"## 工具调用过程\n{tool_summary}\n\n"
+                f"## 工具调用过程（含每步返回值与状态，这是判断依据）\n{tool_summary}\n\n"
                 f"## 最终结果\n{final_result[:500]}\n\n"
                 "请用 20 字以内总结这个任务中是否有可复用的模式、工作流或经验教训。\n"
-                "- 如果有用且可复用的模式，回复格式：关键词|一句话总结\n"
-                "  例如：zip分析|用户上传zip后先解压再逐文件分析\n"
+                "- 如果有用且可复用的模式，回复格式：关键词|一句话总结|依据\n"
+                "  「依据」必须来自上面工具返回值的**实际内容**（如「exit code 0」「grep 命中 3 条」「报错 path not found」），\n"
+                "  不要复述自己的推断。没有可引用的依据就留空。\n"
+                "  例如：zip分析|用户上传zip后先解压再逐文件分析|unzip 退出码 0，ls 列出 12 个文件\n"
                 "- 如果只是普通的问答或一次性工具调用，回复：无需记录"
             )
 
@@ -232,8 +237,79 @@ class AgentChatMixin:
             return None
 
 
+    def _build_evidence_trace(self, tool_steps: list[dict], steps: list[dict]) -> str:
+        """把工具调用与其返回值配对，渲染成「带出处」的证据轨迹，供反思使用。
+
+        为什么要配对（P0）：tool_start/tool_call 与 tool_result 是 steps 里两条独立记录，
+        原来只渲染前者，反思完全看不到工具返回了什么 —— 它只能看到自己「调了什么」，
+        于是产出的经验无法说明「凭什么」。配对后反思能看到：某条命令退出码非 0、
+        某个 grep 命中 0 条、某个文件不存在 —— 这些才是经验真正的依据。
+
+        返回格式（每行一条调用）：
+            - 1. run_shell({"command":"..."}) → [error] exit code 1
+            - 2. read_file({"path":"a.py"}) → [ok] 行范围 1–120 / 500 行
+        """
+        if not tool_steps:
+            return ""
+
+        # 按「工具名」建立结果队列：同一次 step 的 start/result 顺序相邻，
+        # 但并行子代理/并发工具会让同名工具的结果交错，故用队列按出现顺序消费。
+        result_by_tool: dict[str, list[dict]] = {}
+        for s in steps:
+            if not isinstance(s, dict) or s.get("type") != "tool_result":
+                continue
+            name = str(s.get("tool") or "")
+            result_by_tool.setdefault(name, []).append(s)
+
+        lines = []
+        for idx, s in enumerate(tool_steps, 1):
+            tool = str(s.get("tool") or "?")
+            args = _truncate_args(s.get("args", {}), max_len=100)
+            res_list = result_by_tool.get(tool) or []
+            res = res_list.pop(0) if res_list else None
+            if res is None:
+                # 无配对结果：可能是被中止/转后台，也可能 steps 里没有 result 记录
+                lines.append(f"- {idx}. {tool}({args}) → [未返回]")
+                continue
+            status = str(res.get("status") or "")
+            if not status:
+                # 兼容旧事件：没有 status 字段时用 classify 现算
+                try:
+                    from tool_result import classify
+                    status = classify(str(res.get("result") or ""))
+                except Exception:
+                    status = "ok"
+            # 结果摘要：优先短错误摘要（error_msg 通常只有出错时才有），其次 error_kind，
+            # 最后从完整结果截断。带状态前缀让反思一眼看出「成功 / 空 / 报错 / 超时」。
+            brief = str(res.get("error_msg") or "").strip()
+            if not brief:
+                brief = str(res.get("error_kind") or "").strip()
+            if not brief:
+                body = str(res.get("result") or res.get("result_full") or "")
+                brief = _truncate(body.strip().replace("\n", " "), 160)
+            flag = "error" if status in ("error", "timeout") else status or "ok"
+            lines.append(
+                f"- {idx}. {tool}({args}) → [{flag}] {brief}" if brief
+                else f"- {idx}. {tool}({args}) → [{flag}]"
+            )
+        return "\n".join(lines)
+
     def _classify_reflection(self, text: str, outcome: str, feedback: Optional[str]) -> dict:
-        """把反思文本归类成结构化 {t, v}（纯函数，便于单测）。"""
+        """把反思文本归类成结构化 {t, v, evidence}（纯函数，便于单测）。
+
+        evidence（出处）：反思模型被要求给出「依据」，即从工具返回值里实际看到的东西
+        （exit code / grep 命中数 / 报错原文）。它随记忆一起存储，注入提示词时一并展示，
+        让后续会话能判断这条经验「凭什么成立」，而不是只能盲信一句话。
+        取不到依据时为空串——旧格式（两段 / 无分隔）保持原有 {t, v} 形状不变。
+        """
+        def _split_tech(raw: str) -> tuple[str, str]:
+            """把 `关键词|一句话|依据` 拆成 (v, evidence)，并兼容旧的两段/无分隔格式。"""
+            parts = [p.strip() for p in raw.split("|")]
+            if len(parts) >= 3:
+                # 依据里可能还有 |，其余全部归入 evidence
+                return "|".join(parts[:2]), "|".join(parts[2:]).strip()
+            return raw.strip(), ""
+
         # ponytail: 反馈分支用显式前缀（偏好| / 不要|）区分类型；其余按 outcome 兜底。
         if feedback:
             if text.startswith("不要"):
@@ -245,7 +321,11 @@ class AgentChatMixin:
             return {"t": "preference", "v": text}
         if outcome == "error":
             return {"t": "pitfall", "v": text}
-        return {"t": "technique", "v": text}
+        v, evidence = _split_tech(text)
+        out = {"t": "technique", "v": v}
+        if evidence:
+            out["evidence"] = evidence
+        return out
 
 
     def maybe_generate_skill(self, uid: str, pattern: dict,

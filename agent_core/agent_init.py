@@ -325,6 +325,12 @@ class AgentInitMixin:
                 return val.strip()
             return ""
 
+        def extract_evidence(val) -> str:
+            """取记忆条目里的「出处」（P0：让经验带依据，而不是只有一句结论）。"""
+            if isinstance(val, dict):
+                return str(val.get("evidence", "")).strip()
+            return ""
+
         for entry in items:
             key = entry.get("key", "")
             val = entry.get("value", "")
@@ -359,10 +365,11 @@ class AgentInitMixin:
             # system prompt 在 agent 构建时静态生成、没有当轮 user query，
             # 无法做 query 相关召回，这里用"时效优先"作为务实的相关性代理）。）
             ua = entry.get("updated_at") or 0
+            ev = extract_evidence(val)
             if key.startswith("_avoid_"):
-                avoid.append((ua, f"- 不要 {text}"))
+                avoid.append((ua, f"- 不要 {text}", ev))
             else:
-                learned.append((ua, f"- {text}"))
+                learned.append((ua, f"- {text}", ev))
 
         if deleted_count:
             logger.info("[记忆] 自动清理了 %d 条过期学习经验", deleted_count)
@@ -375,15 +382,29 @@ class AgentInitMixin:
         MAX_LEARNED = 5
         MAX_AVOID = 5
         MAX_ITEM_CHARS = 100
+        MAX_EVIDENCE_CHARS = 60
 
-        def _shorten(items: list[str], limit: int) -> list[str]:
+        def _shorten(items: list, limit: int) -> list[str]:
+            """裁剪到 N 条并限长；三元组 (updated_at, text, evidence) 会把出处一并渲染。
+
+            出处（依据）以「依据: …」附在结论后——它的作用是让模型判断这条经验
+            可信度（来自哪个工具、看到了什么），所以必须和结论同屏出现而不是分开存。
+            上限比结论更短：system prompt 里每轮都注入，出处只是佐证，不能喧宾夺主。
+            """
             out = []
-            for text in items:
-                # 支持 (updated_at, text) 元组：取末尾文本，按时间排序后传回时已是字符串
-                if isinstance(text, (list, tuple)) and len(text) >= 1:
-                    text = text[-1]
+            for item in items:
+                text = item
+                ev = ""
+                if isinstance(item, (list, tuple)):
+                    text = item[-1] if len(item) == 2 else item[1]
+                    if len(item) >= 3:
+                        ev = item[2] or ""
                 if len(text) > MAX_ITEM_CHARS:
                     text = text[:MAX_ITEM_CHARS] + "..."
+                if ev:
+                    if len(ev) > MAX_EVIDENCE_CHARS:
+                        ev = ev[:MAX_EVIDENCE_CHARS] + "..."
+                    text = f"{text}（依据: {ev}）"
                 out.append(text)
                 if len(out) >= limit:
                     break
