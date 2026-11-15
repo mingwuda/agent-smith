@@ -39,6 +39,13 @@ It works well as a personal or intranet team assistant for reading and writing w
 | Self-evolving memory | EverOS-inspired: Agent completes task → reflect extracts technique → Case accumulates → threshold triggers candidate SKILL distillation → semi-automatic approval before activation |
 | Plugin system | Plugin loader + event hooks + settings-page management; supports custom SSE event push and frontend injection; parameter changes trigger hot reload |
 | Jev decision layer | Generic LLM decision library: automatic form-field filling, shell risk gating, captcha confidence cross-validation, and discriminative context compression |
+| Workbench Dock | Persistent right-hand dock with Files / Changes / Terminal / Browser tabs; draggable width, maximizable, state saved to localStorage |
+| Interactive Terminal | Real PTY shell (Unix) / pipe shell (Windows) in the dock over `/ws/terminal`, powered by vendored xterm.js |
+| Live Intervention Queue | Text typed during a run is queued; `↑` promotes it to an immediate intervention, `×` removes it |
+| Todo Completion Guard | A `post_model_hook` blocks a premature final answer while todo items are unfinished and injects one reminder per round |
+| Tool Result Status | Step cards show label + target; SSE `tool_result` carries status / error_kind / error_msg (ok / empty / error / timeout) |
+| Image Compression & Vision OCR | Oversized images are compressed before upload; OCR runs through the vision model via `image_to_text` (no tesseract) |
+| Document Attachments | Attach PDF / Word / Excel files to a turn |
 
 ---
 
@@ -46,7 +53,7 @@ It works well as a personal or intranet team assistant for reading and writing w
 
 ### Requirements
 
-- Python 3.9+ (3.10+ recommended; 3.9 uses `from __future__ import annotations` for PEP 604 syntax)
+- Python 3.10+ (3.12 recommended, matching the Docker image)
 - An OpenAI-compatible model API key
 - Optional: Git, curl, and a Windows packaging environment
 
@@ -65,11 +72,12 @@ Open the app after startup:
 http://127.0.0.1:8899/
 ```
 
-You can also start the backend directly:
+You can also start the backend directly. The virtualenv lives at the repository root, so use its interpreter:
 
 ```bash
+.venv/bin/python -m pip install -r requirements.txt
 cd agent_core
-python main.py
+../.venv/bin/python main.py
 ```
 
 On Windows:
@@ -128,13 +136,13 @@ Open **Settings** in the top-right corner to configure:
 
 | Field | Description |
 | --- | --- |
-| Model provider | OpenAI, DeepSeek, Qwen, or a custom provider |
+| Model provider | All providers are custom; name them freely and point to any OpenAI-compatible endpoint (also usable for Claude / DeepSeek / Qwen / MiMo) |
 | API Key | Model service key |
 | Model name | Examples: `gpt-4o`, `deepseek-chat`, `qwen-plus`, `mimo-v2.5-pro` |
 | API base URL | OpenAI-compatible endpoint; leave blank to use OpenAI defaults |
 | Max reasoning steps | LangGraph recursion limit for one task, default `60` |
 | Request retries | Model connection retry count, default `3` |
-| Request timeout | Model read timeout, default `30` seconds |
+| Request timeout | Model read timeout, `120` seconds (minimum 60) |
 | Context window | Max context length for the current model; inferred from model name when blank |
 
 Configuration is saved to:
@@ -160,18 +168,27 @@ Common environment variables:
 | `AGENT_API_TIMEOUT_SECONDS` | Model request timeout seconds | `120` | Optional |
 | `AGENT_CONTEXT_WINDOW_TOKENS` | Manual model context window | auto-detect | Optional |
 | `AGENT_API_HOST_IPS` | Fallback DNS IP list for custom model gateways | empty | Optional — troubleshooting only |
-| `AGENT_SHARED_TOKEN` | Shared API token | empty | Optional |
+| `AGENT_IMAGE_COMPRESS` | Enable image compression (`0` disables) | `1` | Optional |
+| `AGENT_IMAGE_MAX_EDGE` | Max image edge in pixels before compression | `1280` | Optional |
+| `AGENT_IMAGE_QUALITY` | JPEG quality for compressed images | `82` | Optional |
+| `JEV_DOWN_SECONDS` | Jev circuit-breaker cooldown in seconds | `300` | Optional |
 | `DESKTOP_AGENT_AUTH_COOKIE_SECURE` | Send cookie over HTTPS only | `0` | Optional — set to `1` for HTTPS deployments |
 
 `AGENT_API_HOST_IPS` is only for DNS/network troubleshooting. The service does not include vendor IPs. Separate multiple IPs with commas.
 
+`MOSS_RLIMIT*`, `MOSS_PERSISTABLE_BROWSER`, `MOSS_BROWSER_PROFILE_DIR`, and `OBSCURA_CDP_URL` are documented in their feature sections; `enable_todo_guard` can only be set in `config.yaml` (no environment variable exists).
+
 ### Image Input and Vision Models
 
-The frontend supports pasting images directly into the composer. The backend converts images into OpenAI-compatible `image_url` messages.
+The frontend supports pasting images directly into the composer. The backend converts images into OpenAI-compatible `image_url` messages. Images are not written to SQLite history.
 
-Images are not written to SQLite history and are cleaned from LangGraph checkpoints after the turn, avoiding repeated image payloads in later text-only requests.
+`_strip_checkpoint_images` now scans **all** checkpoint messages (not just the last 20) and decides whether to keep or strip images based on the **actually resolved provider/model** vision support. `is_image_input_error()` also recognises `only support text` / `support text input`, so a 400 from a text-only model triggers image stripping and a retry.
 
 For MiMo models, if the current model name contains `mimo` but is not `mimo-v2.5` / `mimo-v2-omni`, image turns temporarily use `mimo-v2.5`. The saved default model is not changed.
+
+**Image compression** runs only when the raw size exceeds 300KB or the longest edge exceeds `max_edge` (small images are left untouched): default `max_edge=1280`, JPEG quality 82, and PNG is kept when the image has an alpha channel. Configure it with `AGENT_IMAGE_COMPRESS` (default `1`, `0` disables), `AGENT_IMAGE_MAX_EDGE` (`1280`), and `AGENT_IMAGE_QUALITY` (`82`).
+
+**OCR:** the system `tesseract` binary and all of its code have been removed. `ocr_image(image)` no longer takes a `lang` argument; all image text recognition goes through the vision model via `image_to_text(data_url)`. When no vision model is configured, the `ocr_image` tool returns a clear hint.
 
 ---
 
@@ -182,6 +199,10 @@ The composer supports:
 - `Enter` for a newline
 - `Cmd/Ctrl + Enter` to send
 - Direct image paste
+- Document attachments (PDF / Word / Excel)
+- Text typed during a run is queued; `↑` promotes it to an immediate intervention, `×` removes it
+- **Settings** now lives in the top-right user menu (no longer a top-bar ⚙️ button)
+- The **Workbench** toggle opens/closes the right-hand dock
 - Clicking **Stop** while a task is running
 
 Example prompts:
@@ -195,8 +216,27 @@ Show the current changes in this repository
 Commit the current changes with message: improve Skills support
 Push the current branch
 Revert the previous commit
+Open a terminal and show the current directory
 Remember: I prefer English replies by default
 ```
+
+### Subprocess Resource Limits
+
+Subprocess resource limits are configured with environment variables:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `MOSS_RLIMIT` | `1` | Master switch (`0` disables all limits) |
+| `MOSS_RLIMIT_MEMORY_MB` | `4096` | Address-space cap in MB |
+| `MOSS_RLIMIT_CPU_SECONDS` | `600` | CPU time cap in seconds |
+| `MOSS_RLIMIT_FILESIZE_MB` | `512` | Max output file size in MB |
+| `MOSS_RLIMIT_NOFILE` | `1024` | Max open file descriptors |
+| `MOSS_RLIMIT_NPROC` | `2048` | Max processes |
+| `MOSS_RLIMIT_MODE` | `ulimit` | `ulimit` / `preexec` / `off` |
+
+By default limits are applied with a `ulimit` command prefix plus an injected Python prologue, rather than `preexec_fn` (which risks deadlocking when forking from a multi-threaded process). Note that the macOS kernel ignores `RLIMIT_AS` / `RLIMIT_DATA`. These rlimits are a guard against accidental resource exhaustion, **not a security sandbox**.
+
+The injected prologue protects `from __future__` imports (which must stay at the top of the file) and joins injected commands with `;` rather than `&&`.
 
 ### Git Tool Boundaries
 
@@ -222,6 +262,7 @@ git_revert       git_command
 | `merge <branch>` | Merge branches |
 | `worktree list / add / remove / prune` | Worktree management |
 | `remote -v` | View remotes |
+| `fetch` | Fetch from a remote; strict allowlist (`fetch_safe_flags`, value-taking `--depth` / `--filter`); refspec and `-f` / `--mirror` / `--stdin` blocked — see `git_tools.py:196-245` |
 
 Safety policy:
 
@@ -231,7 +272,54 @@ Safety policy:
 - `git commit --amend -m` only rewrites the latest commit message (amends history; use only when the user explicitly asks)
 - `git_push` only supports normal pushes, specifying remote/branch, or first-time upstream setup
 - `git_revert` only supports a single revision and optional `--no-commit`
-- High-risk operations such as `pull`, `reset`, `restore`, force push, range revert, and merge revert are not exposed
+- The LLM `git_command` whitelist forbids `pull`, `reset`, `restore`, force push, range revert, and merge revert — these are intentionally not exposed to the model
+
+The desktop UI is a separate surface: `POST /files/pull` is an HTTP endpoint outside the LLM `git_command` whitelist, and runs `git pull -u origin <branch>` automatically when the current branch has no upstream. Related desktop endpoints: `POST /files/commit-and-push`, `GET /files/commits`, `GET /files/unpushed-count`.
+
+---
+
+## Workbench Dock
+
+The top-right toggle button (`#workbench-toggle`) opens and closes a persistent right-hand dock. Its width is draggable, it can be maximized, and the chat area reflows to make room. Dock state is persisted in `localStorage` under `moss.workbench.v1` (`{open, width, tab, treeWidth, maximized}`; defaults `width` 720 / `treeWidth` 240).
+
+The dock has four tabs:
+
+- **Files** — a lazy-loaded directory tree with a project selector and filter; up to 12 file tabs; a Source/Preview switch (Markdown is rendered, HTML/SVG are shown via a Blob URL with `sandbox="allow-scripts"` and no `allow-same-origin`); `@ Mention` inserts a file path into the composer without sending the message.
+- **Changes** — backed by `GET /files/changes` and `GET /files/diff`; a non-git directory shows "not a Git repository".
+- **Terminal** — see below.
+- **Browser** — reuses the `browser-live.js` 3s polling; the dock opens automatically when the Agent runs a `browser_*` tool.
+
+The unread/change badge caps at `99+`. The implementation reuses the existing `#file-preview-panel` and `#browser-float` elements by moving them into the dock with their ids unchanged, so the existing diff / edit / copy code is untouched.
+
+### Interactive Terminal and /ws/terminal
+
+The Terminal tab runs a real shell over the `WS /ws/terminal` WebSocket. On Unix it uses a real PTY via `pty.fork()` (so full-screen programs such as `vim` / `top` work); on Windows it falls back to a pipe shell **without a TTY (no full-screen TUI)**. The frontend uses xterm.js + FitAddon UMD builds vendored under `desktop/libs/` (no frontend build step). The working directory follows the selected project (`_workspace_for_user` / `directory_path`).
+
+The protocol is JSON: the client sends `{"type":"input","data":...}` and `{"type":"resize","cols":80,"rows":24}`; the server sends `ready` / `output` / `exit` / `error`.
+
+**HTTP auth middleware does not cover WebSockets**, so the route validates the session cookie explicitly and closes with `4401` on failure. Concurrency is capped at `_MAX_SESSIONS = 8` (excess connections are closed with `1013`). On disconnect the process group is killed and reaped.
+
+`requirements.txt` requires `websockets>=12,<15`: uvicorn loads the WS backend dynamically, and a missing `websockets` also broke the pre-existing `/ws/tool-progress` handshake.
+
+---
+
+## Execution Control
+
+### Live Intervention Queue
+
+Text typed while a run is active is queued rather than sent immediately. `↑` promotes a queued item to an immediate intervention (`injectStepNow` / `promoteQueuedItem`), and `×` removes it. After a write grant, the blocked step is retried (`retryAfterGrant`). `POST /sessions/{id}/inject` with `mode=step` now returns `{"ok":false,"active":false,"reason":"no_active_run"}` when no run is active, instead of silently queueing the item.
+
+### Todo Completion Guard
+
+`config.py:65` defines `enable_todo_guard: bool = True`. It is **config.yaml only — there is no environment variable for it**. A `post_model_hook` stops a premature final answer while todo items are still `pending` / `in_progress` and injects one reminder per round (marker `【任务清单收尾检查】`). It deliberately stands aside when the adjacent ToolMessage contains `__CONFIRM_NEEDED__` / `__PERMISSION_NEEDED__` (the model is waiting for user confirmation/authorization). At final completion, `unfinished_notice()` appends an honest "N items unfinished" note without altering any state.
+
+### Tool Step Display and Result Status
+
+Step cards now show "label + target" (`toolSummary`). SSE `tool_result` events carry `status` / `error_kind` / `error_msg`. `agent_core/tool_result.py` `classify()` inspects only the first 24 characters for explicit prefixes and returns `ok / empty / error / timeout`; a `⏱` background handoff counts as `ok` (there is no fifth status). The message body never affects classification, and history replay carries the status/error fields too.
+
+### Parallel Tool Calls and Batch Compaction
+
+Compaction runs once per parent batch (`_compacted_batches`), so a parallel group of tool calls is not compacted repeatedly. Each `run_shell` call has an isolated output queue, and `run_shell` gained a `description` argument used for the step label.
 
 ---
 
@@ -295,6 +383,8 @@ MOSS_BROWSER_PROFILE_DIR=/path/to/profile     # optional profile dir (default ~/
 - **Takeover (B)**: the panel offers an "Open in real browser" button (`window.open` on the current URL), so you can open the same page in your own browser and keep operating (form state / login / page state left by the agent). When the backend is Obscura (CDP), the takeover endpoint's `cdp_url` field exposes the DevTools entry for `chrome://inspect`.
 - Both backend endpoints are auth-guarded (`/api/browser/live`, `/api/browser/takeover-url`), so the existing security boundary is unchanged.
 
+**Navigation fallback and DOM extraction limits:** `browser_navigate` first waits for `networkidle`; when that times out at 10s it falls back to waiting for the DOM to go quiet (`_NAV_DOM_STABLE`: `timeout` 5000 / `quiet_ms` 500 / `quiet_intervals` 3) and appends a ⚠️ note if the page is still unstable. DOM extraction is capped by `MAX_NODES=400` / `MAX_VISITS=3000` / `MAX_TEXT=60`, and password fields emit `[redacted]`. `browser_get_dom(max_depth=5)` caps depth at 8; `browser_wait_for_dom_stable(timeout=10000, quiet_ms=500, quiet_intervals=3)` clamps `timeout` to ≤ 60000, `quiet_ms` to 100–5000, and `quiet_intervals` to 2–10.
+
 **Supported tools (all share one global browser instance and work on whichever backend is active):**
 
 | Tool | Purpose |
@@ -313,6 +403,9 @@ MOSS_BROWSER_PROFILE_DIR=/path/to/profile     # optional profile dir (default ~/
 | `browser_wait_for_dom_stable` | Wait for the DOM to stop changing (replaces networkidle on SPA/long-poll pages) |
 | `browser_drag` | Drag an element to a target |
 | `browser_slide` | Slide operation with human-like trajectory simulation |
+| `browser_takeover` | Open the current page in a real browser for manual takeover |
+| `browser_form_inspect` | Inspect the fields of a form |
+| `browser_form_fill` | Fill form fields (Jev-assisted decisions) |
 
 ### Captcha Recognition
 
@@ -360,13 +453,7 @@ It supports:
 
 The sidebar shows loaded skills in a fixed-height scrollable panel. Hovering a skill displays its description and triggers. When users ask which skills are available, the backend returns the real `SkillRegistry` contents instead of relying on model guesses.
 
-Currently 13 built-in skills:
-
-
-
-
-
-Currently 13 built-in skills:
+The repository bundles 18 skills (the main ones are listed below):
 
 | Skill | Source | Purpose |
 |------|--------|---------|
@@ -424,6 +511,7 @@ The desktop UI supports opening multiple session tabs at once, so you can view s
 - **State persistence**: opening, closing, and activating a tab writes to `localStorage` (`desktop_chat_tabs_v1`) in real time; on browser refresh all tabs are restored with their history loaded
 - **Loading effect**: a tab that is currently streaming shows a light-blue shimmer animation over its title; the effect stops automatically when the request completes
 - **Session isolation**: each tab's SSE stream, run state, and stop logic are fully independent
+- **Workbench dock state**: the dock's open / width / tab state is persisted separately in `localStorage` under `moss.workbench.v1`
 
 ### SSE Persistence
 
@@ -471,7 +559,9 @@ Third-party plugins can extend Agent capabilities, including custom tools, event
 | Endpoint | Method | Description |
 | --- | --- | --- |
 | `/plugins` | GET | List loaded plugins |
-| `/plugins/{name}/toggle` | POST | Enable / disable a plugin |
+| `/plugin-frontend` | GET | List plugin frontend injections |
+| `/plugin-state/{plugin_id}` | GET | Read a plugin's persisted settings |
+| `/plugin-state/{plugin_id}` | POST | Save a plugin's persisted settings |
 
 Plugin parameter changes trigger an automatic hot reload, no service restart needed.
 
@@ -487,6 +577,8 @@ A generic LLM decision layer that encapsulates complex judgments as reusable dec
 | Shell risk gating | `run_shell` runs Jev to judge semantic risk before a high-risk command; if flagged, it is blocked |
 | Captcha confidence | Recognition results are cross-validated; low confidence suggests refresh & retry |
 | Context compression | Discriminative compression (keep/drop decisions) instead of naive truncation |
+
+Deterministic 4xx failures trip a circuit breaker that puts Jev into a cooldown (default `JEV_DOWN_SECONDS=300`); during cooldown, decisions silently degrade instead of failing the task. Call `reset_jev_breaker()` to clear the breaker manually.
 
 ---
 ## WeChat Integration
@@ -660,7 +752,9 @@ Main endpoints:
 | `/wechat/sessions` | GET | WeChat session list |
 | `/wechat/sessions/{id}` | GET | WeChat session messages |
 | `/plugins` | GET | List loaded plugins |
-| `/plugins/{name}/toggle` | POST | Enable/disable a plugin |
+| `/plugin-frontend` | GET | List plugin frontend injections |
+| `/plugin-state/{plugin_id}` | GET | Read a plugin's persisted settings |
+| `/plugin-state/{plugin_id}` | POST | Save a plugin's persisted settings |
 | `/cron` | GET/POST | List all scheduled tasks / create |
 | `/cron/{task_id}` | PUT/DELETE | Update / delete a scheduled task |
 | `/cron/parse` | POST | Parse a cron expression |
@@ -670,6 +764,35 @@ Main endpoints:
 | `/skills/pending/approve` | POST | Approve a candidate skill (with `name` in body) |
 | `/skills/pending/reject` | POST | Reject a candidate skill (with `name` in body) |
 | `/health` | GET | Health check |
+
+**Workbench & WebSocket endpoints** (see /docs for the full list)
+
+| Endpoint | Description |
+| --- | --- |
+| `GET /files/browse` | Browse a directory tree |
+| `GET /files/read` | Read a workspace file |
+| `POST /files/write` | Write a workspace file |
+| `GET /files/changes` | List working-tree changes |
+| `GET /files/diff` | Get a file diff |
+| `POST /files/stash` | Stash current changes |
+| `GET /files/stash-list` | List stashes |
+| `POST /files/stash-pop` | Pop a stash |
+| `GET /files/unpushed-count` | Count unpushed commits |
+| `GET /files/commits` | List commits |
+| `GET /files/commit-diff` | Get the diff of a commit |
+| `GET /files/commit-files` | List files in a commit |
+| `POST /files/track` | Track (stage) a file |
+| `POST /files/untrack` | Untrack (unstage) a file |
+| `POST /files/generate-commit-message` | Generate a commit message |
+| `POST /files/commit` | Create a commit |
+| `POST /files/commit-and-push` | Commit and push in one step |
+| `POST /files/push` | Push commits |
+| `POST /files/pull` | Pull from the remote |
+| `WS /ws/terminal` | Interactive terminal WebSocket |
+| `WS /ws/tool-progress` | Tool-progress event WebSocket |
+| `GET /api/browser/live` | Current browser live view (screenshot + DOM) |
+| `GET /api/browser/takeover-url` | URL for browser takeover in a real browser |
+| `POST /sessions/{id}/inject` | Inject an intervention into a session |
 
 All APIs except login, logout, token login, and health check require authentication.
 
@@ -700,7 +823,6 @@ Type=simple
 WorkingDirectory=/opt/desktop-agent
 Environment=AGENT_HOST=0.0.0.0
 Environment=AGENT_PORT=8080
-Environment=AGENT_OPEN_BROWSER=0
 Environment=DESKTOP_AGENT_AUTH_USER=admin
 Environment=DESKTOP_AGENT_AUTH_PASSWORD=change-me
 Environment=DESKTOP_AGENT_AUTH_SECRET=replace-with-random-secret
@@ -728,7 +850,7 @@ For public deployments, place the service behind HTTPS reverse proxy, set a stro
 
 ## Windows Packaging
 
-Build a distributable package:
+The desktop app is now delivered uniformly as an **Electron installer** — an NSIS installer plus a `win-unpacked` directory in `dist/electron/`. The earlier extracted bundle with `Start Moss Agent.bat` is no longer distributed. `build.cmd` is now used only to build the backend artifacts:
 
 ```cmd
 packaging\windows\build.cmd
@@ -740,14 +862,7 @@ Or:
 powershell -ExecutionPolicy Bypass -File .\packaging\windows\build.ps1
 ```
 
-Output:
-
-```text
-dist\windows\DesktopAgent-Windows\
-dist\windows\DesktopAgent-Windows.zip
-```
-
-After extraction, users can double-click `Start Moss Agent.bat`. Configuration, sessions, and workspaces are stored in the user directory by default.
+Build note: `packaging/windows/DesktopAgent.spec` must include `websockets` in `hiddenimports`. Uvicorn loads the WebSocket backend dynamically and PyInstaller's static scan cannot see it; without it the packaged build fails the `/ws/terminal` and `/ws/tool-progress` handshakes. Configuration, sessions, and workspaces are stored in the user directory by default.
 
 ---
 
@@ -757,7 +872,12 @@ After extraction, users can double-click `Start Moss Agent.bat`. Configuration, 
 desktop-agent/
 ├── agent_core/
 │   ├── main.py                 # FastAPI entry, API, auth, users, artifact routes
-│   ├── agent.py                # DesktopAgent, LangGraph, streaming events, context handling
+│   ├── agent.py                # Mixin composition shell only
+│   ├── agent_init.py           # Agent init mixin
+│   ├── agent_run.py            # Agent run-loop mixin
+│   ├── agent_chat.py           # Agent chat mixin
+│   ├── agent_helpers.py        # Agent helper mixin
+│   ├── tool_result.py          # Tool result status classification
 │   ├── config.py               # Providers, model settings, environment variables, persisted config
 │   ├── context_manager.py      # Context estimation, thresholds, compression
 │   ├── subagents.py            # coder/reviewer/debugger/searcher subagents + parallel support
@@ -767,6 +887,16 @@ desktop-agent/
 │   ├── session_store.py        # SQLite session storage
 │   ├── user_manager.py         # Multi-user data directories
 │   ├── network_resolver.py     # DNS fallback resolver
+│   ├── api/routes/
+│   │   ├── terminal.py         # Interactive terminal WebSocket route
+│   │   ├── browser.py          # Browser live-view / takeover routes
+│   │   ├── projects.py         # Project routes
+│   │   ├── cron.py             # Scheduled-task routes
+│   │   ├── mcp.py              # MCP routes
+│   │   ├── update.py           # Update routes
+│   │   └── admin_evolution.py  # Admin self-evolution routes
+│   ├── services/
+│   │   └── git.py              # Git service helpers
 │   ├── dbcli/                   # Database interaction core library
 │   │   ├── auth.py              # Column/row-level permission engine
 │   │   ├── connection.py        # SQLAlchemy connection pool
@@ -792,10 +922,22 @@ desktop-agent/
 │       ├── browser_tools.py    # Browser automation + captcha recognition (Playwright, screenshot token URL)
 │       ├── memory_tools.py     # Memory tools
 │       ├── system_tools.py     # System info and Skills list
-│       └── database_tool.py    # Database interaction tools (db_schema, db_query, db_connections)
+│       ├── database_tool.py    # Database interaction tools (db_schema, db_query, db_connections)
+│       ├── ocr_tools.py        # Vision-model OCR (image_to_text)
+│       ├── ask_user_tools.py   # ask_user tool
+│       ├── session_tools.py    # Session tools
+│       ├── context_tools.py    # Context tools
+│       ├── jev_tools.py        # Jev decision-layer tools
+│       ├── resource_limits.py  # Subprocess rlimit helpers
+│       ├── vision_router.py    # Vision model routing
+│       ├── async_tasks.py      # Async/background task helpers
+│       └── mcp_tools.py        # MCP tools
 ├── desktop/
-│   └── index.html              # Single-page frontend with built-in i18n
-├── skills/                     # 14 built-in skills (9 oh-my-openagent + 5 Superpowers)
+│   ├── index.html              # Single-page frontend with built-in i18n
+│   ├── js/features/workbench*.js  # Workbench dock feature modules
+│   ├── styles/workbench.css    # Workbench dock styles
+│   └── libs/xterm*             # Vendored xterm.js + FitAddon UMD builds
+├── skills/                     # 18 built-in skills
 ├── start.sh
 ├── start.cmd
 ├── generate_login_url.py
@@ -814,4 +956,4 @@ desktop-agent/
 | Frontend | Plain HTML/CSS/JS + marked.js |
 | State | LangGraph MemorySaver + SQLite |
 | Auth | HttpOnly Cookie + HMAC signature |
-| Runtime | Python 3.9+ (3.10+ recommended) |
+| Runtime | Python 3.10+ (3.12 recommended, matching the Docker image) |

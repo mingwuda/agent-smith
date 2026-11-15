@@ -14,9 +14,11 @@ Moss Agent 是一个本地/私有部署的桌面 AI 工作台。它基于 FastAP
 - [登录与多用户](#登录与多用户)
 - [模型配置](#模型配置)
 - [使用方式](#使用方式)
+- [右侧工作台](#右侧工作台)
+- [执行过程控制](#执行过程控制)
 - [文件制品](#文件制品)
 - [Python 实时输出流](#python-实时输出流)
-- [ZIP 文件上传与分析](#zip-文件上传与分析)
+- [附件上传与分析](#附件上传与分析)
 - [长上下文处理](#长上下文处理)
 - [Skills](#skills)
 - [子代理](#子代理)
@@ -83,6 +85,13 @@ Moss Agent 是一个本地/私有部署的桌面 AI 工作台。它基于 FastAP
 | 自进化记忆 | 借鉴 EverOS：Agent 完成任务 → reflect 提炼 technique → 累积 Case → 达阈值蒸馏候选 SKILL → 半自动审批生效 |
 | 插件系统 | 插件加载器 + 事件钩子 + 设置页管理，支持自定义 SSE 事件推送和前端注入；参数变更自动热重载 |
 | Jev 决策 | 通用 LLM 决策库：表单字段自动填充、shell 风险门控、验证码置信度交叉校验、判别式上下文压缩 |
+| 右侧工作台 | 右上角一键展开的文件/更改/终端/浏览器四合一面板，宽度可拖拽、可最大化，状态存 localStorage |
+| 交互式终端 | 基于真 PTY 的 `/ws/terminal`，xterm.js 前端，vim/top 可用，cwd 跟随当前项目，并发上限 8 |
+| 实时干预队列 | 执行中输入进入队列，可 ↑ 立即干预或 × 移除；授权后重试被拦步骤，无 active run 时明确返回而非静默入桶 |
+| Todo 收尾守卫 | `enable_todo_guard` 默认开启，模型准备结束但 todo 未完成时注入提醒再走一轮，最终如实追加未完成项 |
+| 工具状态分类 | `tool_result.py` 的 `classify()` 按开头显式前缀分 ok/empty/error/timeout 四类，SSE 与历史回放都带 status/error |
+| 图片压缩与视觉识别 | 大图压缩后送模型，checkpoint 按模型视觉能力剥离图片，纯文本模型 400 自动重试，OCR 统一走视觉模型 |
+| 文档附件 | 支持 PDF / Word / Excel（20MB）与图片（8MB）附件，落盘到工作区，由文件工具/视觉模型处理 |
 
 ---
 
@@ -93,7 +102,7 @@ Moss Agent 是一个本地/私有部署的桌面 AI 工作台。它基于 FastAP
 
 ### 环境要求
 
-- Python 3.9+，推荐 3.10+（3.9 通过 `from __future__ import annotations` 兼容）
+- Python 3.10+（推荐 3.12，与 Docker 镜像一致）
 - 一个 OpenAI 兼容模型 API Key
 - 可选：Git、curl、Windows 打包环境
 
@@ -120,7 +129,7 @@ http://127.0.0.1:8899/
 
 ```bash
 cd agent_core
-.venv/bin/python main.py
+../.venv/bin/python main.py
 ```
 
 Windows 可执行：
@@ -190,13 +199,13 @@ python generate_login_url.py --host 127.0.0.1 --port 8899 --expires 300 --user a
 
 | 字段 | 说明 |
 | --- | --- |
-| 模型厂商 | OpenAI、DeepSeek、通义千问、Anthropic 或自定义 Provider |
+| 模型厂商 | 全部为自定义 Provider（无内置厂商列表）：可任意命名并填写 OpenAI 兼容地址，用于 OpenAI / Claude / DeepSeek / 通义 / MiMo 等 |
 | API Key | 模型服务密钥 |
 | 模型名称 | 例如 `gpt-4o`、`deepseek-chat`、`qwen-plus`、`mimo-v2.5-pro`、`claude-sonnet-4-20250514` |
 | API 地址 | OpenAI 兼容地址，留空则使用厂商默认地址 |
 | 最大推理步数 | LangGraph 单次任务最大循环步数，默认 `60` |
 | 请求重试次数 | 模型连接错误重试次数，默认 `3` |
-| 请求超时 | 模型读取超时，默认 `30` 秒 |
+| 请求超时 | 模型读取超时，默认 `120` 秒（下限 60 秒） |
 | 上下文窗口 | 当前模型最大上下文长度；留空时按模型名内置估算 |
 
 配置保存到：
@@ -225,18 +234,27 @@ python generate_login_url.py --host 127.0.0.1 --port 8899 --expires 300 --user a
 | `AGENT_API_TIMEOUT_SECONDS` | 模型请求超时秒数 | `120` | 可选 |
 | `AGENT_CONTEXT_WINDOW_TOKENS` | 手动指定模型上下文窗口 | 自动识别 | 可选 |
 | `AGENT_API_HOST_IPS` | 自定义模型网关 DNS 兜底 IP 列表 | 空 | 可选 — 仅网络排障时使用 |
-| `AGENT_SHARED_TOKEN` | 共享 API Token | 空 | 可选 |
 | `DESKTOP_AGENT_AUTH_COOKIE_SECURE` | Cookie 是否仅 HTTPS 发送 | `0` | 可选 — 公网 HTTPS 部署建议设为 `1` |
+| `AGENT_IMAGE_COMPRESS` | 图片压缩开关（0 关闭） | `1` | 可选 |
+| `AGENT_IMAGE_MAX_EDGE` | 图片压缩最大边长 | `1280` | 可选 |
+| `AGENT_IMAGE_QUALITY` | 压缩 JPEG 质量 | `82` | 可选 |
+| `JEV_DOWN_SECONDS` | Jev 熔断静默降级秒数 | `300` | 可选 |
 
 `AGENT_API_HOST_IPS` 只用于 DNS/网络排障，服务不会内置任何厂商 IP。多个 IP 用英文逗号分隔。
+
+`MOSS_RLIMIT*`、`MOSS_PERSISTABLE_BROWSER`、`MOSS_BROWSER_PROFILE_DIR`、`OBSCURA_CDP_URL` 见对应能力章节；`enable_todo_guard` 仅能在 config.yaml 中配置，暂无环境变量。
 
 ### 图片输入与视觉模型
 
 前端支持直接粘贴图片到输入区。后端会把图片转换为 OpenAI 兼容的 `image_url` 消息格式。
 
-图片不会写入 SQLite 历史，也会在本轮完成后从 LangGraph checkpoint 中清理，避免后续纯文本消息重复携带图片。
+图片不会写入 SQLite 历史。`_strip_checkpoint_images` 会**全量扫描 checkpoint 历史消息**（不再只看最近 20 条），并按**实际解析出的 provider/model 是否支持视觉**决定保留或剥离图片，避免后续纯文本消息重复携带图片。`is_image_input_error()` 还增加对 `only support text` / `support text input` 的识别，遇到纯文本模型报 400 时自动剥离图片重试。
 
 MiMo 系列模型有特殊处理：当本轮包含图片，且当前模型名包含 `mimo` 但不是 `mimo-v2.5` / `mimo-v2-omni` 时，系统会临时使用 `mimo-v2.5` 执行本轮请求，并在前端显示提示。默认模型设置不会被修改。
+
+**图片压缩**：送模型前仅当原始体积 > 300KB 或最大边长超过 `max_edge` 才压缩（小图不损失质量），默认 `max_edge=1280`、JPEG quality=82，含透明通道保留 PNG。可用 `AGENT_IMAGE_COMPRESS`（默认 `1`，`0` 关闭）、`AGENT_IMAGE_MAX_EDGE`（`1280`）、`AGENT_IMAGE_QUALITY`（`82`）调整。
+
+**OCR 统一走视觉模型**：已移除系统 tesseract 依赖与全部相关代码。`ocr_image(image)` 工具只保留 image 参数（去掉 `lang`），统一经 `image_to_text(data_url)` 调视觉模型描述图片；未配置视觉模型时返回明确提示文案。
 
 ---
 
@@ -250,6 +268,10 @@ MiMo 系列模型有特殊处理：当本轮包含图片，且当前模型名包
 - `Enter` 换行
 - `Cmd/Ctrl + Enter` 发送
 - 直接粘贴图片
+- 上传文档附件（PDF / Word / Excel）与图片
+- 执行中输入的文字进入干预队列，可点 ↑ 立即干预或 × 移除
+- 设置入口在右上角用户菜单（不再是顶部 ⚙️ 按钮）
+- 右上角开关可展开/收起右侧工作台
 - 执行中点击“停止”终止当前任务
 
 示例问题：
@@ -266,6 +288,7 @@ MiMo 系列模型有特殊处理：当本轮包含图片，且当前模型名包
 记住：我希望回复默认使用中文
 帮我规划一个博客系统，列出 Todo 清单并逐步完成
 帮我分析这个项目的代码结构，生成一个改进建议报告
+在终端里看一下当前目录
 ```
 
 ### Git 工具边界
@@ -292,6 +315,7 @@ git_revert       git_command
 | `merge <branch>` | 合并分支 |
 | `worktree list / add / remove / prune` | 工作树管理 |
 | `remote -v` | 查看远程仓库 |
+| `fetch` | 抓取远程（严格白名单：仅 `fetch_safe_flags`，带值标志 `--depth` / `--filter`，禁止 refspec 与 `-f` / `--mirror` / `--stdin`） |
 
 安全策略：
 
@@ -301,11 +325,13 @@ git_revert       git_command
 - `git commit --amend -m` 仅允许改写最近提交信息（amend 会改写历史，仅限用户明确要求时使用）
 - `git_push` 只允许普通 push、指定 remote/branch、首次设置 upstream
 - `git_revert` 只允许单个 revision，支持 `--no-commit`
-- 不开放 `pull`、`reset`、`restore`、force push、range revert、merge revert 等高风险操作
+- **LLM 的 `git_command` 白名单不开放** `pull` / `reset` / `restore` / force push（以及 range revert、merge revert 等高风险操作）
+- 注意两套边界不要混淆：桌面端 HTTP `POST /files/pull` 是**独立端点**，不在 LLM 白名单内，无 upstream 时会自动执行 `git pull -u origin <branch>`
+- 桌面端还提供 `POST /files/commit-and-push`、`GET /files/commits`、`GET /files/unpushed-count` 等文件/Git 相关端点（完整路由以 `/docs` 为准）
 
 ### Shell 工具边界
 
-`run_shell` 工具支持跨平台 shell 命令执行：
+`run_shell` 工具支持跨平台 shell 命令执行，签名为 `run_shell(command, timeout, description="")`。新增的 `description` 参数用于生成步骤卡片的标签（见「执行过程控制」）。
 
 | 平台 | 使用的 Shell |
 |------|-------------|
@@ -320,6 +346,7 @@ git_revert       git_command
 - 默认 120 秒超时（最大 600 秒）
 - 输出超过 20000 字符时自动截断（保留头 8000 + 尾 8000）
 - 自动对比执行前后工作区文件变更并汇总
+- 资源限制注入会跳过 `from __future__` 导入再插入 prologue；ulimit 前缀用 `;` 而非 `&&`，避免限制失败时短路掉命令本体
 
 ### 子进程资源限制
 
@@ -340,6 +367,10 @@ git_revert       git_command
 **关于注入方式**：默认用 `ulimit` 前缀（shell）与脚本首部 `setrlimit`（Python）施加，
 而**不用** `preexec_fn`。CPython 文档明确警告 `preexec_fn` 在多线程进程中
 fork 后、exec 前可能因锁状态死锁；本项目有常驻后台线程，故默认规避。
+
+- `MOSS_RLIMIT=0` 与 `MOSS_RLIMIT_MODE=off` 都会关闭全部限制。
+- Python prologue 注入在脚本首部插入 `setrlimit`，且会**先跳过 `from __future__` 导入行再插入**（future 语句必须位于文件开头，否则语法错误）。
+- 该能力只依赖标准库 `resource` 与 shell `ulimit`，**在 `requirements` 之外、无新增依赖**。
 
 **平台差异**：macOS 内核对 `RLIMIT_AS` / `RLIMIT_DATA` 的 `setrlimit` 静默忽略，
 内存上限在 macOS 上**不生效**，只能靠 CPU 时间到顶兜底。需要严格内存隔离请用
@@ -397,6 +428,12 @@ MOSS_BROWSER_PROFILE_DIR=/path/to/profile       # 可选用指定 profile 目录
 - **接管（方案 B）**：面板提供「在真实浏览器打开」按钮（`window.open` 当前页 URL），你可在自己的浏览器里直接打开继续操作（表单、登录态、页面状态即 agent 留下的现场）。当后端为 Obscura（CDP）时，接管端点的 `cdp_url` 字段给出 DevTools 入口供 `chrome://inspect` 连接。
 - 后端端点有鉴权（`/api/browser/live`、`/api/browser/takeover-url` 均校验登录），不改变现有安全边界。
 
+**导航静默兜底**：`browser_navigate` 等待 `networkidle` 超过 10s 未完成时，自动改走 DOM 静默兜底（`_NAV_DOM_STABLE`：timeout 5000 / quiet_ms 500 / quiet_intervals 3）；若仍不稳定会在结果里追加 ⚠️ 提示，而不是直接失败。
+
+**DOM 抽取上限与脱敏**：结构化 DOM 抽取设 `MAX_NODES=400`、`MAX_VISITS=3000`、`MAX_TEXT=60` 上限，密码字段输出统一为 `[redacted]`。
+
+**DOM 相关工具参数**：`browser_get_dom(max_depth=5)`（上限 8）、`browser_wait_for_dom_stable(timeout=10000, quiet_ms=500, quiet_intervals=3)`；参数会钳制到 `timeout≤60000`、`quiet_ms` 100–5000、`quiet_intervals` 2–10。
+
 **支持的工具（全部经由同一全局浏览器实例，当前后端下均生效）：**
 | 工具 | 用途 |
 |------|------|
@@ -414,6 +451,9 @@ MOSS_BROWSER_PROFILE_DIR=/path/to/profile       # 可选用指定 profile 目录
 | `browser_wait_for_dom_stable` | 等待 DOM 停止变化（SPA/长轮询页替代 networkidle） |
 | `browser_drag` | 拖拽元素到目标位置 |
 | `browser_slide` | 滑块操作（含人类化轨迹模拟） |
+| `browser_takeover` | 获取接管当前页面的入口 |
+| `browser_form_inspect` | 检查表单字段结构 |
+| `browser_form_fill` | 配合 Jev 逐字段自动填写表单 |
 
 ### 验证码识别
 
@@ -459,6 +499,67 @@ MOSS_BROWSER_PROFILE_DIR=/path/to/profile       # 可选用指定 profile 目录
 - `PUT /sessions/{session_id}/workspace` — 设置工作目录
 - `GET /sessions/{session_id}/workspace` — 获取工作目录
 
+---
+
+
+<a href="#目录">⬆ 返回目录</a>
+
+## 右侧工作台
+
+右上角 `#workbench-toggle` 按钮可一键展开/收起右侧工作台。面板宽度可拖拽、可最大化，展开时聊天区自动让位。面板状态（开关、宽度、当前 tab 等）持久化在 `localStorage` 的 `moss.workbench.v1`，结构为 `{open, width, tab, treeWidth, maximized}`，默认 `width=720` / `treeWidth=240`。
+
+工作台内置 4 个 tab：
+
+- **文件**：懒加载目录树、项目下拉切换、文件名筛选；可同时打开多文件标签（上限 12），每个标签支持源码/预览切换，Markdown 走渲染、HTML/SVG 走 Blob URL 并套 `sandbox="allow-scripts"`（不给 `allow-same-origin`）；`@ 引用` 只把文件路径插入输入框，不自动发送。
+- **更改**：复用 `GET /files/changes` 与 `GET /files/diff` 展示改动与 diff；非 Git 目录显示「当前目录不是 Git 仓库」。
+- **终端**：见下方「交互式终端与 /ws/terminal」子节。
+- **浏览器**：复用 `browser-live.js` 每 3s 轮询实时视图，Agent 执行 `browser_*` 工具时自动展开。
+
+其它上限：多文件标签最多 12 个；「更改」徽标数量超过 99 时显示 `99+`。
+
+复用技巧：`#file-preview-panel` 与 `#browser-float` 在初始化时用 `appendChild` 搬进 dock，id 保持不变，因此原有的 diff / 编辑 / 复制逻辑零改动即可复用。
+
+### 交互式终端与 /ws/terminal
+
+终端 tab 通过 `WS /ws/terminal` 提供一个真 PTY shell：Unix 下用 `pty.fork()`，`vim` / `top` 等全屏程序可用；Windows 降级为管道 shell，**无 TTY、不支持全屏 TUI**。前端采用 xterm.js + FitAddon 的 UMD 构建，已 vendored 到 `desktop/libs/`，无需任何前端构建链。终端 cwd 跟随当前项目（复用 `_workspace_for_user` / 项目 `directory_path`）。
+
+通信协议为 JSON 文本帧：
+
+- 前端 → 后端：`{"type":"input","data":...}`（输入）、`{"type":"resize","cols":80,"rows":24}`（窗口尺寸）
+- 后端 → 前端：`{"type":"ready","cwd":...,"shell":...}`（就绪）、`output`（输出）、`exit`（退出）、`error`（错误）
+
+安全与资源约束：
+
+- **HTTP 认证中间件不覆盖 WebSocket**，因此在路由里显式做登录 cookie 校验，失败时 `close(4401)`。
+- 并发上限 `_MAX_SESSIONS = 8`，超限时 `close(1013)`。
+- 连接断开时用 `killpg` + `waitpid` 回收整个进程组，避免遗留 shell 进程。
+- 依赖 `websockets>=12,<15`：uvicorn 通过动态加载选择 WS 后端，原先 `requirements` 未声明该依赖，会导致 `/ws/terminal` 与 `/ws/tool-progress` 握手失败，现已补上。
+
+---
+
+
+<a href="#目录">⬆ 返回目录</a>
+
+## 执行过程控制
+
+### 实时干预队列
+
+任务执行中输入的内容不会立即打断当前步骤，而是进入干预队列：可点 ↑ 立即干预（`injectStepNow` / `promoteQueuedItem`）把排队项提前执行，或点 × 移除。写入授权获批后会立即重试被拦下的步骤（`retryAfterGrant`）。`POST /sessions/{id}/inject` 的 `mode=step` 在没有 active run 时返回 `{"ok":false,"active":false,"reason":"no_active_run"}`，不再静默入桶。
+
+### 任务清单收尾守卫
+
+`config.py` 中 `enable_todo_guard: bool = True` 默认开启，**只能通过 config.yaml 配置，env_map 中没有对应环境变量**。当模型准备结束、但 todo 仍有 `pending` / `in_progress` 项时，`post_model_hook` 会注入提醒并再走一轮（每轮最多一次，标记 `【任务清单收尾检查】`）；若紧邻的 ToolMessage 含 `__CONFIRM_NEEDED__` / `__PERMISSION_NEEDED__`（模型正在等用户确认/授权）则放行。最终结束前用 `unfinished_notice()` 如实追加「还有 N 项未完成」，不篡改 todo 状态。
+
+### 步骤展示与工具状态
+
+步骤卡片改为「标签 + 目标」两段式展示（`toolSummary`）；SSE 的 `tool_result` 事件带 `status` / `error_kind` / `error_msg` 字段。`agent_core/tool_result.py` 的 `classify()` 只检查开头 24 字符内的显式前缀，把结果分为 `ok` / `empty` / `error` / `timeout` 四类，`⏱` 转后台归入 `ok`（不新增第五种 status），正文内容不参与判定。历史消息回放同样带 status/error。
+
+### 并行工具调用与批次压缩
+
+同一批 parent run 只压缩一次（`_compacted_batches` 去重）；`run_shell` 每次调用使用独立输出队列，避免并行时串流；`run_shell` 新增 `description` 参数，用于生成步骤卡片的标签。
+
+---
+
 
 <a href="#目录">⬆ 返回目录</a>
 
@@ -489,7 +590,7 @@ Markdown 文件会同时提供：
 
 <a href="#目录">⬆ 返回目录</a>
 
-## ZIP 文件上传与分析
+## 附件上传与分析
 
 支持上传 `.zip` 压缩包（最大 50MB），后端自动解压到工作区并生成文件清单：
 
@@ -501,6 +602,8 @@ Markdown 文件会同时提供：
 ```
 
 LLM 会直接看到项目结构，可以据此分析代码、给出建议或执行后续操作。解压后的文件保留在工作区 `~/.agent_zip/{name}_{hash}/` 目录下，Agent 可直接读写。
+
+除 ZIP 外，输入框还支持 PDF / Word / Excel 文档附件（`.pdf` / `.doc` / `.docx` / `.xls` / `.xlsx`，上限 20MB）与图片附件（8MB），上传后落盘到 `~/agent_workspace/.agent_uploads/`。后端只保存文件、不解析内容，交由文件工具或视觉模型按需处理（见 `agent_core/services/workspace.py`）。
 
 ---
 
@@ -695,6 +798,7 @@ Agent 完成任务
 桌面端支持在同一界面打开多个会话页签，无需切换侧边栏即可并行查看多个对话。
 
 - **状态持久化**：打开/关闭/激活页签实时写入 `localStorage`（`desktop_chat_tabs_v1`），刷新浏览器自动还原所有页签并加载各自的历史消息
+- **工作台状态**：右侧工作台的开关/宽度/当前 tab 等状态额外持久化在 `localStorage`（`moss.workbench.v1`）
 - **loading 效果**：正在请求中的页签标题带浅蓝扫光动画（参考 deepseek-harness 风格），请求结束自动停止
 - **会话隔离**：每个页签的 SSE 流、运行状态、停止逻辑互相独立，不会串台
 
@@ -753,7 +857,8 @@ API：
 | 端点 | 方法 | 说明 |
 | --- | --- | --- |
 | `/plugins` | GET | 列出已加载插件 |
-| `/plugins/{name}/toggle` | POST | 启用/禁用插件 |
+| `/plugin-frontend` | GET | 获取插件注入的前端资源 |
+| `/plugin-state/{plugin_id}` | GET/POST | 读取 / 保存插件的持久化设置 |
 
 插件参数变更时自动热重载，无需重启服务。
 
@@ -772,6 +877,8 @@ API：
 | Shell 风险门控 | `run_shell` 高危命令前 Jev 判断语义风险，命中则拦截 |
 | 验证码置信度 | 识别结果交叉校验，低置信度建议刷新重试 |
 | 上下文压缩 | 判别式压缩（保留/丢弃决策），替代简单截断 |
+
+Jev 调用遇到 4xx 确定性失败会触发熔断，默认 `JEV_DOWN_SECONDS=300`，熔断期间静默降级（不再反复请求）；可用 `reset_jev_breaker()` 手动复位。
 
 ---
 
@@ -946,7 +1053,7 @@ LLM_PROVIDER=openai
 AGENT_USERS=admin:your-strong-password;guest:guest123
 
 # 可选
-# AGENT_CONTEXT_WINDOW=128000
+# AGENT_CONTEXT_WINDOW_TOKENS=128000
 # AGENT_RECURSION_LIMIT=60
 ```
 
@@ -1162,6 +1269,8 @@ powershell -ExecutionPolicy Bypass -File .\packaging\windows\build.ps1
 dist\windows\DesktopAgent-Windows\   # 自包含后端目录（被 electron-builder 收进安装包）
 ```
 
+> 注意：`packaging/windows/DesktopAgent.spec` 的 `hiddenimports` 必须包含 `websockets`（uvicorn 通过 importlib 动态加载 WS 后端，PyInstaller 静态扫描不到），否则打包版 `/ws/terminal` 与 `/ws/tool-progress` 会握手失败。
+
 ### Electron 桌面应用（唯一桌面交付形态）
 
 如果你希望用户像使用原生桌面软件一样——**双击安装、无浏览器、不暴露本地端口**，可用 Electron 把同一套后端与前端包装成原生窗口：
@@ -1244,10 +1353,15 @@ set DESKTOP_AGENT_PIP_TRUSTED_HOST=your-internal-pypi-host
 ## 项目结构
 
 ```text
-moss-agent/
+desktop-agent/
 ├── agent_core/
 │   ├── main.py                 # FastAPI 入口、middleware、Agent 生命周期
-│   ├── agent.py                # DesktopAgent、LangGraph、流式事件、上下文处理
+│   ├── agent.py                # Mixin 组合壳（仅导入）
+│   ├── agent_init.py           # 初始化/模型装配
+│   ├── agent_run.py            # LangGraph 流式执行/SSE
+│   ├── agent_chat.py           # 模型调用/反思
+│   ├── agent_helpers.py        # 上下文压缩/todo 守卫
+│   ├── tool_result.py          # 工具结果状态分类
 │   ├── config.py               # Provider、模型、环境变量和配置持久化
 │   ├── context_manager.py      # 上下文估算、阈值和压缩
 │   ├── subagents.py            # coder/reviewer/debugger/searcher 子代理 + 并行支持
@@ -1268,9 +1382,17 @@ moss-agent/
 │   │       ├── db.py           # 数据库连接管理
 │   │       ├── system.py       # 设置与用户管理
 │   │       ├── wechat.py       # 微信 Bot 管理端点
+│   │       ├── admin_evolution.py # 自进化审批相关路由
+│   │       ├── browser.py      # 浏览器相关路由
+│   │       ├── cron.py         # 定时任务路由
+│   │       ├── mcp.py          # MCP 相关路由
+│   │       ├── projects.py     # 项目相关路由
+│   │       ├── terminal.py     # 终端 WebSocket 路由
+│   │       ├── update.py       # 更新相关路由
 │   │       └── monitoring.py   # 用量统计与健康检查
 │   ├── services/
 │   │   ├── workspace.py        # 工作区与 ZIP 解压工具
+│   │   ├── git.py              # Git 操作服务
 │   │   └── agent_service.py    # Agent 调用封装
 │   ├── network_resolver.py     # DNS 兜底解析
 │   ├── dbcli/                   # 数据库交互核心库
@@ -1282,9 +1404,11 @@ moss-agent/
 │   │   ├── cli.py               # Click 命令行工具
 │   │   └── permissions.yaml     # 权限规则模板
 │   ├── memory/
-│   │   └── local_memory.py     # 长期记忆
+│   │   ├── local_memory.py     # 长期记忆
+│   │   └── fts_index.py        # 全文检索索引
 │   ├── monitoring/
-│   │   └── usage_tracker.py    # 用量统计
+│   │   ├── usage_tracker.py    # 用量统计
+│   │   └── tool_diagnostics.py # 工具调用诊断
 │   ├── skills/
 │   │   ├── loader.py           # SKILL.md 解析（支持 YAML frontmatter）
 │   │   └── registry.py         # SkillRegistry 技能注册表
@@ -1299,10 +1423,22 @@ moss-agent/
 │       ├── memory_tools.py     # 记忆工具
 │       ├── system_tools.py     # 系统信息和 Skills 列表
 │       ├── database_tool.py    # 数据库交互工具（db_schema, db_query, db_connections）
+│       ├── ask_user_tools.py   # ask_user 征询工具
+│       ├── mcp_tools.py        # MCP 工具集成
+│       ├── ocr_tools.py        # OCR 图片识别工具
+│       ├── session_tools.py    # 会话相关工具
+│       ├── context_tools.py    # 上下文相关工具
+│       ├── jev_tools.py        # Jev 决策工具
+│       ├── resource_limits.py  # 子进程资源限制
+│       ├── vision_router.py    # 视觉模型路由
+│       ├── async_tasks.py      # 异步任务
 │       └── todo_tools.py       # Todo 清单任务分解与进度跟踪
 ├── desktop/
-│   └── index.html              # 单页前端（已拆分为 js/styles/libs 子目录）
-├── skills/                     # 项目内 Skills（9 个 oh-my-openagent + 5 个 Superpowers）
+│   ├── index.html              # 单页前端（已拆分为 js/styles/libs 子目录）
+│   ├── js/features/workbench*.js  # 右侧工作台前端逻辑
+│   ├── styles/workbench.css    # 工作台样式
+│   └── libs/xterm*             # vendored xterm.js UMD 构建
+├── skills/                     # 项目内 Skills（18 个）
 ├── electron/                   # Electron 桌面壳（跨平台：main.js / package.json / loading.html）
 ├── packaging/windows/          # Windows 打包脚本（build.cmd / build-electron.cmd）
 ├── packaging/macos/            # macOS 打包脚本（build.sh / build-electron-mac.sh）
@@ -1327,7 +1463,7 @@ moss-agent/
 | 前端 | 原生 HTML/CSS/JS + marked.js + highlight.js |
 | 状态 | LangGraph MemorySaver + SQLite |
 | 认证 | HttpOnly Cookie + HMAC 签名 |
-| 运行时 | Python 3.13+ |
+| 运行时 | Python 3.10+（Docker 为 3.12） |
 
 ---
 
@@ -1344,6 +1480,9 @@ moss-agent/
 - 长期记忆需要用户明确要求才写入，超过 10 天自动清理。
 - 多用户微信 Bot token 按用户隔离存储，互不干扰。
 - 公网部署必须配置强密码、固定密钥和 HTTPS。
+- `/files/read` 与 `/files/write` 统一用 `target.resolve().relative_to(base.resolve())` 做包含检查（替代原先的系统目录前缀黑名单，修复 macOS `/etc/passwd → /private/etc/passwd` 绕过与符号链接逃逸），越界返回 403。
+- WebSocket 端点需显式校验登录 cookie（HTTP 认证 middleware 不覆盖 WS 握手）。
+- 交互式终端会话并发上限 8，超限拒绝新连接。
 ## API
 
 启动后访问：
@@ -1384,7 +1523,6 @@ http://127.0.0.1:8899/docs
 | `/users` | GET/POST | 管理用户 |
 | `/users/{user_id}` | DELETE | 删除用户 |
 | `/users/me` | GET | 当前登录用户 |
-| `/users/me` | GET | 当前登录用户 |
 | `/db/connections` | GET/POST | 列出或添加数据库连接 |
 | `/db/connections/{name}` | DELETE | 删除数据库连接 |
 | `/db/connections/{name}/test` | POST | 测试已保存连接 |
@@ -1399,7 +1537,8 @@ http://127.0.0.1:8899/docs
 | `/wechat/sessions` | GET | 微信会话列表 |
 | `/wechat/sessions/{id}` | GET | 微信会话消息 |
 | `/plugins` | GET | 列出已加载插件 |
-| `/plugins/{name}/toggle` | POST | 启用/禁用插件 |
+| `/plugin-state/{plugin_id}` | GET | 读取插件的持久化设置 |
+| `/plugin-state/{plugin_id}` | POST | 保存插件的持久化设置 |
 | `/cron` | GET/POST | 列出所有定时任务 / 创建 |
 | `/cron/{task_id}` | PUT/DELETE | 更新 / 删除定时任务 |
 | `/cron/parse` | POST | 解析 cron 表达式 |
@@ -1411,6 +1550,35 @@ http://127.0.0.1:8899/docs
 | `/health` | GET | 健康检查 |
 
 除登录、退出、Token 登录和健康检查外，其它 API 都需要登录。
+
+**文件工作台与 WebSocket**（完整路由以 `/docs` 为准）
+
+| 端点 | 方法 | 说明 |
+| --- | --- | --- |
+| `/files/browse` | GET | 浏览工作区目录 |
+| `/files/read` | GET | 读取工作区文件 |
+| `/files/write` | POST | 写入工作区文件 |
+| `/files/changes` | GET | 列出当前改动 |
+| `/files/diff` | GET | 查看文件 diff |
+| `/files/stash` | POST | 暂存当前改动 |
+| `/files/stash-list` | GET | 列出 stash |
+| `/files/stash-pop` | POST | 恢复 stash |
+| `/files/unpushed-count` | GET | 未推送提交数量 |
+| `/files/commits` | GET | 提交历史 |
+| `/files/commit-diff` | GET | 某次提交的 diff |
+| `/files/commit-files` | GET | 某次提交涉及的文件 |
+| `/files/track` | POST | 跟踪文件 |
+| `/files/untrack` | POST | 取消跟踪文件 |
+| `/files/generate-commit-message` | POST | 生成提交信息 |
+| `/files/commit` | POST | 提交改动 |
+| `/files/commit-and-push` | POST | 提交并推送 |
+| `/files/push` | POST | 推送到远程 |
+| `/files/pull` | POST | 拉取远程 |
+| `/ws/terminal` | WS | 交互式终端 |
+| `/ws/tool-progress` | WS | 工具进度推送 |
+| `/api/browser/live` | GET | 浏览器实时视图 |
+| `/api/browser/takeover-url` | GET | 浏览器接管地址 |
+| `/sessions/{id}/inject` | POST | 注入干预内容 |
 
 ---
 

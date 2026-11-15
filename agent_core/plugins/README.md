@@ -45,7 +45,7 @@ on_load(host) / on_unload(host)                 # 生命周期
 
 - `PluginUI.onEvent(eventName, cb)` — 注册自定义 SSE 事件回调（E）
 - `PluginUI.loadState(id)` / `PluginUI.saveState(id, value)` — 插件设置持久化
-  （落盘 `~/.desktop_agent/plugin_state_<id>.json`，经 `GET/POST /system/plugin-state/{id}`）
+  （落盘 `~/.desktop_agent/plugin_state_<id>.json`，经 `GET/POST /plugin-state/{id}`）
 - `PluginUI.unregister(id)` / `PluginUI.sync([id,...])` — 移除/同步已注入的 DOM 落点
 
 ### 设置 Tab 的渲染约定
