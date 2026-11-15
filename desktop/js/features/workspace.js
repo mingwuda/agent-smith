@@ -620,6 +620,7 @@ function toggleProjectMenu(btn, projectId) {
   const items = [
     { icon: '📝', label: t('viewChanges') || '查看变更清单', fn: () => openFileBrowser(projectId) },
     { icon: '🕘', label: t('viewCommits') || '查看提交清单', fn: () => openCommitsPanel(projectId) },
+    { icon: '⬇️', label: t('pullCode') || '拉取代码', fn: () => pullProjectFromMenu(projectId) },
     { icon: '✎', label: t('editProject') || '编辑', fn: () => editProject(projectId) },
     { icon: '⏰', label: t('cronTasks') || '定时任务', fn: () => openCronPanel(projectId) },
     { icon: '🗑', label: t('deleteProject') || '删除', danger: true, fn: () => deleteProject(projectId) },
@@ -726,6 +727,24 @@ async function pushUnpushedCommits() {
   }
 }
 
+// 拉取远程代码（核心逻辑，供「变更清单」菜单与项目 ⋯ 菜单共用）
+async function _pullRepo(projectId) {
+  const res = await fetch('/files/pull', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project_id: projectId || '' }),
+  });
+  return await res.json();
+}
+
+// 拉取成功后刷新变更清单：仅当面板打开、且正看着同一个项目时
+function _refreshBrowserAfterPull(projectId) {
+  const fbEl = document.getElementById('file-browser-panel');
+  if (!fbEl || fbEl.style.display === 'none') return;
+  if (String(currentProjectId || '') !== String(projectId || '')) return;
+  refreshFileBrowser();
+}
+
 async function pullCommits() {
   const item = document.getElementById('fb-menu-pull');
   if (!item || item.disabled) return;
@@ -733,12 +752,7 @@ async function pullCommits() {
   const originalText = item.innerHTML;
   item.innerHTML = '<span class="fb-menu-icon">⏳</span> 拉取中...';
   try {
-    const res = await fetch('/files/pull', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ project_id: currentProjectId || '' }),
-    });
-    const d = await res.json();
+    const d = await _pullRepo(currentProjectId);
     if (d.success) {
       if (typeof showToast === 'function') showToast('✅ ' + (d.output || '拉取成功'));
       // 拉取后刷新文件树和推送状态
@@ -752,6 +766,28 @@ async function pullCommits() {
   } finally {
     item.disabled = false;
     item.innerHTML = originalText;
+  }
+}
+
+// 项目 ⋯ 菜单「拉取代码」：与变更清单视图里的拉取共用同一后端与结果处理
+const _pullInFlight = new Set();
+async function pullProjectFromMenu(projectId) {
+  const key = String(projectId || '');
+  if (_pullInFlight.has(key)) return;   // 防重复点击（pull 最长 60s）
+  _pullInFlight.add(key);
+  if (typeof showToast === 'function') showToast('⬇️ ' + (t('pullingCode') || '正在拉取代码…'));
+  try {
+    const d = await _pullRepo(projectId);
+    if (d && d.success) {
+      if (typeof showToast === 'function') showToast('✅ ' + (d.output || '拉取成功'));
+      _refreshBrowserAfterPull(projectId);
+    } else {
+      alert('拉取失败：\n' + ((d && d.output) || '未知错误'));
+    }
+  } catch (e) {
+    alert('拉取失败：' + (e && e.message ? e.message : e));
+  } finally {
+    _pullInFlight.delete(key);
   }
 }
 
