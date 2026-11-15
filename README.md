@@ -1,6 +1,6 @@
 # Moss Agent
 
-[中文](README.md) | [English](README.en.md)
+[中文](README.md) | [English](README.en.md) | [架构说明](ARCHITECTURE.md)
 
 
 Moss Agent 是一个本地/私有部署的桌面 AI 工作台。它基于 FastAPI、LangGraph 和 OpenAI 兼容模型接口，提供聊天式任务执行、工具调用、文件制品下载、Skills 技能扩展、多用户隔离、长期记忆和可视化执行过程。
@@ -239,10 +239,11 @@ python generate_login_url.py --host 127.0.0.1 --port 8899 --expires 300 --user a
 | `AGENT_IMAGE_MAX_EDGE` | 图片压缩最大边长 | `1280` | 可选 |
 | `AGENT_IMAGE_QUALITY` | 压缩 JPEG 质量 | `82` | 可选 |
 | `JEV_DOWN_SECONDS` | Jev 熔断静默降级秒数 | `300` | 可选 |
+| `AGENT_COMPACTION_RATIO` | 全局上下文压缩触发阈值比例（`0` = 自动，合法区间 `(0, 0.95]`；per-model 策略优先） | `0` | 可选 |
 
 `AGENT_API_HOST_IPS` 只用于 DNS/网络排障，服务不会内置任何厂商 IP。多个 IP 用英文逗号分隔。
 
-`MOSS_RLIMIT*`、`MOSS_PERSISTABLE_BROWSER`、`MOSS_BROWSER_PROFILE_DIR`、`OBSCURA_CDP_URL` 见对应能力章节；`enable_todo_guard` 仅能在 config.yaml 中配置，暂无环境变量。
+`MOSS_RLIMIT*`、`MOSS_PERSISTABLE_BROWSER`、`MOSS_BROWSER_PROFILE_DIR`、`OBSCURA_CDP_URL` 见对应能力章节；唯一配置文件是 `~/.desktop_agent/config.json`（项目没有 `config.yaml`），`enable_todo_guard` 未接入配置文件与环境变量，只能在代码中调整。
 
 ### 图片输入与视觉模型
 
@@ -548,7 +549,7 @@ MOSS_BROWSER_PROFILE_DIR=/path/to/profile       # 可选用指定 profile 目录
 
 ### 任务清单收尾守卫
 
-`config.py` 中 `enable_todo_guard: bool = True` 默认开启，**只能通过 config.yaml 配置，env_map 中没有对应环境变量**。当模型准备结束、但 todo 仍有 `pending` / `in_progress` 项时，`post_model_hook` 会注入提醒并再走一轮（每轮最多一次，标记 `【任务清单收尾检查】`）；若紧邻的 ToolMessage 含 `__CONFIRM_NEEDED__` / `__PERMISSION_NEEDED__`（模型正在等用户确认/授权）则放行。最终结束前用 `unfinished_notice()` 如实追加「还有 N 项未完成」，不篡改 todo 状态。
+`config.py` 中 `enable_todo_guard: bool = True` 默认开启，**它是 `AgentConfig` 的 dataclass 默认值，未进入 `config.save()` / `env_map` / 设置页，只能在代码中调整**（项目没有 `config.yaml`，唯一配置文件是 `~/.desktop_agent/config.json`）。当模型准备结束、但 todo 仍有 `pending` / `in_progress` 项时，`post_model_hook` 会注入提醒并再走一轮（每轮最多一次，标记 `【任务清单收尾检查】`）；若紧邻的 ToolMessage 含 `__CONFIRM_NEEDED__` / `__PERMISSION_NEEDED__`（模型正在等用户确认/授权）则放行。最终结束前用 `unfinished_notice()` 如实追加「还有 N 项未完成」，不篡改 todo 状态。
 
 ### 步骤展示与工具状态
 
@@ -1110,7 +1111,7 @@ ExecStart=${DA_PYTHON:-/opt/desktop-agent/.venv/bin/python} agent_core/main.py
 # 崩溃自动拉起，比 nohup 更稳；守护进程（guardian）也依赖此 unit 名做 Restart
 Restart=always
 RestartSec=5
-# 配置开关在此注入（按需取消注释；不配置则按 config.yaml / 默认值）
+# 配置开关在此注入（按需取消注释；不配置则按 config.json / 默认值）
 # Environment=AGENT_SELF_EVOLUTION=1
 # Environment=AGENT_SELF_HEALING=1
 # Environment=AGENT_SELF_HEALING_INTERVAL=600
@@ -1438,7 +1439,7 @@ desktop-agent/
 │   ├── js/features/workbench*.js  # 右侧工作台前端逻辑
 │   ├── styles/workbench.css    # 工作台样式
 │   └── libs/xterm*             # vendored xterm.js UMD 构建
-├── skills/                     # 项目内 Skills（18 个）
+├── skills/                     # 项目内 Skills（19 个）
 ├── electron/                   # Electron 桌面壳（跨平台：main.js / package.json / loading.html）
 ├── packaging/windows/          # Windows 打包脚本（build.cmd / build-electron.cmd）
 ├── packaging/macos/            # macOS 打包脚本（build.sh / build-electron-mac.sh）
@@ -1575,7 +1576,7 @@ http://127.0.0.1:8899/docs
 | `/files/push` | POST | 推送到远程 |
 | `/files/pull` | POST | 拉取远程 |
 | `/ws/terminal` | WS | 交互式终端 |
-| `/ws/tool-progress` | WS | 工具进度推送 |
+| `/ws/tool-progress` | WS | 工具进度推送（遗留端点，前端现用 `/tool-progress-json` 轮询） |
 | `/api/browser/live` | GET | 浏览器实时视图 |
 | `/api/browser/takeover-url` | GET | 浏览器接管地址 |
 | `/sessions/{id}/inject` | POST | 注入干预内容 |

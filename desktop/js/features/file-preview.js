@@ -121,6 +121,13 @@ function closeFilePreview() {
   const panel = document.getElementById('file-preview-panel');
   if (panel) panel.classList.remove('open');
   document.body.classList.remove('file-preview-open');
+  // 面板搬进右侧工作台后，diff 也渲染到「更改」tab 的 #wb-changes-diff；
+  // 关闭时同步清空，避免残留上一份 diff。
+  if (panel && panel.closest('#workbench-dock')) {
+    const box = document.getElementById('wb-changes-diff');
+    if (box) box.innerHTML = '<div class="wb-empty">' + escapeHtml(t('wbPickFile') || '选择文件查看差异') + '</div>';
+    document.querySelectorAll('.wb-change-item').forEach(n => n.classList.remove('active'));
+  }
 }
 
 function copyFileContent() {

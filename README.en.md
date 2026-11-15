@@ -1,6 +1,6 @@
 # Moss Agent
 
-[中文](README.md) | [English](README.en.md)
+[中文](README.md) | [English](README.en.md) | [Architecture](ARCHITECTURE.md)
 
 Moss Agent is a locally hosted, private desktop AI agent. It is built with FastAPI, LangGraph, and OpenAI-compatible model APIs, and provides chat-based task execution, tool calls, downloadable artifacts, Skills extensions, multi-user isolation, long-term memory, and visible execution steps.
 
@@ -172,11 +172,12 @@ Common environment variables:
 | `AGENT_IMAGE_MAX_EDGE` | Max image edge in pixels before compression | `1280` | Optional |
 | `AGENT_IMAGE_QUALITY` | JPEG quality for compressed images | `82` | Optional |
 | `JEV_DOWN_SECONDS` | Jev circuit-breaker cooldown in seconds | `300` | Optional |
+| `AGENT_COMPACTION_RATIO` | Global context-compaction ratio (`0` = auto, valid `(0, 0.95]`; per-model policies take precedence) | `0` | Optional |
 | `DESKTOP_AGENT_AUTH_COOKIE_SECURE` | Send cookie over HTTPS only | `0` | Optional — set to `1` for HTTPS deployments |
 
 `AGENT_API_HOST_IPS` is only for DNS/network troubleshooting. The service does not include vendor IPs. Separate multiple IPs with commas.
 
-`MOSS_RLIMIT*`, `MOSS_PERSISTABLE_BROWSER`, `MOSS_BROWSER_PROFILE_DIR`, and `OBSCURA_CDP_URL` are documented in their feature sections; `enable_todo_guard` can only be set in `config.yaml` (no environment variable exists).
+`MOSS_RLIMIT*`, `MOSS_PERSISTABLE_BROWSER`, `MOSS_BROWSER_PROFILE_DIR`, and `OBSCURA_CDP_URL` are documented in their feature sections. The only config file is `~/.desktop_agent/config.json` (there is no `config.yaml`), and `enable_todo_guard` is a code-level default exposed neither in the config file nor in any environment variable.
 
 ### Image Input and Vision Models
 
@@ -311,7 +312,7 @@ Text typed while a run is active is queued rather than sent immediately. `↑` p
 
 ### Todo Completion Guard
 
-`config.py:65` defines `enable_todo_guard: bool = True`. It is **config.yaml only — there is no environment variable for it**. A `post_model_hook` stops a premature final answer while todo items are still `pending` / `in_progress` and injects one reminder per round (marker `【任务清单收尾检查】`). It deliberately stands aside when the adjacent ToolMessage contains `__CONFIRM_NEEDED__` / `__PERMISSION_NEEDED__` (the model is waiting for user confirmation/authorization). At final completion, `unfinished_notice()` appends an honest "N items unfinished" note without altering any state.
+`config.py:65` defines `enable_todo_guard: bool = True`. It is **a code-level dataclass default** — not present in `config.save()`, `env_map`, or the settings page; the project has no `config.yaml` (the only config file is `~/.desktop_agent/config.json`). A `post_model_hook` stops a premature final answer while todo items are still `pending` / `in_progress` and injects one reminder per round (marker `【任务清单收尾检查】`). It deliberately stands aside when the adjacent ToolMessage contains `__CONFIRM_NEEDED__` / `__PERMISSION_NEEDED__` (the model is waiting for user confirmation/authorization). At final completion, `unfinished_notice()` appends an honest "N items unfinished" note without altering any state.
 
 ### Tool Step Display and Result Status
 
@@ -453,7 +454,7 @@ It supports:
 
 The sidebar shows loaded skills in a fixed-height scrollable panel. Hovering a skill displays its description and triggers. When users ask which skills are available, the backend returns the real `SkillRegistry` contents instead of relying on model guesses.
 
-The repository bundles 18 skills (the main ones are listed below):
+The repository bundles 19 skills (the main ones are listed below):
 
 | Skill | Source | Purpose |
 |------|--------|---------|
@@ -789,7 +790,7 @@ Main endpoints:
 | `POST /files/push` | Push commits |
 | `POST /files/pull` | Pull from the remote |
 | `WS /ws/terminal` | Interactive terminal WebSocket |
-| `WS /ws/tool-progress` | Tool-progress event WebSocket |
+| `WS /ws/tool-progress` | Tool-progress event WebSocket (legacy; the UI now polls `/tool-progress-json`) |
 | `GET /api/browser/live` | Current browser live view (screenshot + DOM) |
 | `GET /api/browser/takeover-url` | URL for browser takeover in a real browser |
 | `POST /sessions/{id}/inject` | Inject an intervention into a session |

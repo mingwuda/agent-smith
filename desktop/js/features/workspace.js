@@ -1321,6 +1321,14 @@ async function commitDo(push) {
 }
 
 async function showFileDiff(filePath) {
+  // 面板搬进右侧工作台后，diff 由「更改」tab 的渲染器负责（内部自行 fetch）。
+  // 直接委托过去，避免与旧独立面板路径各 fetch 一次。
+  const fpp = document.getElementById('file-preview-panel');
+  if (fpp && fpp.closest('#workbench-dock') && window.WorkbenchChanges && WorkbenchChanges.showDiff) {
+    if (window.Workbench) Workbench.open('changes');
+    WorkbenchChanges.showDiff(filePath, null);
+    return;
+  }
   try {
     const qs = new URLSearchParams({ file_path: filePath });
     if (currentProjectId) qs.set('project_id', currentProjectId);
@@ -1386,6 +1394,24 @@ let _currentDiffText = '';
 function openFileDiffPreview(diffData) {
   const panel = document.querySelector('.file-preview-panel');
   if (!panel) return;
+
+  // 面板被搬进右侧工作台（workbench-dock）后，独立 fixed 面板不再可见
+  // （嵌在「文件」tab 内，而当前活跃的是「更改」tab）。此时把 diff 直接渲染到
+  // 「更改」tab 的 diff 区（#wb-changes-diff），并切到该 tab。兼容工作区变更
+  // 与提交历史（commit-diff）两类数据。与下方旧独立面板逻辑互斥。
+  const inDock = !!panel.closest('#workbench-dock');
+  if (inDock) {
+    _currentDiffText = diffData.diff_text || '';
+    const box = document.getElementById('wb-changes-diff');
+    if (box && typeof renderDiffHtml === 'function') {
+      box.classList.add('fpp-diff-wrap');
+      box.innerHTML = '';
+      renderDiffHtml(box, _currentDiffText || '(无差异)');
+      box.scrollTop = 0;
+    }
+    if (window.Workbench) Workbench.open('changes');
+    return;
+  }
 
   // 标题：显示文件名、状态标签和统计
   const titleEl = panel.querySelector('.fpp-title');
