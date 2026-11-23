@@ -66,6 +66,41 @@ def test_drop_orphan_tool_message():
     assert not _has_pairing_violation(repaired)
 
 
+def test_drop_invalid_tool_call_arguments():
+    # 回归（2026-11-23 agnes-3.0-flash 连续 400）：网关输出 arguments 非 JSON 的
+    # tool_call，langchain 存进 invalid_tool_calls（tool_calls 为空）。若当普通 AI
+    # 消息保留，回灌时原始非法字符串被塞进 function.arguments → 400 must be valid JSON。
+    # 必须连同后随 ToolMessage 整块丢弃，否则每次「继续」都从脏 checkpoint 必现 400。
+    bad = AIMessage(content="思考", invalid_tool_calls=[{
+        "type": "invalid_tool_call", "id": "call_bad", "name": "run_shell",
+        "args": '{"command": "echo hi"}...', "error": "not valid JSON",
+    }])
+    msgs = [HumanMessage(content="写吧"), bad,
+            ToolMessage(content="解析失败", tool_call_id="call_bad"),
+            HumanMessage(content="继续")]
+    repaired, changed = _drop_dangling_tool_call_messages(msgs)
+    assert changed is True
+    assert not any(getattr(m, "invalid_tool_calls", None) for m in repaired)
+    assert not _has_pairing_violation(repaired)
+
+
+def test_keep_valid_tool_block_with_invalid_sibling_dropped():
+    # 合法工具块保留，只有带 invalid_tool_calls 的那块被丢。
+    ok = AIMessage(content="", tool_calls=[{"id": "c_ok", "name": "run_shell", "args": {}}])
+    bad = AIMessage(content="", invalid_tool_calls=[{
+        "type": "invalid_tool_call", "id": "c_bad", "name": "run_shell",
+        "args": "{bad json", "error": "not valid JSON",
+    }])
+    msgs = [HumanMessage(content="hi"), ok,
+            ToolMessage(content="ok", tool_call_id="c_ok"), bad,
+            ToolMessage(content="fail", tool_call_id="c_bad")]
+    repaired, changed = _drop_dangling_tool_call_messages(msgs)
+    assert changed is True
+    types = [getattr(m, "type", "") for m in repaired]
+    assert types == ["human", "ai", "tool"], types
+    assert not _has_pairing_violation(repaired)
+
+
 def test_keep_valid_tool_block():
     # 完整的 AI(tool_calls)+ToolMessage 块必须原样保留，不能误删
     msgs = [HumanMessage(content="hi"), _ai_tool_call("c1"),

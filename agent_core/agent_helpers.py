@@ -876,6 +876,13 @@ def _drop_dangling_tool_call_messages(messages: list) -> tuple[list, bool]:
     id 重复/为空的畸形块（实测 deepseek 流式偶发），此时 1 条 ToolMessage 在
     set 视角"已覆盖"，但 API 按 tool_calls 数量校验仍报 insufficient tool
     messages。用 Counter 对 id 计数，数量不足即判残缺、整块丢弃。
+
+    ponytail: 带 invalid_tool_calls 的 AIMessage 也要整块丢弃。网关偶发返回
+    arguments 非法的 tool_call（实测 agnes-3.0-flash 流式偶发），langchain 解析
+    失败后不放进 tool_calls 而是存进 invalid_tool_calls；回灌时
+    _convert_message_to_dict 会把原始非法字符串塞进 function.arguments →
+    API 400 "arguments must be valid JSON"。若此处按 tool_calls 为空当普通 AI
+    消息保留，脏块会一直在 checkpoint 里、每次「继续」都必现 400。
     """
     from collections import Counter
 
@@ -885,7 +892,22 @@ def _drop_dangling_tool_call_messages(messages: list) -> tuple[list, bool]:
     while idx < len(messages):
         message = messages[idx]
         mtype = getattr(message, "type", "")
-        if mtype == "ai" and _tool_call_ids(message):
+        if mtype == "ai":
+            # 非法 tool_call（arguments 非 JSON）：langchain 把它存进 invalid_tool_calls，
+            # tool_calls 为空。回灌时原始非法字符串会被塞进 function.arguments → API 400。
+            # 连同其后随的 tool 结果整块丢弃，避免脏块残留 checkpoint 反复触发 400。
+            has_invalid = bool(getattr(message, "invalid_tool_calls", None))
+            if has_invalid:
+                changed = True
+                next_idx = idx + 1
+                while next_idx < len(messages) and getattr(messages[next_idx], "type", "") == "tool":
+                    next_idx += 1
+                idx = next_idx
+                continue
+            if not _tool_call_ids(message):
+                result.append(message)
+                idx += 1
+                continue
             expected: Counter = Counter()
             for call in getattr(message, "tool_calls", None) or []:
                 cid = call.get("id") if isinstance(call, dict) else getattr(call, "id", "")
