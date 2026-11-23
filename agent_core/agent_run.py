@@ -38,7 +38,7 @@ from agent_helpers import (
     _SCENE_PROMPTS, _connection_diagnostic, _detect_scene,
     _drop_dangling_tool_call_messages, _dump_context_profile,
     _extract_steps_from_messages, _extract_usage_tokens,
-    _human_content, _is_recursion_limit_error, _extract_reasoning, _message_text,
+    _human_content, _is_recursion_limit_error, _extract_reasoning, _message_text, _looks_truncated,
     _model_supports_vision, _normalize_messages, _recursion_limit_message, _retry_notifications_ctx,
     _sse, _strip_image_content_from_messages, _strip_think_tags, _synthesize_guard_summary,
     _synthetic_ocr_sse_steps, _split_inflight_tail,
@@ -1620,8 +1620,14 @@ class AgentRunMixin:
 
             # 流结束，发送正常完成事件（含最终回复内容）
             if not _done_yielded:
+                # ponytail: 上游偶发在句中停流却报 finish_reason=stop（实测 agnes-3.0-flash
+                # "shim 代码本身已经通了（签"），现有只查 length 识别不了。对最终文本做一次
+                # 「成对标点未闭合」兜底检测，命中就提示续写——只认铁证，不误伤正常回答。
+                if not truncated_final and _looks_truncated(final_buffer):
+                    logger.warning("[LLM_END] 回答疑似中途截断（未闭合标点），final_len=%d", len(final_buffer))
+                    truncated_final = True
                 if truncated_final:
-                    final_buffer = final_buffer + "\n\n⚠️ 以上回答可能因模型输出长度限制被截断，你可以说「继续」让我把剩余部分补完。"
+                    final_buffer = final_buffer + "\n\n⚠️ 以上回答可能被截断（未完整结束），你可以说「继续」让我把剩余部分补完。"
                 # 收尾兜底：post_model_hook 已提醒过一轮，仍有未完成项就如实告知用户。
                 # 这里不篡改状态（不把没做的事标成 done），只保证「任务已完成」与清单不一致时不静默。
                 try:

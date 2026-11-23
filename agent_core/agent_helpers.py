@@ -295,6 +295,26 @@ def _strip_think_tags(text: str) -> str:
     return cleaned.strip()
 
 
+def _looks_truncated(text: str) -> bool:
+    """判断一段最终回答是否疑似被上游中途截断（finish_reason 却报 stop）。
+
+    背景（2026-11-23 agnes-3.0-flash）：网关偶发在句中停流——如
+    "shim 代码本身已经通了（签"——但 finish_reason=stop，现有只查
+    finish_reason=length 的逻辑识别不了，半截回复被当成最终答案落盘。
+    上游行为我们控制不了，只能兜底提示用户说「继续」。
+
+    ponytail: 只认「成对标点未闭合」这类铁证，宁可漏报也不误报——
+    正常回答不会以悬空的（/「//code fence 结尾。不做语义或长度启发式。
+    """
+    if not text:
+        return False
+    # ponytail: 只查中文成对标点——ASCII () 和 ``` 在代码片段里太常见，误报率高。
+    for left, right in (("（", "）"), ("「", "」"), ("【", "】")):
+        if text.count(left) > text.count(right):
+            return True
+    return False
+
+
 def _normalize_messages(inp):
     """把 LangChain on_chat_model_start 回调的 input 归一化为扁平的消息列表。
 
