@@ -55,6 +55,7 @@ class RunRequest(BaseModel):
     attachments: list[AttachmentRequest] = Field(default_factory=list)
     project_id: str = ""
     provider: str = ""  # 可选：指定本次请求使用的 provider id（覆盖全局 active_provider，仅本次生效）
+    model: str = ""  # 可选：指定本次请求使用的模型名（覆盖 provider 默认模型，仅本次生效）
 
 
 class RunResponse(BaseModel):
@@ -167,7 +168,7 @@ async def run_agent(req: RunRequest, request: Request):
     attachments = _safe_attachments(req.attachments)
     display_text = _display_user_message(uid, req.message, attachments)
     session_store.add_message(uid, session_id, "user", display_text)
-    model_override = _image_model_override(attachments)
+    model_override = _image_model_override(attachments) or req.model
     # 解析可选的 provider 覆盖：仅当该 provider 在配置中存在时才生效（否则回退到全局 active_provider）
     provider_override = req.provider if (req.provider and agent and req.provider in (getattr(agent.config, "providers", {}) or {})) else ""
     # 本次请求实际生效的模型名（与 LLM 构建同一个规则：override > provider.model > config.model）。
@@ -280,7 +281,7 @@ async def run_agent_stream(req: RunRequest, request: Request):
     attachments = _safe_attachments(req.attachments)
     display_text = _display_user_message(uid, req.message, attachments)
     session_store.add_message(uid, session_id, "user", display_text)
-    model_override = _image_model_override(attachments)
+    model_override = _image_model_override(attachments) or req.model
     provider_override = req.provider if (req.provider and agent and req.provider in (getattr(agent.config, "providers", {}) or {})) else ""
     # 本次请求实际生效的模型名（与 LLM 构建同一个规则：override > provider.model > config.model）。
     # 回放消息展示「用户请求用的模型」，不能用全局默认模型（_current_model_name）。

@@ -82,14 +82,16 @@ function refreshProviderSelects(data) {
 
   // 首次加载跟随激活项；本函数会被重复调用（打开设置页、调整顺序后同步），
   // 此时必须保留用户当前选择，否则会把选择重置回 active_provider。
-  if (!composerProvider || !(composerProvider in providers)) {
+  // composerProvider 形如 "pid" 或 "pid/model"；校验时只取 pid 部分。
+  const currentPid = (composerProvider || '').split('/')[0];
+  if (!currentPid || !(currentPid in providers)) {
     composerProvider = active;
   }
   const current = composerProvider;
 
   // 只显示已配置 API Key 的 provider（激活项与当前选中项始终显示，避免空列表/丢选择）
   const filtered = entries.filter(([id, p]) =>
-    id === active || id === current || (p.model && p.api_key_configured));
+    id === active || id === currentPid || (p.model && p.api_key_configured));
 
   // 按 provider_order 排序（与设置页一致）
   const order = data.provider_order || [];
@@ -102,15 +104,32 @@ function refreshProviderSelects(data) {
     return ia - ib;
   });
 
+  // 纯 pid（如首次加载跟随 active）升级为 pid/默认model，保证下面能选中对应项
+  let currentFull = current;
+  if (currentFull && !currentFull.includes('/')) {
+    const p = providers[currentFull];
+    const def = p && (p.model || (p.models || [])[0]);
+    if (def) currentFull = currentFull + '/' + def;
+  }
+
   filtered.forEach(([id, provider]) => {
-    const option = document.createElement('option');
-    option.value = id;
-    option.textContent = providerLabel(provider, id) +
-      (id === current && !provider.api_key_configured
-        ? ' ' + (currentLanguage === 'en' ? '(no key)' : '(未配置 Key)')
-        : '');
-    if (id === current) option.selected = true;
-    select.appendChild(option);
+    const name = provider.name || id;
+    // 每个配置过的 model 都变成可选项；models 为空时用默认 model 兜底
+    const models = (provider.models && provider.models.length)
+      ? provider.models.slice()
+      : (provider.model ? [provider.model] : []);
+    // 默认 model 不在列表里时补上，保证用户当前默认选择不丢
+    if (provider.model && !models.includes(provider.model)) models.unshift(provider.model);
+    const noKey = !provider.api_key_configured
+      ? ' ' + (currentLanguage === 'en' ? '(no key)' : '(未配置 Key)')
+      : '';
+    models.forEach((model) => {
+      const option = document.createElement('option');
+      option.value = id + '/' + model;
+      option.textContent = name + ' · ' + model + noKey;
+      if (option.value === currentFull) option.selected = true;
+      select.appendChild(option);
+    });
   });
 
   // 没有可选项时给出占位提示

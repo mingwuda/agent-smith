@@ -824,6 +824,13 @@ async function send(queuedText) {
     return;
   }
 
+  // composerProvider 形如 "pid/model"（模型级选择）；拆成 provider + model 两个参数。
+  // 兼容旧值 "pid"（不含 /）时只传 provider，让后端用默认模型。
+  const _cpRaw = (typeof composerProvider !== 'undefined' ? composerProvider : '') || '';
+  const _slash = _cpRaw.indexOf('/');
+  const _reqProvider = _slash > 0 ? _cpRaw.slice(0, _slash) : _cpRaw;
+  const _reqModel = _slash > 0 ? _cpRaw.slice(_slash + 1) : '';
+
   addUserMessage(text, attachments);
   // 推入输入历史
   if (text) {
@@ -875,7 +882,8 @@ async function send(queuedText) {
         thread_id: threadId,
         attachments,
         project_id: (typeof currentProjectId !== 'undefined' ? currentProjectId : '') || '',
-        provider: (typeof composerProvider !== 'undefined' ? composerProvider : '') || '',
+        provider: _reqProvider,
+        model: _reqModel,
       }),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
