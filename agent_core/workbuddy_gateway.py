@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""
+WorkBuddy OpenAI 兼容 shim 网关。
+=================================
+把 desktop-agent（ChatOpenAI）接进 WorkBuddy CN 网关（copilot.tencent.com）。
+
+机制（逆向自 dsh-connect-workbuddy 插件 5.30.0，2026-11-23 实测通过）：
+  - 凭据：~/.workbuddy-tokens/workbuddy-cn-tokens.json 的 accounts[0].accessToken（OAuth Bearer JWT）
+  - 设备指纹：X-Machine-ID / X-Session-ID = sha256(NS\0salt\0purpose\0uid)[:36]
+    salt 来自 ~/.dsh/.workbuddy-device.json（与 dsh 插件共享同一台机器的稳定盐）
+  - 会话三件套：X-Conversation-ID / -Request-ID / -Message-ID（每请求现生成）
+  - 端点：POST https://copilot.tencent.com/v2/chat/completions （强制 stream=true）
+  - 上游只接受流式（非流式返回 code 11101）；返回标准 OpenAI SSE（chat.completion.chunk），
+    本 shim 逐块原样透传（不缓冲，保证打字机体验）。
+
+运行（日志与其他 agent 日志同放 ~/.desktop_agent/logs/）：
+    cd agent_core && nohup ../.venv/bin/python workbuddy_gateway.py 15721 \
+        >> ~/.desktop_agent/logs/workbuddy-shim.log 2>&1 &
+无第三方依赖（仅标准库 urllib，Python 3.9+）。
+"""
+import hashlib
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HOME = os.path.expanduser("~")
+TOKEN_FILE = os.getenv("WB_TOKEN_FILE", os.path.join(HOME, "workbuddy-tokens/workbuddy-cn-tokens.json"))
+DEVICE_FILE = os.path.join(HOME, ".dsh/.workbuddy-device.json")
+GATEWAY = "https://copilot.tencent.com/v2/chat/completions"
+UA = "CLI/2.63.2 CodeBuddy/2.63.2"
+TIMEOUT = 300
+MODELS = [
+    "hy4std", "hy4flash-free", "hy4flash", "deepseek-v4.1-flash", "glm-5.3",
+    "glm-5.3-flash", "glm-5.2", "space-bunny", "minimax-m3.1-flash",
+    "kimi-k3.1-pro", "kimi-k3-1", "kimi-k2.8-preview", "deepseek-v4-pro",
+    "step-5-preview", "mimo-v2.6-pro",
+]
+NS = "workbuddy-device-id"
+
+
+def log(msg):
+    print(f"[shim] {msg}", flush=True)
+
+
+def load_ctx():
+    """每次请求现读凭据（支持 WorkBuddy 应用刷新 token 后自动生效）。"""
+    acct = json.load(open(TOKEN_FILE, encoding="utf-8"))["accounts"][0]
+    salt = json.load(open(DEVICE_FILE, encoding="utf-8"))["salt"]
+    uid = acct["uid"]
+
+    def derive(purpose):
+        return hashlib.sha256(f"{NS}\0{salt}\0{purpose}\0{uid}".encode()).hexdigest()[:36]
+
+    return acct, uid, derive("machine"), derive("session")
+
+
+def build_headers(acct, uid, machine, session):
+    return {
+        "Authorization": f"Bearer {acct['accessToken']}",
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/plain, */*",
+        "X-Requested-With": "XMLHttpRequest",
+        "Origin": "https://www.codebuddy.cn",
+        "Referer": "https://www.codebuddy.cn/",
+        "User-Agent": UA,
+        "X-User-Id": uid,
+        "X-Domain": acct.get("domain", ""),
+        "X-Machine-ID": machine,
+        "X-Session-ID": session,
+        "X-Conversation-ID": str(uuid.uuid4()),
+        "X-Conversation-Request-ID": str(uuid.uuid4()),
+        "X-Conversation-Message-ID": str(uuid.uuid4()),
+    }
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        pass  # 自带 access log 太吵，用下面的 log()
+
+    def _send_json(self, code, obj, extra=None):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "POST, GET, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self):
+        url = self.path.split("?", 1)[0]
+        if url == "/health":
+            return self._send_json(200, {"ok": True, "gateway": GATEWAY})
+        if url == "/v1/models":
+            return self._send_json(200, {
+                "object": "list",
+                "data": [{"id": m, "object": "model", "created": 0, "owned_by": "workbuddy"} for m in MODELS],
+            })
+        self._send_json(404, {"error": {"message": f"no such route: GET {url}"}})
+
+    def do_POST(self):
+        url = self.path.split("?", 1)[0]
+        if url not in ("/v1/chat/completions", "/v1/chat/completions/"):
+            return self._send_json(404, {"error": {"message": f"no such route: POST {url}"}})
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length) or b"{}")
+        except Exception:
+            return self._send_json(400, {"error": {"message": "invalid JSON body"}})
+
+        # 上游不支持非流式请求（实测 code 11101）→ 强制 stream=true，SSE 原样透传。
+        body["stream"] = True
+        payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        started = time.time()
+        model = body.get("model", "(default)")
+        log(f"-> model={model} msgs={len(body.get('messages') or [])}")
+
+        try:
+            acct, uid, machine, session = load_ctx()
+            req = urllib.request.Request(GATEWAY, data=payload,
+                                         headers=build_headers(acct, uid, machine, session),
+                                         method="POST")
+            upstream = urllib.request.urlopen(req, timeout=TIMEOUT)
+        except urllib.error.HTTPError as e:
+            # 上游返回非 200（通常是 JSON 错误体）：原样回传，便于诊断。
+            raw = e.read()
+            log(f"<- HTTP {e.code}")
+            self.send_response(e.code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        except Exception as e:
+            log(f"upstream error: {e!r}")
+            return self._send_json(502, {"error": {"message": f"upstream error: {e}"}})
+
+        log(f"<- {upstream.status} ({time.time() - started:.1f}s)")
+        self.send_response(200)
+        self.send_header("Content-Type", upstream.headers.get("Content-Type") or "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        # ponytail: 无 Content-Length 的流响应必须显式 close——否则客户端会一直等
+        # 连接结束（BaseHTTPRequestHandler 不会自动加 chunked 终止块）。
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        try:
+            # ponytail: SSE 是按行分帧的，必须逐行读——read(8192) 会阻塞到填满
+            # 缓冲区或 EOF（上游 SSE 帧很小、结束连接慢），造成客户端长时间挂起。
+            # 读到 [DONE] 即主动收尾（标准 OpenAI SSE 结束标志），不必等上游关连接。
+            while True:
+                line = upstream.readline()
+                if not line:
+                    break
+                self.wfile.write(line)
+                self.wfile.flush()
+                if line.strip() == b"data: [DONE]":
+                    break
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # 客户端断开（用户点停止），正常收尾
+        finally:
+            upstream.close()
+
+
+if __name__ == "__main__":
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else int(os.getenv("WB_SHIM_PORT", 15721))
+    srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    log(f"listening on 127.0.0.1:{port} -> {GATEWAY} ({len(MODELS)} models)")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
