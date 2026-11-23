@@ -5,7 +5,10 @@
 本测试证明 dropper 能清理这两类残缺，且 compact_messages 切片不产生孤儿。
 """
 from agent_core.main import app  # noqa: F401  触发 sys.path 注入
-from agent_core.agent_helpers import _drop_dangling_tool_call_messages
+from agent_core.agent_helpers import (
+    _drop_dangling_tool_call_messages,
+    _sanitize_llm_input,
+)
 from agent_core.context_manager import (
     compact_messages,
     estimate_messages_tokens,
@@ -82,6 +85,42 @@ def test_drop_invalid_tool_call_arguments():
     assert changed is True
     assert not any(getattr(m, "invalid_tool_calls", None) for m in repaired)
     assert not _has_pairing_violation(repaired)
+
+
+def test_sanitize_llm_input_drops_invalid_before_send():
+    # 回归（2026-11-23 同会话重启后仍 400）：脏 AIMessage 来自 post_model_hook
+    # 注入，checkpoint 修复（on_chat_model_start 时）来不及影响本次 model_input。
+    # 发包前这道防线必须把 invalid_tool_calls 块连同其 ToolMessage 整块剔除。
+    bad = AIMessage(content="写截断了，重写完整文件", invalid_tool_calls=[{
+        "type": "invalid_tool_call", "id": "c_bad", "name": "write_file",
+        "args": '{"content": "...', "error": "not valid JSON",
+    }])
+    ok = AIMessage(content="", tool_calls=[
+        {"id": "c_ok", "name": "read_file", "args": {"path": "/x"}}])
+    inp = [HumanMessage(content="写吧"), ok,
+           ToolMessage(content="ok", tool_call_id="c_ok"),
+           bad, ToolMessage(content="fail", tool_call_id="c_bad"),
+           HumanMessage(content="【任务清单收尾检查】")]
+    out = _sanitize_llm_input(inp)
+    types = [getattr(m, "type", "") for m in out]
+    assert types == ["human", "ai", "tool", "human"], types
+    assert not any(getattr(m, "invalid_tool_calls", None) for m in out)
+
+
+def test_sanitize_llm_input_preserves_dict_shape():
+    bad = AIMessage(content="", invalid_tool_calls=[{
+        "type": "invalid_tool_call", "id": "c", "name": "run_shell",
+        "args": "{oops", "error": "not valid JSON"}])
+    inp = {"messages": [HumanMessage(content="hi"), bad]}
+    out = _sanitize_llm_input(inp)
+    assert isinstance(out, dict) and "messages" in out
+    assert not any(getattr(m, "invalid_tool_calls", None) for m in out["messages"])
+
+
+def test_sanitize_llm_input_leaves_plain_input_untouched():
+    # 非消息列表（如纯字符串提示词）原样返回，不误伤。
+    assert _sanitize_llm_input("hello") == "hello"
+    assert _sanitize_llm_input([]) == []
 
 
 def test_keep_valid_tool_block_with_invalid_sibling_dropped():

@@ -939,6 +939,25 @@ def _drop_dangling_tool_call_messages(messages: list) -> tuple[list, bool]:
     return result, changed
 
 
+def _sanitize_llm_input(inp):
+    """发包前剔除非法 tool_call 块（invalid_tool_calls），保持 input 结构不变。
+
+    只处理带 type 属性的 BaseMessage 列表；其它结构（字符串、提示词模板等）原样返回。
+    inp 可能是 list[BaseMessage] 或 dict{"messages": [...]}，按原结构回传。
+    """
+    if isinstance(inp, dict) and isinstance(inp.get("messages"), list):
+        cleaned, changed = _drop_dangling_tool_call_messages(inp["messages"])
+        if changed:
+            out = dict(inp)
+            out["messages"] = cleaned
+            return out
+        return inp
+    if isinstance(inp, list) and inp and hasattr(inp[0], "type"):
+        cleaned, changed = _drop_dangling_tool_call_messages(inp)
+        return cleaned if changed else inp
+    return inp
+
+
 def _split_inflight_tail(messages: list) -> tuple[list, list]:
     """把消息切成 [可压缩历史 head, 在飞工具尾块 tail]。
 
@@ -1448,6 +1467,13 @@ class RetryableLLM(Runnable):
         )
 
     async def astream(self, input, config=None, **kwargs):
+        # ponytail: 发包前最后一道防线——剔除 arguments 非法的 tool_call 块。
+        # checkpoint 修复（_repair_checkpoint_tool_history）在 on_chat_model_start
+        # 事件里跑，那时本次 model_input 已从 checkpoint 加载完，修的是「下一次」；
+        # 而 post_model_hook 注入的脏 AIMessage 在节点内直接进 LLM input，根本不过
+        # checkpoint。两处都会让 invalid_tool_calls 原样回灌 → 400 must be valid JSON。
+        # 这里在真正构造 payload 前整块剔除（连带其后 tool 结果，避免孤儿 ToolMessage）。
+        input = _sanitize_llm_input(input)
         idle_attempt = 0
         rl_attempt = 0
         ovf_attempt = 0
