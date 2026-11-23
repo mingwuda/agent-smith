@@ -2343,6 +2343,12 @@ function handleStreamEvent(data) {
 
     case 'error':
       _finalizeThinking();  // 出错，结束 thought 顶部面板
+      _cancelFinalRender(); // 取消挂起的逐字渲染，避免它把半截答案写回下面清理掉的节点
+      // 本轮可能先乐观流出了正文 token（模型在生成 tool_call 时输出了正文，
+      // 或收尾钩子触发的额外 LLM 调用失败）。出错时这段临时答案不是有效回复，
+      // 必须清掉——否则错误提示下方会留一个看似「最终回复」的半截气泡。
+      if (currentBotMsgEl) { currentBotMsgEl.remove(); currentBotMsgEl = null; }
+      currentFinalContent = '';
       hideTyping();
       removeThinkingHint();
       removeGeneratingBadge();
