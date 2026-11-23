@@ -108,14 +108,48 @@ class AgentInitMixin:
         self._rebuild_graph()
 
 
+    def _model_owner(self, model: str) -> str:
+        """返回唯一配置了该模型的 provider id；无主或歧义（多个 provider 都有）时返回 ""。"""
+        owners = [
+            pid for pid, p in (self.config.providers or {}).items()
+            if isinstance(p, dict) and model in (p.get("models") or [])
+        ]
+        return owners[0] if len(owners) == 1 else ""
+
     def _resolve_provider_config(self, model_override: str = "", provider_override: str = ""):
         """根据可选的 provider 覆盖解析本次 LLM 调用的有效参数。
 
         不修改 self.config（active_provider 保持不变），仅用于本次请求临时选用指定 provider。
         返回 (provider_id, model, api_key, base_url, is_anthropic)。
         """
+        providers = self.config.providers or {}
         pid = provider_override or self.config.active_provider
-        prov = (self.config.providers or {}).get(pid, {})
+        prov = providers.get(pid)
+        if not isinstance(prov, dict):
+            prov = {}
+        # 模型级选择（provider + model 两个独立参数）可能给出不一致的组合：前端可能保留了
+        # 已被移除/改属的模型，调用方也可能只传 model。若直接拼成"该 provider 的 base_url +
+        # 别人的 model"，上游只会回 400（如 deepseek 网关收到 hy4flash-free），且错误对用户
+        # 完全不可读。这里在入口把组合纠正为自洽的一对：
+        #   1) 该模型唯一归属另一个 provider → 跟随模型切换 provider（用户意图明确）
+        #   2) 否则回落该 provider 的默认模型（不改变 provider）
+        if model_override:
+            owned = (prov.get("models") or [])
+            if model_override not in owned and model_override != prov.get("model"):
+                owner = self._model_owner(model_override)
+                if owner and owner != pid:
+                    logger.warning(
+                        "[provider] 模型 %s 不属于 %s，按其归属自动改用 provider=%s",
+                        model_override, pid or "(空)", owner,
+                    )
+                    pid, prov = owner, providers[owner]
+                else:
+                    fallback = prov.get("model") or self.config.model
+                    logger.warning(
+                        "[provider] 模型 %s 不属于 %s，回落默认模型 %s",
+                        model_override, pid or "(空)", fallback,
+                    )
+                    model_override = ""
         is_anthropic = (pid == "anthropic")
         model = model_override or prov.get("model") or self.config.model
         api_key = prov.get("api_key") or self.config.api_key or "sk-no-key-required"

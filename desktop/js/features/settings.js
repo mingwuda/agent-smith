@@ -112,6 +112,7 @@ function refreshProviderSelects(data) {
     if (def) currentFull = currentFull + '/' + def;
   }
 
+  const seenValues = new Set();
   filtered.forEach(([id, provider]) => {
     const name = provider.name || id;
     // 每个配置过的 model 都变成可选项；models 为空时用默认 model 兜底
@@ -128,9 +129,27 @@ function refreshProviderSelects(data) {
       option.value = id + '/' + model;
       option.textContent = name + ' · ' + model + noKey;
       if (option.value === currentFull) option.selected = true;
+      seenValues.add(option.value);
       select.appendChild(option);
     });
   });
+
+  // 选项重建后，旧选择可能已不存在（provider 被删 / 模型被移除或改属别的 provider）。
+  // 此时浏览器会默默把 <select> 停在第一项，但 composerProvider 变量仍是那个幽灵值 →
+  // 之后每条消息都带着「不存在的 pid/model」发出，后端拿人家的 model 配这家的 base_url，
+  // 上游直接 400（如 deepseek 网关收到 hy4flash-free）。这里显式回落并同步变量。
+  if (seenValues.size) {
+    if (!currentFull || !seenValues.has(currentFull)) {
+      const fallbackValue = select.options[0] ? select.options[0].value : '';
+      console.warn('[composer] 模型选择已失效: ' + (currentFull || '(空)') + ' → 回落 ' + (fallbackValue || '(空)'));
+      composerProvider = fallbackValue;
+    } else {
+      composerProvider = currentFull;
+    }
+    select.value = composerProvider;
+  } else if (currentFull) {
+    composerProvider = '';
+  }
 
   // 没有可选项时给出占位提示
   if (!filtered.length) {
