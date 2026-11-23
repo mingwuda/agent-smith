@@ -11,6 +11,12 @@ let currentProjectDir = '';       // 当前文件浏览器根目录
 let currentProjectId = '';        // 当前文件浏览器所属项目
 let currentBrowsePath = '';       // 当前浏览路径
 
+// 变更视图所需的项目 ID：文件浏览器未从具体项目进入时 currentProjectId 为空，
+// 此时回退到当前展开的项目，否则后端会用默认工作区（通常不是 git 仓库）报 400。
+function _changesProjectId() {
+  return currentProjectId || activeProjectId || '';
+}
+
 // ---------- 项目数据 ----------
 
 async function loadProjects() {
@@ -994,7 +1000,8 @@ async function loadChangedFiles() {
 
   try {
     const qs = new URLSearchParams();
-    if (currentProjectId) qs.set('project_id', currentProjectId);
+    const _pid = _changesProjectId();
+    if (_pid) qs.set('project_id', _pid);
     const res = await fetch('/files/changes?' + qs.toString());
     if (!res.ok) {
       const errData = await res.json().catch(() => ({ detail: res.statusText }));
@@ -1046,7 +1053,8 @@ function _updateChangesBadge(count) {
 function prefetchChangesCount() {
   try {
     const qs = new URLSearchParams();
-    if (currentProjectId) qs.set('project_id', currentProjectId);
+    const _pid = _changesProjectId();
+    if (_pid) qs.set('project_id', _pid);
     fetch('/files/changes?' + qs.toString())
       .then(res => res.ok ? res.json() : null)
       .then(data => { if (data) _updateChangesBadge(data.total_changes || 0); })
@@ -1331,7 +1339,8 @@ async function showFileDiff(filePath) {
   }
   try {
     const qs = new URLSearchParams({ file_path: filePath });
-    if (currentProjectId) qs.set('project_id', currentProjectId);
+    const _pid = _changesProjectId();
+    if (_pid) qs.set('project_id', _pid);
     const res = await fetch('/files/diff?' + qs.toString());
     if (!res.ok) {
       const d = await res.json().catch(() => ({}));

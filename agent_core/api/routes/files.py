@@ -351,10 +351,11 @@ async def get_changed_files(
     if not base or not base.is_dir():
         raise HTTPException(status_code=400, detail="无法确定项目根目录")
 
-    # 确认是 Git 仓库
+    # 确认是 Git 仓库。默认工作区（未指定项目时）常常不是 git 仓库，
+    # 这里友好降级为空变更列表（角标预加载/变更面板都会调本接口，不该因非 git 报 400）。
     _, err, _ = _git_rc(str(base), "rev-parse", "--is-inside-work-tree")
     if err:
-        raise HTTPException(status_code=400, detail="当前目录不是 Git 仓库")
+        return {"repo_root": str(base), "total_changes": 0, "changes": []}
 
     stdout, _, _ = _git_rc(str(base), "status", "--porcelain=v1")
     changes = _parse_porcelain(stdout)

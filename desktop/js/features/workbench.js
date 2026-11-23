@@ -86,7 +86,12 @@
         .catch(function () {});
     },
     setTerminalCount: function (n) { setBadge('terminal', n); },
-    projectId: function () { return window.WorkbenchFiles ? WorkbenchFiles.projectId() : ''; },
+    // 与 workspace.js 的 _changesProjectId 同源：文件树未选项目时回退到当前展开的项目，
+    // 否则 /files/changes、/files/diff 会落到非 git 的默认工作区报 400。
+    projectId: function () {
+      var pid = window.WorkbenchFiles ? WorkbenchFiles.projectId() : '';
+      return pid || (typeof activeProjectId !== 'undefined' ? activeProjectId : '') || '';
+    },
   };
   window.Workbench = Workbench;
 
