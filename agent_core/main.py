@@ -250,7 +250,9 @@ _html_content: Optional[str] = None
 if UI_DIR.exists():
     ui_index = UI_DIR / "index.html"
     if ui_index.exists():
-        _html_content = ui_index.read_text(encoding="utf-8")
+        # 给 index.html 的 <script src> 追加内容哈希版本号，根治长驻标签页跑旧 JS
+        from agent_core.ui_versioning import versioned_html
+        _html_content = versioned_html(ui_index.read_text(encoding="utf-8"), UI_DIR)
         logger.info("📁 桌面 UI: %s", UI_DIR / "index.html")
     # 挂载静态文件目录，使 index.html 中的 /static/libs/、/static/styles/、/static/js/ 可访问
     app.mount("/static", StaticFiles(directory=str(UI_DIR), html=True), name="static")

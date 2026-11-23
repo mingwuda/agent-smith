@@ -138,15 +138,15 @@
         list.innerHTML = '<div class="wb-empty">' + escapeHtml(e.message || '加载失败') + '</div>';
       });
     },
-    showDiff: function (path, el) {
-      document.querySelectorAll('.wb-change-item').forEach(function (n) { n.classList.remove('active'); });
-      if (el) el.classList.add('active');
+    // 渲染 diff 到「更改」面板（不含清单列）。diffOnly=true 时隐藏清单列——
+    // 供左侧变更清单点文件复用，避免右侧再显示一遍相同的清单。
+    _renderDiff: function (path, pidOverride) {
       var box = document.getElementById('wb-changes-diff');
       box.innerHTML = '<div class="wb-empty">' + escapeHtml(t('wbLoading')) + '</div>';
       var qs = new URLSearchParams({ file_path: path });
-      var pid = Workbench.projectId();
+      var pid = pidOverride || Workbench.projectId();
       if (pid) qs.set('project_id', pid);
-      fetch('/files/diff?' + qs.toString()).then(function (r) {
+      return fetch('/files/diff?' + qs.toString()).then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();
       }).then(function (data) {
@@ -158,6 +158,12 @@
       }).catch(function (e) {
         box.innerHTML = '<div class="wb-empty">' + escapeHtml(e.message || '获取 diff 失败') + '</div>';
       });
+    },
+    showDiff: function (path, el) {
+      // 用户直接点右侧清单：在当前「更改」tab 内渲染 diff（清单列始终保留）
+      document.querySelectorAll('.wb-change-item').forEach(function (n) { n.classList.remove('active'); });
+      if (el) el.classList.add('active');
+      return WorkbenchChanges._renderDiff(path);
     },
     invalidate: function () { changesLoadedPid = null; },
   };

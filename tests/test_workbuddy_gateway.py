@@ -1,0 +1,285 @@
+"""WorkBuddy OpenAI 兼容 shim 网关测试。
+
+覆盖两层：
+  1. 纯函数：设备指纹派生、请求头三件套（load_ctx / build_headers）
+  2. 端到端：起真实 ThreadingHTTPServer，mock 上游 urlopen，用 http.client 发请求，
+     验证强制 stream=true、SSE 逐行透传 + [DONE] 主动收尾、上游错误透传。
+
+注意：conftest.py 已把 HOME 重定向到临时目录，网关的 TOKEN_FILE/DEVICE_FILE
+默认也指向临时目录，绝不触碰真实凭据。测试里再 monkeypatch 到 tmp_path。
+客户端刻意用 http.client 而非 urllib.request —— 后者被本测试 patch 掉以 mock 上游。
+"""
+import hashlib
+import http.client
+import importlib.util
+import io
+import json
+import threading
+import urllib.error
+import uuid
+from pathlib import Path
+
+import pytest
+from http.server import ThreadingHTTPServer
+
+# 独立加载网关模块（纯标准库、无相对 import），避免触发 agent_core 包的其他依赖
+_ROOT = Path(__file__).resolve().parents[1]
+_spec = importlib.util.spec_from_file_location(
+    "workbuddy_gateway", _ROOT / "agent_core" / "workbuddy_gateway.py"
+)
+gw = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(gw)
+
+UID = "u-123"
+TOKEN = "tok-abc"
+SALT = "salty"
+
+
+def _derive(purpose):
+    """与网关 load_ctx 内 derive 同式，独立算一遍做交叉验证。"""
+    return hashlib.sha256(
+        f"{gw.NS}\0{SALT}\0{purpose}\0{UID}".encode()
+    ).hexdigest()[:36]
+
+
+@pytest.fixture
+def token_files(monkeypatch, tmp_path):
+    tf = tmp_path / "tokens.json"
+    tf.write_text(json.dumps({"accounts": [
+        {"uid": UID, "accessToken": TOKEN, "domain": "cn"}
+    ]}), encoding="utf-8")
+    df = tmp_path / "device.json"
+    df.write_text(json.dumps({"salt": SALT}), encoding="utf-8")
+    monkeypatch.setattr(gw, "TOKEN_FILE", str(tf))
+    monkeypatch.setattr(gw, "DEVICE_FILE", str(df))
+    return tf, df
+
+
+class FakeUpstream:
+    """行为像 urllib 响应：逐行读、有 status / headers.get / close。"""
+
+    def __init__(self, lines, status=200, content_type="text/event-stream"):
+        self.status = status
+        self.headers = {"Content-Type": content_type}
+        self._lines = [x if isinstance(x, bytes) else x.encode() for x in lines]
+        self.closed = False
+
+    def readline(self):
+        return self._lines.pop(0) if self._lines else b""
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.fixture
+def shim(token_files, monkeypatch):
+    """起真实网关 server；mock 上游 urlopen，用 captured 交换 fake 响应。"""
+    captured = {"requests": [], "upstream": None}
+
+    def fake_urlopen(req, timeout=None):
+        captured["requests"].append(req)
+        up = captured["upstream"]
+        if isinstance(up, Exception):
+            raise up
+        return up
+
+    monkeypatch.setattr(gw.urllib.request, "urlopen", fake_urlopen)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), gw.Handler)
+    server.daemon_threads = True
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        yield server.server_address[1], captured
+    finally:
+        server.shutdown()
+        server.server_close()
+        t.join(timeout=5)
+
+
+def _request(port, method, path, body=None):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    conn.request(method, path, body=body, headers={"Content-Type": "application/json"})
+    resp = conn.getresponse()
+    data = resp.read()
+    headers = {k.lower(): v for k, v in resp.getheaders()}
+    status = resp.status
+    conn.close()
+    return status, headers, data
+
+
+def _post(port, obj, path="/v1/chat/completions"):
+    body = obj if isinstance(obj, bytes) else json.dumps(obj).encode()
+    return _request(port, "POST", path, body)
+
+
+def _hdr(req, name):
+    """urllib 会把 header 名 capitalize，故大小写不敏感地取。"""
+    for k, v in req.headers.items():
+        if k.lower() == name.lower():
+            return v
+    return None
+
+
+# ---------- 纯函数层 ----------
+
+def test_load_ctx_derives_stable_fingerprints(token_files):
+    acct, uid, machine, session = gw.load_ctx()
+    assert uid == UID
+    assert acct["accessToken"] == TOKEN
+    # sha256 前 36 位；两个 purpose 派生的值不同
+    assert machine == _derive("machine")
+    assert session == _derive("session")
+    assert machine != session
+    for v in (machine, session):
+        assert len(v) == 36
+        assert all(c in "0123456789abcdef" for c in v)
+
+
+def test_load_ctx_rereads_token_file(token_files):
+    """每次请求现读凭据 —— WorkBuddy 刷新 token 后无需重启网关。"""
+    tf, _ = token_files
+    gw.load_ctx()  # 第一次
+    tf.write_text(json.dumps({"accounts": [
+        {"uid": UID, "accessToken": "NEW-TOKEN", "domain": "cn"}
+    ]}), encoding="utf-8")
+    acct, *_ = gw.load_ctx()
+    assert acct["accessToken"] == "NEW-TOKEN"
+
+
+def test_build_headers_shape_and_fresh_ids():
+    acct = {"accessToken": TOKEN, "domain": "cn"}
+    h = gw.build_headers(acct, UID, "M" * 36, "S" * 36)
+    assert h["Authorization"] == f"Bearer {TOKEN}"
+    assert h["X-User-Id"] == UID
+    assert h["X-Machine-ID"] == "M" * 36
+    assert h["X-Session-ID"] == "S" * 36
+    assert h["User-Agent"] == gw.UA
+    assert h["X-Domain"] == "cn"
+    # 会话三件套必须是合法且互不相同的 UUID
+    ids = [h["X-Conversation-ID"], h["X-Conversation-Request-ID"], h["X-Conversation-Message-ID"]]
+    assert len({str(uuid.UUID(i)) for i in ids}) == 3
+    # 下次调用生成全新 id
+    h2 = gw.build_headers(acct, UID, "M" * 36, "S" * 36)
+    assert h2["X-Conversation-ID"] != h["X-Conversation-ID"]
+
+
+# ---------- GET 端点 ----------
+
+def test_health_endpoint(shim):
+    port, _ = shim
+    status, headers, body = _request(port, "GET", "/health")
+    assert status == 200
+    obj = json.loads(body)
+    assert obj["ok"] is True
+    assert obj["gateway"] == gw.GATEWAY
+
+
+def test_models_endpoint_lists_all_models(shim):
+    port, _ = shim
+    status, _headers, body = _request(port, "GET", "/v1/models")
+    assert status == 200
+    obj = json.loads(body)
+    assert obj["object"] == "list"
+    ids = [m["id"] for m in obj["data"]]
+    assert ids == gw.MODELS
+    assert "hy4flash-free" in ids
+
+
+def test_unknown_routes_404(shim):
+    port, _ = shim
+    assert _request(port, "GET", "/nope")[0] == 404
+    assert _post(port, {}, path="/nope")[0] == 404
+
+
+def test_options_cors_preflight(shim):
+    port, _ = shim
+    status, headers, body = _request(port, "OPTIONS", "/v1/chat/completions")
+    assert status == 204
+    assert body == b""
+    assert headers["access-control-allow-origin"] == "*"
+    assert "POST" in headers["access-control-allow-methods"]
+
+
+# ---------- POST 主路径 ----------
+
+def test_post_forces_stream_and_passthrough_sse(shim):
+    port, cap = shim
+    cap["upstream"] = FakeUpstream([
+        'data: {"id":"1","choices":[{"delta":{"content":"你好"}}]}\n',
+        'data: {"id":"2","choices":[{"delta":{"content":"世界"}}]}\n',
+        "data: [DONE]\n",
+    ])
+    # 客户端传 stream=false —— 网关必须改为 true
+    status, headers, body = _post(port, {
+        "model": "hy4flash-free",
+        "messages": [{"role": "user", "content": "hi"}],
+        "stream": False,
+    })
+    assert status == 200
+    text = body.decode()
+    assert "你好" in text and "世界" in text
+    assert "[DONE]" in text
+    assert headers["content-type"] == "text/event-stream"
+    assert headers["access-control-allow-origin"] == "*"
+    assert headers["connection"] == "close"
+
+    req = cap["requests"][0]
+    sent = json.loads(req.data)
+    assert sent["stream"] is True  # 核心：强制流式
+    assert sent["model"] == "hy4flash-free"
+    # 上游请求头正确：Bearer token + 设备指纹
+    assert _hdr(req, "Authorization") == f"Bearer {TOKEN}"
+    assert _hdr(req, "X-Machine-ID") == _derive("machine")
+    assert _hdr(req, "X-Session-ID") == _derive("session")
+    assert cap["upstream"].closed is True  # 流结束后关闭上游
+
+
+def test_post_sse_stops_at_done(shim):
+    """读到 [DONE] 即主动收尾，不透传之后的帧（上游慢关连接时避免挂起）。"""
+    port, cap = shim
+    cap["upstream"] = FakeUpstream([
+        "data: first\n",
+        "data: [DONE]\n",
+        "data: AFTER_DONE_SHOULD_NOT_APPEAR\n",
+    ])
+    _status, _headers, body = _post(port, {"model": "m", "messages": []})
+    text = body.decode()
+    assert "first" in text
+    assert "AFTER_DONE_SHOULD_NOT_APPEAR" not in text
+
+
+def test_post_trailing_slash_accepted(shim):
+    port, cap = shim
+    cap["upstream"] = FakeUpstream(["data: [DONE]\n"])
+    status, _h, _b = _post(port, {"model": "m"}, path="/v1/chat/completions/")
+    assert status == 200
+    assert len(cap["requests"]) == 1
+
+
+def test_post_invalid_json_400(shim):
+    port, cap = shim
+    status, _h, body = _post(port, b"not json")
+    assert status == 400
+    assert "invalid JSON" in body.decode()
+    assert cap["requests"] == []  # 没打到上游
+
+
+def test_post_upstream_http_error_passthrough(shim):
+    """上游非 200：原样回传状态码和 body，便于诊断（不吞错误）。"""
+    port, cap = shim
+    err_body = b'{"error":{"message":"rate limited"}}'
+    cap["upstream"] = urllib.error.HTTPError(
+        gw.GATEWAY, 429, "Too Many", {}, io.BytesIO(err_body)
+    )
+    status, _h, body = _post(port, {"model": "m"})
+    assert status == 429
+    assert body == err_body
+
+
+def test_post_upstream_exception_502(shim):
+    port, cap = shim
+    cap["upstream"] = RuntimeError("boom")
+    status, _h, body = _post(port, {"model": "m"})
+    assert status == 502
+    assert "boom" in body.decode()

@@ -86,7 +86,10 @@ def serve_ui():
     ui_dir = get_ui_dir()
     ui_index = (ui_dir / "index.html") if ui_dir else None
     content = get_html_content()
-    if ui_index is not None and ui_index.exists():
+    # 优先用 main.py 启动时算好的版本化 HTML（script 带内容哈希，根治长驻标签页跑旧 JS）。
+    # 仅当内存副本缺失（如未走 main.py 启动）时才回退到磁盘直读；磁盘直读始终可用，
+    # 但会因无版本号而让浏览器缓存旧脚本，故不作为首选。
+    if not content and ui_index is not None and ui_index.exists():
         try:
             content = ui_index.read_text(encoding="utf-8")
         except OSError:
