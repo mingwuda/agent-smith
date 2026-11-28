@@ -154,8 +154,6 @@ def _make_step_bot(clock: _Clock) -> WeChatBot:
     bot.step_msg_budget = 30
     bot._step_sent_count = 0
     bot._rate_limited_until = 0.0
-    bot._step_pending_queue = deque()  # 新增：暂存队列
-    bot._step_pending_draining = False  # 新增：防递归标志
     bot._throttle_send = AsyncMock()
     bot._rate_limit_send = AsyncMock()
     bot.send_message = AsyncMock(return_value={"ret": 0, "message_id": "m-1"})
@@ -163,7 +161,11 @@ def _make_step_bot(clock: _Clock) -> WeChatBot:
 
 
 def test_step_msg_skipped_during_cooldown(monkeypatch):
-    """频控冷却中：step 消息暂存到 _step_pending_queue，绝不调用 send_message（不踩频控）。"""
+    """频控冷却中：step 消息直接丢弃（不暂存、不调用 send_message，不踩频控）。
+
+    2026-11-27 修正：原"暂存 _step_pending_queue 等冷却后补发"是假兜底——
+    补发消费方从未接线，实际等于丢弃还占内存。现行为为诚实丢弃。
+    """
     clock = _Clock()
     monkeypatch.setattr("agent_core.wechat_bot.time.time", clock.now)
     bot = _make_step_bot(clock)
@@ -172,12 +174,10 @@ def test_step_msg_skipped_during_cooldown(monkeypatch):
     asyncio.run(bot._send_step_msg("u1", "tok", "正在执行…"))
     bot.send_message.assert_not_called()
     assert bot._step_sent_count == 0
-    assert len(bot._step_pending_queue) == 1
-    assert bot._step_pending_queue[0] == "正在执行…"
 
 
 def test_step_msg_skipped_when_budget_exhausted(monkeypatch):
-    """防御预算耗尽：step 消息暂存到 _step_pending_queue，绝不调用 send_message。"""
+    """防御预算耗尽：step 消息直接丢弃，绝不调用 send_message。"""
     clock = _Clock()
     monkeypatch.setattr("agent_core.wechat_bot.time.time", clock.now)
     bot = _make_step_bot(clock)
@@ -186,8 +186,7 @@ def test_step_msg_skipped_when_budget_exhausted(monkeypatch):
 
     asyncio.run(bot._send_step_msg("u1", "tok", "正在执行…"))
     bot.send_message.assert_not_called()
-    assert len(bot._step_pending_queue) == 1
-    assert bot._step_pending_queue[0] == "正在执行…"
+    assert bot._step_sent_count == 3
 
 
 def test_step_msg_success_increments_count(monkeypatch):

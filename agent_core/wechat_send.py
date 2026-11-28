@@ -28,6 +28,32 @@ logger = get_logger(__name__)
 ILINK_BASE_URL = "https://ilinkai.weixin.qq.com"
 ILINK_CDN_BASE = "https://novac2c.cdn.weixin.qq.com/c2c"
 
+# ret=-2 是 iLink 的伞形错误码，errmsg 才是判别键（社区实测 + 官方 issue，
+# 见 Tencent/openclaw-weixin#286/#309/#389、hermes-agent#82502）：
+# - session/token 失效：prepare failed / unknown error / session timeout（主因，
+#   长回复耗尽 token 新鲜度，重试无用，必须等用户新消息带新 token）。
+# - 真限流：frequency limit exceeded（分钟级自愈，退避重试有效）。
+# 旧代码把 ret=-2 一律当限流，长回复补发用过期 token 重试 2.5h 全失败、静默丢消息
+# （2026-11-25 事故）。ponytail: 判别集合按 errmsg 小写精确匹配，未来新措辞需补进集合。
+_STALE_SESSION_MSGS = {"prepare failed", "unknown error", "session timeout"}
+_RATE_LIMIT_MSGS = {"frequency limit exceeded", "rate limited"}
+
+
+def _classify_send_failure(send_resp: dict) -> str:
+    """把 sendmessage 失败分为 session（token 失效）/ rate（限流）/ other。"""
+    if send_resp.get("ret") != -2:
+        return "other"
+    detail = send_resp.get("detail") or {}
+    errmsg = (detail.get("errmsg") if isinstance(detail, dict) else None) or ""
+    errmsg = str(errmsg).strip().lower()
+    if errmsg in _STALE_SESSION_MSGS:
+        return "session"
+    if errmsg in _RATE_LIMIT_MSGS:
+        return "rate"
+    # ret=-2 但 errmsg 空/未知：保守当 session（长回复场景绝大多数是 token 失效），
+    # 至少不会把真正无效的 token 反复重投 2.5 小时。
+    return "session" if not errmsg else "other"
+
 
 class WeChatSendMixin:
     # ── 发送 ──────────────────────────────────────
@@ -97,17 +123,16 @@ class WeChatSendMixin:
                 self._rate_limit_strikes = 0    # 连续失败计数清零，回到 60s 冷却基线
                 return {"ret": 0, "message_id": send_resp.get("message_id", "")}
             last_send_resp = send_resp
-            # 频控感知：prepare failed(ret=-2) 说明微信侧限频，进入冷却窗口，
-            # 期间 step 消息暂停发送（见 _send_step_msg），避免持续踩频控拉长冷却。
-            # 冷却时长阶梯递增：60s 起步、每失败 +60s、封顶 900s（15 分钟）。
-            # 上限依据（2026-08-03 两次线上事故）：实测微信 prepare failed 频控窗口
-            # ≤12 分钟，且**每次失败都会刷新窗口**——补发间隔必须 > 窗口才能等它
-            # 自然过期；旧封顶 300s（5 分钟）仍在窗口内，45 分钟补发全失败。900s 保底
-            # 是"撞不中窗口"的最小值；60s 起步保持对短时抖动的低惩罚（用户偏好）。
-            if send_resp.get("ret") == -2:
+            # 只有真限流（frequency limit exceeded）才刷新冷却窗口；prepare failed
+            # 是 token 失效，刷新冷却只会让 step 消息也跟着静默（2026-11-25 事故：
+            # ret=-2 一律当限流，把冷却推到 900s，此后所有消息都发不出去）。
+            failure_kind = _classify_send_failure(send_resp)
+            if failure_kind == "rate":
                 self._rate_limit_strikes += 1
                 cooldown = min(60 * self._rate_limit_strikes, 900)
                 self._rate_limited_until = max(self._rate_limited_until, time.time() + cooldown)
+            elif failure_kind == "session":
+                logger.warning("[微信Bot] sendmessage 会话/token 失效（非限流，退避重试无效）")
             logger.warning("[微信Bot] sendmessage 文本消息失败: status=%s resp=%s", resp.status_code, json.dumps(send_resp, ensure_ascii=False)[:300])
             if attempt < max_retries:
                 delay = retry_delay * (2 ** attempt)
@@ -169,20 +194,20 @@ class WeChatSendMixin:
         retry_delay=2s 即 2s→4s 退避），单条失败只记日志，后续 step 继续发，
         过程消息持续可见；最终回复有独立更长的重试兜底（send_message max_retries=3）。
 
-        ponytail: 当 step_msg_budget 耗尽或频控冷却中时，消息不再丢弃，而是暂存到
-        _step_pending_queue，由 _send_step_msg_immediate 在冷却结束后补发。
+        ponytail: budget 耗尽或频控冷却中的 step 消息直接丢弃（曾设计"暂存
+        _step_pending_queue 等冷却后补发"，但补发消费方从未接线=假兜底，实际等于
+        丢弃还占内存；且任务结束后补发过期过程消息会与最终回复乱序、白烧配额）。
+        step 是 best-effort 过程消息，最终回复有独立补发兜底，丢弃不影响交付。
         """
-        # 频控冷却中：微信侧限频未解除，step 消息暂停发送（避免持续踩频控拉长冷却），
+        # 频控冷却中：微信侧限频未解除，step 消息直接丢弃（避免持续踩频控拉长冷却），
         # 最终回复仍走立即重试 + 后台补发，不受影响。
         if time.time() < self._rate_limited_until:
-            logger.debug("[微信Bot:%s] 频控冷却中，暂存 step 消息: %s", self.user_id, text[:40])
-            self._step_pending_queue.append(text)
+            logger.debug("[微信Bot:%s] 频控冷却中，丢弃 step 消息: %s", self.user_id, text[:40])
             return
         # 防御性上限：仅拦截极端刷屏场景，正常任务被限速器+批量约束不会触达
         if self._step_sent_count >= self.step_msg_budget:
-            logger.info("[微信Bot:%s] step 消息达到防御上限(%d)，暂存等待冷却后补发: %s",
+            logger.info("[微信Bot:%s] step 消息达到防御上限(%d)，丢弃: %s",
                         self.user_id, self.step_msg_budget, text[:40])
-            self._step_pending_queue.append(text)
             return
         try:
             await self._throttle_send()
@@ -196,27 +221,6 @@ class WeChatSendMixin:
                 logger.warning("[微信Bot:%s] step 消息发送失败（跳过）: %s", self.user_id, text[:60])
         except Exception as e:
             logger.warning("[微信Bot:%s] step 消息发送异常: %s", self.user_id, e)
-
-    async def _send_step_msg_immediate(self, to_user_id: str, context_token: str, text: str):
-        """直接发送 step 消息（跳过频控冷却检查），用于补发暂存队列中的消息。
-
-        在任务结束/冷却结束后调用，此时微信侧频控已解除，直接发送即可。
-        """
-        if self._step_pending_draining:
-            return  # 防止递归
-        self._step_pending_draining = True
-        try:
-            await self._throttle_send()
-            await self._rate_limit_send()
-            resp = await self.send_message(to_user_id, context_token, text, max_retries=0)
-            if resp.get("ret", -1) == 0:
-                logger.info("[微信Bot:%s] 补发 step 消息成功: %s", self.user_id, text[:40])
-            else:
-                logger.warning("[微信Bot:%s] 补发 step 消息失败: %s", self.user_id, text[:60])
-        except Exception as e:
-            logger.warning("[微信Bot:%s] 补发 step 消息异常: %s", self.user_id, e)
-        finally:
-            self._step_pending_draining = False
 
     async def send_image(
         self, to_user_id: str, context_token: str, image_path: str
@@ -437,6 +441,72 @@ class WeChatSendMixin:
         if self._retry_task is None or self._retry_task.done():
             self._retry_task = asyncio.create_task(self._retry_loop())
         logger.info("[微信Bot:%s] 最终回复已入补发队列（%d 条待补发）", self.user_id, len(self._retry_queue))
+    async def _flush_retry_on_new_token(self, to_user_id: str, new_token: str) -> None:
+        """用户新消息带来新 context_token 时，用它补发该用户积压的失败回复。
+
+        2026-11-25 事故根因：agent 长任务（9 分钟 / 31 步）耗尽 token 新鲜度与
+        下行配额，最终回复 prepare failed；旧代码把它当限流、用旧 token 重试
+        2.5h 全失败，用户永久收不到。iLink 的 context_token 只能由用户入站
+        消息刷新（getconfig 不给新 token），因此"用户下次发消息"是唯一能重新
+        激活下行链路的时机——抓住它补发积压回复，避免静默丢消息。
+
+        ponytail: 每次入站最多补发 _FLUSH_BATCH 条（最旧优先），其余留给下次
+        入站消息。一次性全量补发会与"新消息自身的 step + 最终回复"叠加成
+        burst，触发真限流后新回复也入队，积压雪球越滚越大。补发走完整发送
+        纪律（节流 + 滑动窗口限速），与正常发送同速。
+        """
+        _FLUSH_BATCH = 2
+        if not new_token or not self._retry_queue:
+            return
+        # 原子摘取该用户的队列项：与 _retry_loop 共享 _retry_lock，避免后台
+        # 正在 await 发送时两边同时取到同一项、重复补发（2026-11-25 修复的并发边界）。
+        retry_lock = getattr(self, "_retry_lock", None)
+        if retry_lock is None:
+            retry_lock = self._retry_lock = asyncio.Lock()
+        async with retry_lock:
+            pending = [i for i in self._retry_queue if i.get("to") == to_user_id]
+            if not pending:
+                return
+            # 最旧优先，只取一批；剩余项留在队列等下次入站消息
+            pending.sort(key=lambda i: i.get("next", 0.0))
+            batch, leftover = pending[:_FLUSH_BATCH], pending[_FLUSH_BATCH:]
+            keep_ids = {id(i) for i in leftover}
+            self._retry_queue = deque(
+                i for i in self._retry_queue
+                if i.get("to") != to_user_id or id(i) in keep_ids
+            )
+            self._persist_retry_queue()
+            # 标记接管：_retry_loop 若正遍历旧快照，写回时凭此跳过这些项，
+            # 避免把已交给新 token 补发的项又写回队列造成重复发送。
+            for item in batch:
+                item["_handed_off"] = True
+        if leftover:
+            logger.info("[微信Bot:%s] 用户新 token 到达，本轮补发 %d 条（积压共 %d 条，其余等下次入站）",
+                        self.user_id, len(batch), len(pending))
+        else:
+            logger.info("[微信Bot:%s] 用户新 token 到达，补发 %d 条积压回复", self.user_id, len(batch))
+        for item in batch:
+            try:
+                await self._throttle_send()
+                await self._rate_limit_send()
+                resp = await self.send_message(to_user_id, new_token, item["text"], max_retries=0)
+            except Exception as e:
+                logger.warning("[微信Bot:%s] 新 token 补发异常: %s", self.user_id, e)
+                resp = {"ret": -1}
+            if resp.get("ret", -1) == 0:
+                logger.info("[微信Bot:%s] 新 token 补发成功: message_id=%s",
+                            self.user_id, resp.get("message_id", ""))
+            else:
+                # 换新 token 仍失败（可能是真限流）：放回队列，换新 token 给新机会
+                item.pop("_handed_off", None)
+                item["token"] = new_token
+                item["attempts"] = 0
+                item["next"] = time.time() + 30
+                self._retry_queue.append(item)
+                logger.warning("[微信Bot:%s] 新 token 补发仍失败，保留队列: %s",
+                               self.user_id, json.dumps(resp, ensure_ascii=False)[:200])
+        self._persist_retry_queue()
+
 
     async def _retry_loop(self) -> None:
         """后台补发循环：等频控冷却结束后再发，失败不立即重试。
@@ -478,12 +548,23 @@ class WeChatSendMixin:
                 except Exception as e:
                     logger.warning("[微信Bot:%s] 补发异常: %s", self.user_id, e)
                     resp = {"ret": -1, "detail": str(e)}
+                if item.get("_handed_off"):
+                    # 已被用户新 token 路径接管，本轮不再写回（避免重复补发）
+                    continue
                 if resp.get("ret", -1) == 0:
                     logger.info("[微信Bot:%s] 补发成功: message_id=%s", self.user_id, resp.get("message_id", ""))
                 else:
+                    kind = _classify_send_failure(resp)
                     item["attempts"] += 1
-                    # 至少等到冷却结束再试（send_message 失败已按阶梯刷新 _rate_limited_until）
-                    item["next"] = max(now + BACKOFF[item["attempts"] - 1], self._rate_limited_until)
+                    if kind == "session":
+                        # token 失效：旧 token 再重试多少次都不会成功
+                        # （2026-11-25 事故重试 15 次跨 2.5h 全失败）。不再长退避，
+                        # 靠用户下次发消息带来的新 token 触发补发（见 _flush_retry_on_new_token）。
+                        logger.info("[微信Bot:%s] 补发因 token 失效暂缓，等用户新消息再试", self.user_id)
+                        item["next"] = now + 60  # 低频兜底复查，不占资源
+                    else:
+                        # 真限流/其它错误：保留阶梯退避
+                        item["next"] = max(now + BACKOFF[item["attempts"] - 1], self._rate_limited_until)
                     still.append(item)
             self._retry_queue = deque(still)
             self._persist_retry_queue()

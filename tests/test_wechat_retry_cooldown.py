@@ -94,7 +94,7 @@ def test_cooldown_waits_before_send_and_gives_up_after_15(monkeypatch):
         send_calls.append((max_retries, clock.now()))
         bot._rate_limited_until = clock.now() + 60.0
         return {"ret": -1, "detail": {"ret": -2, "message_id": "",
-                                      "detail": {"ret": -2, "errmsg": "prepare failed"}}}
+                                      "detail": {"ret": -2, "errmsg": "frequency limit exceeded"}}}
 
     bot.send_message = fake_send
     asyncio.run(bot._retry_loop())
@@ -129,7 +129,7 @@ def test_retry_succeeds_once_cooldown_expires(monkeypatch):
         if len(send_calls) == 1:
             bot._rate_limited_until = clock.now() + 60.0  # 第一次仍被频控
             return {"ret": -1, "detail": {"ret": -2, "message_id": "",
-                                          "detail": {"ret": -2, "errmsg": "prepare failed"}}}
+                                          "detail": {"ret": -2, "errmsg": "frequency limit exceeded"}}}
         return {"ret": 0, "message_id": "m-123"}  # 冷却结束后成功
 
     bot.send_message = fake_send
@@ -187,7 +187,7 @@ def test_send_message_cooldown_escalates_stepwise(monkeypatch):
     bot._rate_limit_strikes = 0
     # 解析结果按调用顺序注入：前 5 次频控失败，第 6 次成功
     bot._parse_sendmessage_response = Mock(side_effect=[
-        {"ret": -2, "message_id": "", "detail": {"errmsg": "prepare failed"}} for _ in range(5)
+        {"ret": -2, "message_id": "", "detail": {"errmsg": "frequency limit exceeded"}} for _ in range(5)
     ] + [{"ret": 0, "message_id": "m-ok"}])
 
     fake_client = AsyncMock()
@@ -239,7 +239,7 @@ def test_send_message_cooldown_caps_at_900(monkeypatch):
     bot._rate_limited_until = 0.0
     bot._rate_limit_strikes = 0
     bot._parse_sendmessage_response = Mock(side_effect=lambda *a, **k: {
-        "ret": -2, "message_id": "", "detail": {"errmsg": "prepare failed"}})
+        "ret": -2, "message_id": "", "detail": {"errmsg": "frequency limit exceeded"}})
 
     fake_client = AsyncMock()
     fake_client.post.return_value = SimpleNamespace(status_code=200, text="{}")
