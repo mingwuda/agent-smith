@@ -403,13 +403,14 @@ function addFile(file) {
   if (!isZip && !isText && !isDoc && !file.type.startsWith('image/')) return;
 
   var maxSize = isZip ? 50 * 1024 * 1024 : (isText ? 1 * 1024 * 1024 : (isDoc ? 20 * 1024 * 1024 : 6 * 1024 * 1024));
+  // 附件校验失败是瞬时 UI 反馈，走 toast 不进消息区（不污染会话流）。
   if (file.size > maxSize) {
-    addMessage(isDoc ? t('docTooLarge', { name: name, size: Math.floor(maxSize / 1024 / 1024) }) : t('imageTooLarge', { name: name }), 'system');
+    _uiToast(isDoc ? t('docTooLarge', { name: name, size: Math.floor(maxSize / 1024 / 1024) }) : t('imageTooLarge', { name: name }), 'warn');
     return;
   }
 
   if (pendingAttachments.length >= 4) {
-    addMessage(t('imageLimit'), 'system');
+    _uiToast(t('imageLimit'), 'warn');
     return;
   }
 

@@ -109,7 +109,7 @@ function submitChangePassword() {
     if (r.ok) {
       closeChangePassword();
       const msg = currentLanguage === 'en' ? 'Password changed successfully' : '密码修改成功';
-      addMessage(msg, 'system');
+      _uiToast(msg, 'success');
     } else {
       return r.json().then(d => { throw new Error(d.detail || 'Failed'); });
     }

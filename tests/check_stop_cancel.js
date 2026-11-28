@@ -91,6 +91,9 @@ const sandbox = {
   userStoppedCurrentRun: false,
   sendBtn: { innerHTML: '', disabled: false },
   showToast: (m, type) => { toastMsgs.push({ m, type }); },
+  // ponytail: 生产代码用 _uiToast 统一走 toast（showToast 定义在 settings.js，加载更晚）。
+  // 沙箱里把它接到同一个 toastMsgs 记录器，断言无需关心它内部转调谁。
+  _uiToast: (m, type) => { toastMsgs.push({ m, type }); },
   addMessage: (m, type) => { msgAdds.push({ m, type }); },
   t: (k) => k,
 };
@@ -153,11 +156,12 @@ runCase3();
   fn();
   // 等 fetch .then 链落地（含 json 解析层）
   await new Promise((r) => setTimeout(r, 20));
-  assert(toastMsgs.length === 1, '取消失败用 showToast 提示 (type=' + (toastMsgs[0] && toastMsgs[0].type) + ')');
-  assert(toastMsgs[0] && toastMsgs[0].type === 'warn', 'toast 类型为 warn');
-  assert(toastMsgs[0] && toastMsgs[0].m === fetchResult.detail, 'toast 内容为后端 detail');
-  assert(msgAdds.length === 1, '只保留第一条「已请求终止」系统消息，不再插入第二条 (count=' + msgAdds.length + ')');
-  assert(!(msgAdds[0] && msgAdds[0].m === fetchResult.detail), '"没有正在运行的后台任务"不再以系统消息形式插入消息区');
+  assert(toastMsgs.length === 2, '两条瞬时反馈（已请求终止 + 取消失败）都走 toast (count=' + toastMsgs.length + ')');
+  assert(toastMsgs[0] && toastMsgs[0].type === 'warn', '第一条 toast（已请求终止）类型为 warn');
+  assert(toastMsgs[1] && toastMsgs[1].type === 'warn', '第二条 toast（取消失败）类型为 warn');
+  assert(toastMsgs[1] && toastMsgs[1].m === fetchResult.detail, 'toast 内容为后端 detail');
+  assert(msgAdds.length === 0, '瞬时反馈不再插入消息区 (count=' + msgAdds.length + ')');
+  assert(!msgAdds.some(m => m.m === fetchResult.detail), '"没有正在运行的后台任务"不再以系统消息形式插入消息区');
 
   if (failures === 0) { console.log('\nALL PASS ✔ (stopCurrentRun cancel 目标正确 + 取消失败走 toast)'); process.exit(0); }
   else { console.error('\nFAILURES: ' + failures); process.exit(1); }

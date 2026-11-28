@@ -208,7 +208,7 @@ function stopCurrentRun() {
   if (!rt.controller) return;
   userStoppedCurrentRun = true;
   rt.controller.abort();
-  addMessage(t('runStopRequested'), 'system');
+  _uiToast(t('runStopRequested'), 'warn');
   sendBtn.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10" rx="2" fill="currentColor"/></svg>';
   sendBtn.disabled = true;
 
@@ -224,10 +224,9 @@ function stopCurrentRun() {
       .then(res => res.json().catch(() => ({})))
       .then(data => {
         // 若本就在跑、取消成功，driver 的 finally 会补发 done；前端保持还原逻辑即可。
-        // 取消失败（无运行中任务等）属于临时反馈，用 toast 轻提示，不再往消息区插入第二条系统消息。
+        // 取消失败（无运行中任务等）属于临时反馈，只用 toast，不再往消息区插入系统消息。
         if (data && !data.ok && data.detail) {
-          if (typeof showToast === 'function') showToast(data.detail, 'warn');
-          else addMessage(data.detail, 'system');
+          _uiToast(data.detail, 'warn');
         }
       })
       .catch(() => {/* 取消请求失败不阻塞按钮还原，后台 driver 继续由超时兜底 */});
@@ -600,18 +599,18 @@ function resolveAskUser(askId, answer) {
       // 显式检查 HTTP 状态：路由写错(404)/鉴权失败(401) 的响应体不含 resolved 字段，
       // 过去会被笼统报成"征询提交失败"，掩盖了真实的 404（排查时耗了很久）。带上状态码。
       if (!resp.ok) {
-        addMessage('⚠️ ' + (t('askUserFailed') || '征询提交失败') + ' (HTTP ' + resp.status + ')', 'system');
+        _uiToast('⚠️ ' + (t('askUserFailed') || '征询提交失败') + ' (HTTP ' + resp.status + ')', 'error');
         return null;
       }
       return resp.json();
     })
     .then(function (data) {
       if (data && !data.resolved) {
-        addMessage('⚠️ ' + (t('askUserFailed') || '征询提交失败'), 'system');
+        _uiToast('⚠️ ' + (t('askUserFailed') || '征询提交失败'), 'error');
       }
     })
     .catch(function () {
-      addMessage('⚠️ ' + (t('connectionInterrupted') || '连接中断'), 'system');
+      _uiToast('⚠️ ' + (t('connectionInterrupted') || '连接中断'), 'error');
     });
 }
 
@@ -2272,7 +2271,10 @@ function handleStreamEvent(data) {
     }
 
     case 'model_switch':
-      addMessage(t('modelSwitched', { reason: data.reason || (currentLanguage === 'en' ? 'request' : '请求'), model: data.model }), 'system');
+      // 自动切换模型是瞬时 UI 反馈，不是对话内容 —— 走 toast，不进消息区。
+      // 回放（刷新/切会话）不重弹：那次切换早已发生，重播只会制造陈旧提示。
+      if (_isReplaying && !_isReconstructing) break;
+      _uiToast(t('modelSwitched', { reason: data.reason || (currentLanguage === 'en' ? 'request' : '请求'), model: data.model }), 'warn', 4000);
       break;
 
     case 'user_message_injected': {

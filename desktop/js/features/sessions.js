@@ -1140,12 +1140,10 @@ function deleteMessageByIndex(index) {
       if (currentSessionId && typeof loadSessionMessages === 'function') {
         loadSessionMessages(currentSessionId, currentSessionSource, { limit: 20, offset: -20 });
       }
-      if (data && data.message) {
-        if (typeof addMessage === 'function') addMessage(t('deleteMessageSuccess'), 'system');
-      }
+      if (data && data.message) _uiToast(t('deleteMessageSuccess'), 'success');
     })
     .catch(() => {
-      if (typeof addMessage === 'function') addMessage(t('deleteMessageFailed'), 'system');
+      _uiToast(t('deleteMessageFailed'), 'error');
     });
 }
 
