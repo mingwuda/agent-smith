@@ -73,7 +73,8 @@ def test_delegate_tasks_parallel_caps_at_four(monkeypatch):
     tasks = [{"task": f"t{i}"} for i in range(6)]
     # delegate_tasks_parallel 是 @tool 包装的 StructuredTool，.func 才是原始函数
     out = delegate_tasks_parallel.func(json.dumps(tasks))
-    assert "4/6" in out  # 成功 4 / 总数 6（截断到 4）
+    # 分母是「实际派发的任务数」（截断到 4），不是入参总数 6；成功数按真实 status==done 统计。
+    assert "4/4" in out
     assert len(created) == 4
 
 

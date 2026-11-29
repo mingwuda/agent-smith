@@ -2,6 +2,7 @@
 from __future__ import annotations
 import asyncio
 import json
+import logging
 import threading
 import time
 import uuid
@@ -17,6 +18,8 @@ from urllib.parse import urlparse
 from config import AgentConfig
 from network_resolver import configure_host_resolution
 
+
+logger = logging.getLogger(__name__)
 
 TaskStatus = Literal["pending", "running", "done", "error"]
 
@@ -175,7 +178,10 @@ class SubagentManager:
         for agent_type in SUBAGENT_PROMPTS:
             try:
                 self._graph_cache[agent_type] = self._build_subagent_graph(agent_type)
-            except Exception:
+            except Exception as exc:
+                # 静默吞异常会让「子代理不可用」直到调用时才以误导性的「卡死」暴露（2026-11-29 事故）。
+                # 记录 warning（含原始异常），运行期 _run_agent 现建失败也会如实回传。
+                logger.warning("[子代理] 预构建 %s graph 失败: %s: %s", agent_type, type(exc).__name__, exc)
                 self._graph_cache[agent_type] = None
 
     def _build_subagent_llm(self, agent_type: str):
@@ -317,12 +323,16 @@ class SubagentManager:
             _orig_append(text, cat, **extra)
         item.append_log = _tracked_append_log  # type: ignore[method-assign]
 
-        # 启动 idle 监视后台任务
+        # 启动 idle 监视后台任务。用独立的标志位区分「idle 判定卡死」与「_run_agent 自身异常」：
+        # 之前靠 item.status=="running" 猜，_run_agent 内部抛异常（如模型 404）时 status 也还是
+        # running，导致真实异常被误报成「长时间无新日志（0s）」——错误信息完全丢失（2026-11-29 事故）。
+        idle_killed: list[float] = []
         async def _idle_watcher():
             while item.status == "running":
                 await asyncio.sleep(5)
                 idle = time.time() - item._last_log_ts
                 if idle > idle_timeout:
+                    idle_killed.append(idle)
                     item.append_log(
                         f"❌ 长时间无新日志（{idle:.0f}s），判定为卡死，强制结束",
                         "error",
@@ -344,9 +354,11 @@ class SubagentManager:
                 f"可能是 search 源响应慢或模型端排队。可以缩小任务范围或换个网络环境重试。"
             )
             item.append_log(f"❌ 子代理整体超时（{elapsed:.1f}s，预算 {wall_timeout}s）", "error")
-        except (asyncio.CancelledError, Exception) as exc:
-            if item.status == "running":  # 来自 idle watcher
-                idle = time.time() - item._last_log_ts
+        except asyncio.CancelledError:
+            # 只有 idle watcher 真正标记过才算卡死；其余 CancelledError（外部取消/上游断开）
+            # 不能套用「卡死」话术。
+            if idle_killed:
+                idle = idle_killed[0]
                 item.error = f"长时间无活动（{idle:.0f}s）"
                 item.status = "error"
                 item.result = (
@@ -354,9 +366,16 @@ class SubagentManager:
                     f"通常是 search 源不可达或模型端无响应。可以降低搜索并发或换个网络重试。"
                 )
             else:
-                item.error = f"{type(exc).__name__}: {exc}"
+                item.error = "任务被取消"
                 item.status = "error"
-                item.result = f"❌ 子代理执行失败：{item.error}"
+                item.result = "❌ 子代理任务被取消"
+        except Exception as exc:
+            # _run_agent 自身异常（模型 404 / 网络错误 / 建图失败等）：
+            # 如实回传原始类型和信息，不再误报成「卡死」。异常详情同时写入日志便于排查。
+            item.error = f"{type(exc).__name__}: {exc}"
+            item.status = "error"
+            item.result = f"❌ 子代理执行失败：{item.error}"
+            item.append_log(f"❌ 执行失败: {item.error}", "error")
         finally:
             watcher.cancel()
             try:
@@ -611,6 +630,7 @@ def delegate_tasks_parallel(tasks_json: str) -> str:
     #  - 若整体超时（200s），结果以各自 item.status 为准（线程 daemon 后台收尾）
     results = []
     errors = []
+    completed = items  # 默认用原 items：整体超时/异常时 done_count 自然为 0
     try:
         completed = _run_coro_in_thread(_run_all_parallel(items), timeout=200.0)
         for item in completed:
@@ -627,7 +647,11 @@ def delegate_tasks_parallel(tasks_json: str) -> str:
     # 它要靠 _current_batch 读回子代理日志/工具事件打包进 subagent_end 持久化。
     # 提前清空会导致历史回放时 cap.logs/cap.tools 全为空。清理时机改由
     # agent_run.on_tool_end 打包完 subagent_end 事件后统一调用 manager.clear_batch()。
-    parts = [f"✅ 并行子代理执行完成（{len(results)}/{len(tasks)} 成功）\n"]
+    # ponytail: 成功数按真实 status=="done" 统计，不能用 len(results)——
+    # 它是「返回了终态的 item 数」，含 error 项，会让「3 个全失败」显示成「3/3 成功」（2026-11-29 事故）。
+    # 分母用实际派发的任务数（tasks 可能被截断到 4）。
+    done_count = sum(1 for it in completed if it.status == "done") if not errors else 0
+    parts = [f"✅ 并行子代理执行完成（{done_count}/{len(items)} 成功）\n"]
     if results:
         parts.append("\n---\n".join(results))
     if errors:
