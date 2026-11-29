@@ -408,15 +408,22 @@ class AgentRunMixin:
         self._graph = self._create_graph()
 
 
-    def _get_graph(self, model_override: str = "", provider_override: str = ""):
-        """获取当前可用的编译图，统一处理两种取图场景。
+    def _get_graph(self, model_override: str = "", provider_override: str = "", scene: str = ""):
+        """获取当前可用的编译图，统一处理三种取图场景。
 
         - model_override / provider_override 给定时总是重新编译（用于按请求切换模型/provider），不缓存。
-        - 否则若缓存的 self._graph 为 None（例如 set_workspace 使其失效），
-          则惰性重建并缓存，避免重复编译。
+        - scene 命中时走场景图缓存（_scene_graphs）：按白名单过滤工具集的编译图，
+          建图仅本地组装无 API 调用，开销可忽略；set_tools/set_workspace 时随主图一起失效。
+        - 否则走全量工具主图缓存（行为与旧版一致）。
         """
         if model_override or provider_override:
-            return self._create_graph(model_override, provider_override)
+            return self._create_graph(model_override, provider_override, scene=scene)
+        if scene:
+            g = self._scene_graphs.get(scene)
+            if g is None:
+                g = self._create_graph(scene=scene)
+                self._scene_graphs[scene] = g
+            return g
         if self._graph is None:
             self._graph = self._create_graph()
         return self._graph
@@ -439,8 +446,10 @@ class AgentRunMixin:
         """
         tid = thread_id or self._thread_id
         config = self._run_config(tid)
+        # 场景检测提前：命中场景时取「按白名单过滤工具」的场景图（见 _get_graph）
+        scene = _detect_scene(message, history)
         # 取可用 graph：model_override / provider_override 时重建，缺失时惰性重建（见 _get_graph）
-        graph = self._get_graph(model_override, provider_override)
+        graph = self._get_graph(model_override, provider_override, scene=scene)
         # 为本请求建立独立的 LLM 重试通知队列（非流式调用也会走 RetryableLLM）
         _retry_notif_token = _retry_notifications_ctx.set([])
         # 限流等待窗口同样按请求隔离：可变容器跨 context 共享，RetryableLLM 写、is_busy 读
@@ -464,8 +473,7 @@ class AgentRunMixin:
         # 兜底：模型不支持视觉时，清除任何残留 image_url（防御未来新路径漏图）
         input_messages = _ensure_no_image_for_non_vision(input_messages, self.config, provider_id=_run_pid, model=_run_mdl)
 
-        # ── 按场景注入专项指导（仅在命中时插入 SystemMessage，不污染基础 prompt）──
-        scene = _detect_scene(message, history)
+        # ── 按场景注入专项指导（scene 已在取图前检测，复用同一结果）──
         if scene:
             scene_prompt = _SCENE_PROMPTS.get(scene)
             if scene_prompt:
@@ -693,8 +701,10 @@ class AgentRunMixin:
         """
         tid = thread_id or self._thread_id
         run_config = self._run_config(tid)
+        # 场景检测提前：命中场景时取「按白名单过滤工具」的场景图（与 run() 保持一致）
+        scene = _detect_scene(message, history)
         # 取可用 graph：model_override / provider_override 时重建，缺失时惰性重建（见 _get_graph）
-        graph = self._get_graph(model_override, provider_override)
+        graph = self._get_graph(model_override, provider_override, scene=scene)
         # 为本请求建立独立的 LLM 重试通知队列（并发安全：每个会话各自隔离）
         _retry_notif_list: list = []
         _retry_notif_token = _retry_notifications_ctx.set(_retry_notif_list)
@@ -731,8 +741,7 @@ class AgentRunMixin:
         # 兜底：模型不支持视觉时，清除任何残留 image_url（防御未来新路径漏图）
         input_messages = _ensure_no_image_for_non_vision(input_messages, self.config, provider_id=_run_pid, model=_run_mdl)
 
-        # ── 按场景注入专项指导（仅在命中时插入 SystemMessage，不污染基础 prompt）──
-        scene = _detect_scene(message, history)
+        # ── 按场景注入专项指导（scene 已在取图前检测，复用同一结果）──
         if scene:
             scene_prompt = _SCENE_PROMPTS.get(scene)
             if scene_prompt:

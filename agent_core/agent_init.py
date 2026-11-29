@@ -51,6 +51,8 @@ class AgentInitMixin:
         self.tools: list = []  # 由外部设置
         self._thread_id = "default"
         self._graph = None
+        # 场景化工具过滤：scene -> 按白名单过滤后的编译图缓存（见 _get_graph）
+        self._scene_graphs: dict[str, object] = {}
         self._current_workspace = ""  # 当前会话/项目实际工作目录，用于动态修正系统提示
         self._hydrated_threads: set[str] = set()
         self._ctx_token_sizes: dict[str, int] = {}  # run_id(12位) -> 真实上下文 token 估算，用于 LLM_END 对比网关虚高
@@ -89,10 +91,12 @@ class AgentInitMixin:
         if ws and ws != self._current_workspace:
             self._current_workspace = ws
             self._graph = None
+            self._scene_graphs.clear()  # 系统提示含工作区路径 → 场景图一并失效
         elif not ws and self._current_workspace:
             # 回落到默认配置工作区
             self._current_workspace = ""
             self._graph = None
+            self._scene_graphs.clear()
 
 
     def user_id(self) -> str:
@@ -106,6 +110,7 @@ class AgentInitMixin:
     def set_tools(self, tools: list):
         self.tools = tools
         self._rebuild_graph()
+        self._scene_graphs.clear()  # 工具集变化 → 场景图缓存全部失效
 
 
     def _model_owner(self, model: str) -> str:
@@ -214,7 +219,7 @@ class AgentInitMixin:
         )
 
 
-    def _create_graph(self, model_override: str = "", provider_override: str = ""):
+    def _create_graph(self, model_override: str = "", provider_override: str = "", scene: str = ""):
         llm = self._build_llm(model_override, provider_override)
         # 包裹「首 token 空闲看门狗 + 仅重发 LLM 调用」的健壮层：
         # 模型卡住时快速失败并重试，不动已执行的工具，也不重跑整轮。
@@ -242,9 +247,19 @@ class AgentInitMixin:
             if getattr(self.config, "enable_todo_guard", True)
             else None
         )
+        # —— 场景化工具过滤：命中场景时只把白名单工具暴露给 LLM ——
+        # ponytail: create_react_agent 的 tools 参数同时用于 bind_tools 和 ToolNode
+        # （langgraph L286/L309），无法只过滤 bind 保留全量执行。取舍：被隐藏的工具
+        # 若被幻觉调用，ToolNode 会返回「not a valid tool」错误消息，模型看到后可
+        # 自行纠正——这正是 Claude Code deny rule 的语义，可接受。
+        # 未命中场景（scene=""）→ 全量工具，行为与旧版完全一致。
+        graph_tools = self.tools
+        if scene:
+            from agent_helpers import filter_tools_for_scene
+            graph_tools = filter_tools_for_scene(self.tools, scene)
         return create_react_agent(
             llm,
-            self.tools,
+            graph_tools,
             prompt=self._build_system_prompt(),
             checkpointer=self.memory,
             pre_model_hook=pre_hook,

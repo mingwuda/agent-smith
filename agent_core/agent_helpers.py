@@ -148,6 +148,132 @@ _SCENE_PROMPTS = {
 }
 
 
+# ── 场景化工具过滤（借鉴 Claude Code「最小可行工具集」原则）────────────────
+# 命中场景时只把白名单工具暴露给 LLM，减少无关工具定义对选择的干扰与 token 开销。
+# 设计原则：
+#   1. 每个场景白名单 = 该场景核心工具 + 通用基础工具（文件/shell/todo/记忆等），
+#      宁可多给基础工具也不让 agent 在场景中"失能"。
+#   2. 未列出的工具（如 browser_* 在 coding 场景）不暴露——若模型确实需要，
+#      用户消息里会带浏览器关键词，下一轮自然命中 browser 场景拿到全量。
+#   3. ponytail: 白名单按"模块前缀 + 显式清单"维护，新增工具默认不进任何场景
+#      （只进全量图），避免新工具静默改变场景行为；要进场景需显式加到这里。
+_SCENE_TOOL_WHITELIST: dict[str, set[str]] = {
+    "coding": {
+        # 文件读写（编程核心）
+        "read_file", "read_bytes", "write_file", "edit_file", "insert_lines",
+        "replace_lines", "delete_file", "list_files", "search_files", "get_workspace_path",
+        # shell 与代码执行
+        "run_shell", "run_python",
+        # 异步任务跟进（run_shell 长任务配套）
+        "get_async_task", "wait_async_task", "list_async_tasks", "cancel_async_task",
+        # git
+        "git_status", "git_diff", "git_log", "git_show", "git_add", "git_commit",
+        "git_commit_all", "git_push", "git_revert", "git_command",
+        # 任务与上下文管理
+        "manage_todo", "compress_context", "session_history_search",
+        # 记忆
+        "remember", "recall_memory", "list_memories", "forget_memory",
+        # 系统信息与技能
+        "get_system_info", "list_loaded_skills",
+        # 联网查资料（编程常需查文档）
+        "web_search", "web_fetch",
+        # 用户征询（需求确认）
+        "ask_user",
+        # 子代理（并行开发/审查/排障）
+        "delegate_task", "delegate_tasks_parallel",
+        # OCR（截图看 UI/报错）
+        "ocr_image",
+    },
+    "browser": {
+        # 浏览器全家桶（22 个全保留——场景核心）
+        "browser_navigate", "browser_click", "browser_fill", "browser_select",
+        "browser_get_text", "browser_get_dom", "browser_screenshot", "browser_evaluate",
+        "browser_wait", "browser_wait_for_element", "browser_wait_for_dom_stable",
+        "browser_scroll_to", "browser_drag", "browser_slide", "browser_takeover",
+        "browser_captcha_recognize", "browser_captcha_click_sequence",
+        "browser_click_captcha", "browser_captcha_scan_grid", "browser_captcha_refresh",
+        "browser_form_inspect", "browser_form_fill",
+        # 文件（保存截图/导出数据）
+        "read_file", "write_file", "list_files", "search_files", "get_workspace_path",
+        # shell（跑脚本处理抓取结果）
+        "run_shell", "run_python",
+        "get_async_task", "wait_async_task", "list_async_tasks", "cancel_async_task",
+        # 联网（查资料辅助）
+        "web_search", "web_fetch",
+        # 任务与记忆
+        "manage_todo", "compress_context", "session_history_search",
+        "remember", "recall_memory", "list_memories", "forget_memory",
+        "get_system_info", "list_loaded_skills",
+        "ask_user", "delegate_task", "delegate_tasks_parallel", "ocr_image",
+    },
+    "ppt": {
+        # PPT 生成走 Node.js 脚本 → shell + 文件为主
+        "run_shell", "run_python",
+        "get_async_task", "wait_async_task", "list_async_tasks", "cancel_async_task",
+        "read_file", "read_bytes", "write_file", "edit_file", "insert_lines",
+        "replace_lines", "list_files", "search_files", "get_workspace_path",
+        "web_search", "web_fetch",
+        "manage_todo", "compress_context", "session_history_search",
+        "remember", "recall_memory", "list_memories", "forget_memory",
+        "get_system_info", "list_loaded_skills",
+        "ask_user", "delegate_task", "delegate_tasks_parallel", "ocr_image",
+    },
+    "article": {
+        # 写作：文件 + 联网 + 记忆为主
+        "read_file", "read_bytes", "write_file", "edit_file", "insert_lines",
+        "replace_lines", "list_files", "search_files", "get_workspace_path",
+        "web_search", "web_fetch",
+        "run_shell", "run_python",
+        "get_async_task", "wait_async_task", "list_async_tasks", "cancel_async_task",
+        "manage_todo", "compress_context", "session_history_search",
+        "remember", "recall_memory", "list_memories", "forget_memory",
+        "get_system_info", "list_loaded_skills",
+        "ask_user", "delegate_task", "delegate_tasks_parallel", "ocr_image",
+    },
+    "image": {
+        # 图片生成：shell 跑脚本 + 文件 + OCR 看结果
+        "run_shell", "run_python",
+        "get_async_task", "wait_async_task", "list_async_tasks", "cancel_async_task",
+        "read_file", "write_file", "list_files", "search_files", "get_workspace_path",
+        "web_search", "web_fetch",
+        "manage_todo", "compress_context", "session_history_search",
+        "remember", "recall_memory", "list_memories", "forget_memory",
+        "get_system_info", "list_loaded_skills",
+        "ask_user", "delegate_task", "delegate_tasks_parallel", "ocr_image",
+    },
+    "analysis": {
+        # 分析：读 + 查 + 数据库 + git 取证
+        "read_file", "read_bytes", "list_files", "search_files", "get_workspace_path",
+        "run_shell", "run_python",
+        "get_async_task", "wait_async_task", "list_async_tasks", "cancel_async_task",
+        "db_connections", "db_query", "db_schema",
+        "git_status", "git_diff", "git_log", "git_show",
+        "web_search", "web_fetch",
+        "manage_todo", "compress_context", "session_history_search",
+        "remember", "recall_memory", "list_memories", "forget_memory",
+        "get_system_info", "list_loaded_skills",
+        "ask_user", "delegate_task", "delegate_tasks_parallel", "ocr_image",
+        # 分析中可能需要写报告文件
+        "write_file", "edit_file",
+    },
+}
+
+
+def filter_tools_for_scene(tools: list, scene: str) -> list:
+    """按场景白名单过滤工具列表。
+
+    - scene 为空或不在白名单 → 原样返回（全量，行为与旧版一致）
+    - 白名单中的工具按 tools 原有顺序保留；tools 里不存在白名单工具时静默跳过
+      （如 MCP 动态工具、未来新增工具），保证函数对任意工具集安全。
+    """
+    if not scene:
+        return tools
+    whitelist = _SCENE_TOOL_WHITELIST.get(scene)
+    if not whitelist:
+        return tools
+    return [t for t in tools if getattr(t, "name", "") in whitelist]
+
+
 def _detect_scene(message: str, history: Optional[list[dict]] = None) -> str:
     """根据「最新一条用户消息」推断场景，返回命中的场景 key（空串表示未命中）。
 
@@ -1194,7 +1320,6 @@ _retry_notifications_ctx: contextvars.ContextVar[list] = contextvars.ContextVar(
 # RetryableLLM 在等待 429 冷却前置上截止时间，外层空闲看门狗据此豁免——
 # 等待期间 LangGraph 不产生任何事件，否则会被误判为「模型卡死」而强杀整轮。
 _llm_wait_ctx: contextvars.ContextVar[list] = contextvars.ContextVar("llm_wait_until", default=None)
-
 
 def _mark_llm_wait(seconds: float) -> None:
     """标记「接下来 seconds 秒内 LLM 在限流等待」，让外层空闲看门狗跳过超时判定。
