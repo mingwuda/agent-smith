@@ -28,6 +28,8 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import anthropic_compat
+
 HOME = os.path.expanduser("~")
 TOKEN_FILE = os.getenv("WB_TOKEN_FILE", os.path.join(HOME, "workbuddy-tokens/workbuddy-cn-tokens.json"))
 DEVICE_FILE = os.path.join(HOME, ".dsh/.workbuddy-device.json")
@@ -41,6 +43,13 @@ MODELS = [
     "step-5-preview", "mimo-v2.6-pro",
 ]
 NS = "workbuddy-device-id"
+# Claude Code 会自己发一堆模型名（主模型 + 后台小模型 haiku + 探测），上游只认 MODELS
+# 里的名字，其余一律 400。默认落到 WB_DEFAULT_MODEL。
+DEFAULT_MODEL = os.getenv("WB_DEFAULT_MODEL", "hy4flash-free")
+
+
+def normalize_model(name):
+    return name if name in MODELS else DEFAULT_MODEL
 
 
 def log(msg):
@@ -114,9 +123,104 @@ class Handler(BaseHTTPRequestHandler):
             })
         self._send_json(404, {"error": {"message": f"no such route: GET {url}"}})
 
+    def _upstream(self, payload, mode):
+        """发一次上游请求；返回 (response, None) 或 (None, (code, raw_bytes))。"""
+        try:
+            acct, uid, machine, session = load_ctx()
+            req = urllib.request.Request(GATEWAY, data=payload,
+                                         headers=build_headers(acct, uid, machine, session),
+                                         method="POST")
+            return urllib.request.urlopen(req, timeout=TIMEOUT), None
+        except urllib.error.HTTPError as e:
+            return None, (e.code, e.read())
+        except Exception as e:
+            return None, (502, json.dumps({"error": {"message": f"upstream error: {e}"}}).encode())
+
+    def handle_anthropic(self, abody):
+        """POST /v1/messages：Anthropic 协议进来，OpenAI 协议出去，事件翻译回来。"""
+        if os.getenv("WB_DUMP_DIR"):
+            d = os.getenv("WB_DUMP_DIR")
+            os.makedirs(d, exist_ok=True)
+            n = len(os.listdir(d))
+            json.dump(abody, open(os.path.join(d, f"{n:03d}-in.json"), "w"), ensure_ascii=False, indent=1)
+        oa = anthropic_compat.to_openai(abody)
+        oa["model"] = normalize_model(oa.get("model"))
+        payload = json.dumps(oa, ensure_ascii=False).encode("utf-8")
+        if os.getenv("WB_DUMP_DIR"):
+            json.dump(oa, open(os.path.join(d, f"{n:03d}-out.json"), "w"), ensure_ascii=False, indent=1)
+        started = time.time()
+        model = abody.get("model", "(default)")
+        log(f"[anthropic] -> model={model} msgs={len(oa.get('messages') or [])} tools={len(oa.get('tools') or [])}")
+        msg_id = "msg_" + uuid.uuid4().hex[:24]
+
+        upstream, err = self._upstream(payload, "anthropic")
+        if err:
+            code, raw = err
+            log(f"[anthropic] <- HTTP {code}")
+            return self._send_json(code, json.loads(raw or b"{}") if raw[:1] in (b"{", b"[") else {"error": raw.decode("utf-8", "replace")})
+
+        log(f"[anthropic] <- {upstream.status} ({time.time() - started:.1f}s)")
+        # Claude Code 一律走流式（stream=true）。如果客户端要非流式，就先收集再翻译。
+        if not abody.get("stream", True):
+            chunks = list(anthropic_compat.sse_lines(upstream))
+            upstream.close()
+            text, usage, finish = "", {}, None
+            tool_calls = {}
+            for line in chunks:
+                s = line.decode("utf-8", "replace").strip()
+                if not s.startswith("data:"):
+                    continue
+                d = s[5:].strip()
+                if d == "[DONE]":
+                    break
+                try:
+                    c = json.loads(d)
+                except json.JSONDecodeError:
+                    continue
+                if c.get("usage"):
+                    usage = c["usage"]
+                for ch in c.get("choices") or []:
+                    delta = ch.get("delta") or {}
+                    text += delta.get("content") or ""
+                    finish = ch.get("finish_reason") or finish
+                    for t in delta.get("tool_calls") or []:
+                        cur = tool_calls.setdefault(t.get("index", 0), {"id": t.get("id"), "function": {"name": "", "arguments": ""}})
+                        fn = t.get("function") or {}
+                        if fn.get("name"):
+                            cur["function"]["name"] = fn["name"]
+                        cur["function"]["arguments"] += fn.get("arguments") or ""
+            msg = anthropic_compat.from_openai(
+                {"choices": [{"message": {"content": text, "tool_calls": list(tool_calls.values())},
+                              "finish_reason": finish}], "usage": usage}, model, msg_id)
+            return self._send_json(200, msg)
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        # ponytail: 无 Content-Length 的流响应必须显式 close，理由同 OpenAI 路由。
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        try:
+            sent = 0
+            for chunk in anthropic_compat.sse_translate(anthropic_compat.sse_lines(upstream), model, msg_id):
+                self.wfile.write(chunk.encode("utf-8"))
+                self.wfile.flush()
+                sent += 1
+            log(f"[anthropic] done chunks={sent} total={time.time() - started:.1f}s")
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            upstream.close()
+
     def do_POST(self):
         url = self.path.split("?", 1)[0]
-        if url not in ("/v1/chat/completions", "/v1/chat/completions/"):
+        if url in ("/v1/chat/completions", "/v1/chat/completions/"):
+            mode = "openai"
+        elif url in ("/v1/messages", "/v1/messages/"):
+            mode = "anthropic"
+        else:
             return self._send_json(404, {"error": {"message": f"no such route: POST {url}"}})
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -124,7 +228,11 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return self._send_json(400, {"error": {"message": "invalid JSON body"}})
 
+        if mode == "anthropic":
+            return self.handle_anthropic(body)
+
         # 上游不支持非流式请求（实测 code 11101）→ 强制 stream=true，SSE 原样透传。
+        body["model"] = normalize_model(body.get("model"))
         body["stream"] = True
         payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
         started = time.time()
