@@ -91,7 +91,7 @@ const sandbox = {
   userStoppedCurrentRun: false,
   sendBtn: { innerHTML: '', disabled: false },
   showToast: (m, type) => { toastMsgs.push({ m, type }); },
-  // ponytail: 生产代码用 _uiToast 统一走 toast（showToast 定义在 settings.js，加载更晚）。
+  // ponytail: 生产代码用 _uiToast 统一走 toast（定义在 core/util.js，showToast 在 settings.js 加载更晚）。
   // 沙箱里把它接到同一个 toastMsgs 记录器，断言无需关心它内部转调谁。
   _uiToast: (m, type) => { toastMsgs.push({ m, type }); },
   addMessage: (m, type) => { msgAdds.push({ m, type }); },
@@ -157,6 +157,7 @@ runCase3();
   // 等 fetch .then 链落地（含 json 解析层）
   await new Promise((r) => setTimeout(r, 20));
   assert(toastMsgs.length === 2, '两条瞬时反馈（已请求终止 + 取消失败）都走 toast (count=' + toastMsgs.length + ')');
+  assert(toastMsgs[0] && toastMsgs[0].m === 'runStopRequested', '第一条 toast 是「已请求终止」');
   assert(toastMsgs[0] && toastMsgs[0].type === 'warn', '第一条 toast（已请求终止）类型为 warn');
   assert(toastMsgs[1] && toastMsgs[1].type === 'warn', '第二条 toast（取消失败）类型为 warn');
   assert(toastMsgs[1] && toastMsgs[1].m === fetchResult.detail, 'toast 内容为后端 detail');

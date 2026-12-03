@@ -256,14 +256,8 @@ function _visibleRuntime() {
   return (typeof sessionRuntimes !== 'undefined') ? sessionRuntimes.get(visibleSessionKey) : null;
 }
 
-// 干预状态提示统一走 toast：这类「已排队 / 已注入 / 正在收尾」属于瞬时 UI 反馈，
-// 不是对话内容，落进消息区会污染会话流（用户明确要求移到 toast，不进消息区）。
-// ponytail: showToast 定义在 settings.js（加载顺序晚于本文件），只在运行时被调用，
-// 故用 typeof 守卫而非直接引用，避免脚本加载顺序调整后抛 ReferenceError。
-function _uiToast(msg, type) {
-  if (typeof showToast === 'function') { showToast(msg, type || ''); return; }
-  try { console.info('[ui]', msg); } catch (e) { /* noop */ }
-}
+// 状态/操作提示统一走 toast（_uiToast 定义在 core/util.js）：这类「已排队 / 已注入 /
+// 已请求停止 / 模型已切换」属于瞬时 UI 反馈，不是对话内容，落进消息区会污染会话流。
 
 // 把「用户干预」渲染成执行轨迹里的一行 step（复用 existing 的 step 容器与晋升机制）。
 // 与正式用户发言区分：图标 + 「干预」标签，视觉上属于执行过程的一部分。
@@ -2256,6 +2250,8 @@ function handleStreamEvent(data) {
     case 'llm_retry': {
       // 模型重试（空闲超时 / 限流 429），已自动重试（仅重发 LLM 调用，不重跑工具）
       markStreamActivity();
+      // 回放历史 stream_log 时重演这些瞬时状态没有意义，只会在打开旧会话时弹一堆 toast。
+      if (_isReplaying && !_isReconstructing) break;
       // ponytail: 重试是临时状态，用 toast 提示，不污染消息区
       if (typeof showToast === 'function') {
         if (data.reason === 'rate_limit') {

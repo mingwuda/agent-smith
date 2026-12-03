@@ -16,6 +16,8 @@ const streaming = read('features/streaming.js');
 const messaging = read('features/messaging.js');
 const sessions = read('features/sessions.js');
 const auth = read('features/auth.js');
+// _uiToast 已上移到最先加载的 core/util.js，供多个 features 文件共用（streaming.js 不再定义）
+const util = read('core/util.js');
 
 let failures = 0;
 function assert(cond, name) {
@@ -70,8 +72,11 @@ assert(!/addMessage\(msg, 'system'\)/.test(auth), '密码修改成功不再进�
 assert(/_uiToast\(msg, 'success'\)/.test(auth), '密码修改成功走 success toast');
 
 // 7) _uiToast 定义存在且委托给 showToast（settings.js 加载更晚，用 typeof 守卫）
-assert(/function _uiToast\(msg, type\)/.test(streaming), '_uiToast helper 已定义');
-assert(/typeof showToast === 'function'/.test(streaming), '_uiToast 用 typeof 守卫 showToast');
+//    注意：已从 streaming.js 上移到最先加载的 core/util.js，供 5 个 features 文件共用。
+assert(/function _uiToast\(msg, type(?:, durationMs)?\)/.test(util), '_uiToast helper 定义在 core/util.js');
+assert(/typeof showToast === 'function'/.test(util), '_uiToast 用 typeof 守卫 showToast');
+// 必须在 core/util.js 里唯一存在，否则会出现两个同名函数定义（后者覆盖前者）
+assert(!/function _uiToast\(/.test(streaming), 'streaming.js 不再重复定义 _uiToast');
 
 // 8) 保留项：实质性错误仍在消息区（不应被误转 toast）
 assert(/addMessage\('❌ ' \+ data.content, 'system'\)/.test(streaming), 'error 事件仍在消息区显示');

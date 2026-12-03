@@ -817,9 +817,9 @@ async function newSession() {
     ++_sessionLoadToken;
     // 重置分页状态, 防止滚动监听器用旧会话的 sessionId 继续往上翻页加载旧消息
     _sessionPageState = null;
-    // 清空消息区域
+    // 清空消息区域（"新会话已创建"只是状态反馈，走 toast，不占聊天区）
     document.getElementById('messages').innerHTML = '';
-    addMessage(t('newSessionReady'), 'system');
+    _uiToast(t('newSessionReady'));
     await loadSessions();
   } catch {}
 }
