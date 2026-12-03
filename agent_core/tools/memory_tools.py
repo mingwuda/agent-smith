@@ -13,6 +13,12 @@ def _value_to_text(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, default=str)
 
 
+# 技能约定的凭据 key：用户明确要求保存、供技能后续 recall 使用（如
+# agnes-image-generator 的 agnes-image-api-key）。这些 key 绕过黑名单，
+# 因为工作流依赖它们；其余凭据一律拒绝写入。
+_ALLOWED_SECRET_KEYS = {"agnes-image-api-key"}
+
+
 @tool
 def remember(key: str, value: str, ttl: int = 0) -> str:
     """显式保存一条长期记忆。仅当用户明确要求“记住/以后记得/保存为偏好”时使用。不要保存密码、API Key、Cookie、Token 等敏感信息。ttl 为可选有效期（秒），0 表示永不过期。"""
@@ -20,9 +26,12 @@ def remember(key: str, value: str, ttl: int = 0) -> str:
         return "❌ 记忆 key 不能为空"
     if not value.strip():
         return "❌ 记忆内容不能为空"
-    blocked = ["api key", "apikey", "password", "cookie", "token", "secret", "密码", "密钥", "令牌"]
+    blocked = [
+        "api key", "apikey", "password", "cookie", "token", "secret", "密码", "密钥", "令牌",
+        "access_key", "access key", "bearer", "口令", "credential", "private key", "私钥",
+    ]
     text = f"{key} {value}".lower()
-    if any(word in text for word in blocked):
+    if key.strip().lower() not in _ALLOWED_SECRET_KEYS and any(word in text for word in blocked):
         return "❌ 这看起来像敏感凭据，不会写入长期记忆"
     return get_memory().set(key.strip(), value.strip(), ttl=ttl if ttl and ttl > 0 else None)
 

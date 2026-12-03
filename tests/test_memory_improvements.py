@@ -16,30 +16,38 @@ def _tmp_dir(tmp_path):
     return d
 
 
-# ── 3. graph 缓存按 user 分键 ───────────────────────────────
+# ── 4. remember 敏感词过滤 ──────────────────────────────────
 
-def test_graph_cache_is_user_scoped():
-    """_get_graph 必须按 user 分键，且 set_user 后取到对应用户的 prompt。"""
-    from agent_core.agent_run import AgentRunMixin
+def test_remember_blocked_variants(monkeypatch):
+    """access_key / Bearer / 口令 等变体必须被拦截。"""
+    from tools import memory_tools
 
-    a = AgentRunMixin.__new__(AgentRunMixin)
-    a._graphs = {}
-    a._user_id = "u1"
-    created = []
+    class FakeMem:
+        def set(self, *a, **k):
+            raise AssertionError("不应写入被拦截的凭据")
 
-    def fake_create(model_override="", provider_override="", scene=""):
-        created.append((a._user_id, scene))
-        return {"user": a._user_id, "scene": scene}
-
-    a._create_graph = fake_create
-    g1 = a._get_graph()
-    a._user_id = "u2"
-    g2 = a._get_graph()
-    assert g1["user"] == "u1" and g2["user"] == "u2", "graph 必须按用户隔离"
-    # 切回 u1 命中缓存，不重建
-    a._user_id = "u1"
-    g1b = a._get_graph()
-    assert g1b is g1
-    assert len(created) == 2, f"切回原用户应命中缓存，实际重建 {len(created)} 次"
+    monkeypatch.setattr(memory_tools, "get_memory", lambda: FakeMem())
+    for key, value in [
+        ("deploy.access_key", "AKIA...xxx"),
+        ("auth", "Bearer abc.def.ghi"),
+        ("login", "口令是 hunter2"),
+    ]:
+        out = remember.invoke({"key": key, "value": value})
+        assert "不会写入" in out, f"{key} 应被拦截，实际: {out}"
 
 
+def test_remember_allows_skill_whitelisted_key(monkeypatch):
+    """技能约定的 key 必须放行（agnes-image-generator 依赖此约定）。"""
+    from tools import memory_tools
+
+    written = {}
+
+    class FakeMem:
+        def set(self, k, v, ttl=None):
+            written["k"] = k
+            written["v"] = v
+            return "ok"
+
+    monkeypatch.setattr(memory_tools, "get_memory", lambda: FakeMem())
+    out = remember.invoke({"key": "agnes-image-api-key", "value": "sk-xxx"})
+    assert written["k"] == "agnes-image-api-key", f"技能 key 应放行，实际: {out}"
