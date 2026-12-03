@@ -541,7 +541,7 @@ async def _synthesize_guard_summary(
     # 2) 没有子代理结果时，尝试从图状态里取出工具返回内容
     if not context_parts:
         try:
-            snapshot = await agent._graph.aget_state(run_config)
+            snapshot = await agent._get_graph().aget_state(run_config)
             msgs = list(getattr(snapshot, "values", {}).get("messages") or [])
             for m in msgs:
                 if getattr(m, "type", "") == "tool" and getattr(m, "content", ""):

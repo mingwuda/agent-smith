@@ -159,10 +159,11 @@ class AgentRunMixin:
         供 _inject_overflow_handler 用作 RetryableLLM 的 overflow handler。
         返回 True 表示确有压缩发生（重试 LLM 调用有希望）；False 表示放弃。
         """
-        if not self._graph:
+        graph = self._get_graph(model_override, provider_override)
+        if not graph:
             return False
         try:
-            snapshot = await self._graph.aget_state(run_config)
+            snapshot = await graph.aget_state(run_config)
         except Exception:
             return False
         messages = list((getattr(snapshot, "values", {}) or {}).get("messages") or [])
@@ -186,7 +187,7 @@ class AgentRunMixin:
         compacted, report = await self._maybe_llm_enhance(
             compacted, report, model_override, provider_override,
         )
-        await self._graph.aupdate_state(run_config, {"messages": checkpoint_replacement(compacted)})
+        await graph.aupdate_state(run_config, {"messages": checkpoint_replacement(compacted)})
         logger.info(
             "🧹 上下文溢出强制压缩: %d -> %d messages, ~%d -> ~%d tokens",
             len(messages), len(compacted),
@@ -210,10 +211,11 @@ class AgentRunMixin:
         返回本次压缩的报告 dict（`context_compacted` SSE 事件载荷）；
         未触发压缩或压缩被放弃时返回 None。
         """
-        if not self._graph:
+        graph = self._get_graph(model_override, provider_override)
+        if not graph:
             return None
         try:
-            snapshot = await self._graph.aget_state(run_config)
+            snapshot = await graph.aget_state(run_config)
         except Exception:
             return None
         values = getattr(snapshot, "values", {}) or {}
@@ -247,7 +249,7 @@ class AgentRunMixin:
         compacted, report = await self._maybe_llm_enhance(
             compacted, report, model_override, provider_override,
         )
-        await self._graph.aupdate_state(run_config, {"messages": checkpoint_replacement(compacted)})
+        await graph.aupdate_state(run_config, {"messages": checkpoint_replacement(compacted)})
         after = estimate_messages_tokens(compacted)
         _before_tok = report.before_tokens if report else estimate_messages_tokens(messages)
         logger.info(
@@ -277,10 +279,11 @@ class AgentRunMixin:
 
         返回本次压缩的报告 dict（`context_compacted` SSE 事件载荷）；未触发返回 None。
         """
-        if not self._graph:
+        graph = self._get_graph(model_override, provider_override)
+        if not graph:
             return None
         try:
-            snapshot = await self._graph.aget_state(run_config)
+            snapshot = await graph.aget_state(run_config)
         except Exception:
             return None
         values = getattr(snapshot, "values", {}) or {}
@@ -312,7 +315,7 @@ class AgentRunMixin:
         compacted, report = await self._maybe_llm_enhance(
             compacted, report, model_override, provider_override,
         )
-        await self._graph.aupdate_state(run_config, {"messages": checkpoint_replacement([*compacted, *tail])})
+        await graph.aupdate_state(run_config, {"messages": checkpoint_replacement([*compacted, *tail])})
         after = estimate_messages_tokens(compacted)
         _before_tok = report.before_tokens if report else estimate_messages_tokens(head)
         logger.info(
@@ -329,7 +332,7 @@ class AgentRunMixin:
 
 
     async def _repair_checkpoint_tool_history(self, run_config: dict, graph=None):
-        graph = graph or self._graph
+        graph = graph or self._get_graph()
         if not graph:
             return
         try:
@@ -346,7 +349,7 @@ class AgentRunMixin:
 
 
     async def _strip_checkpoint_images(self, run_config, graph=None, model_override="", provider_override=""):
-        graph = graph or self._graph
+        graph = graph or self._get_graph(model_override, provider_override)
         if not graph:
             return
         # 基于「本次请求实际解析的 provider/model」判断 checkpoint 历史图片是否剥离：
@@ -405,28 +408,26 @@ class AgentRunMixin:
 
 
     def _rebuild_graph(self):
-        self._graph = self._create_graph()
+        # 全部重建（技能热加载/模型切换/工具集变化）：清掉所有用户的缓存
+        self._graphs.clear()
 
 
     def _get_graph(self, model_override: str = "", provider_override: str = "", scene: str = ""):
-        """获取当前可用的编译图，统一处理三种取图场景。
+        """获取当前用户+场景对应的编译图（缓存按 (user_id, scene) 分键）。
 
-        - model_override / provider_override 给定时总是重新编译（用于按请求切换模型/provider），不缓存。
-        - scene 命中时走场景图缓存（_scene_graphs）：按白名单过滤工具集的编译图，
-          建图仅本地组装无 API 调用，开销可忽略；set_tools/set_workspace 时随主图一起失效。
-        - 否则走全量工具主图缓存（行为与旧版一致）。
+        system prompt 与 inbox pre_hook 闭包都固化了 user_id，缓存跨用户复用会
+        把 A 用户的经验注入给 B 用户、并让实时干预静默失效（见 agent_init 注释）。
+        - model_override / provider_override 给定时总是重新编译（按请求切换模型/provider），不缓存。
+        - 否则按 (当前 user_id, scene) 取缓存；set_tools/set_workspace 时全量失效。
         """
         if model_override or provider_override:
             return self._create_graph(model_override, provider_override, scene=scene)
-        if scene:
-            g = self._scene_graphs.get(scene)
-            if g is None:
-                g = self._create_graph(scene=scene)
-                self._scene_graphs[scene] = g
-            return g
-        if self._graph is None:
-            self._graph = self._create_graph()
-        return self._graph
+        key = (self._user_id, scene)
+        g = self._graphs.get(key)
+        if g is None:
+            g = self._create_graph(scene=scene)
+            self._graphs[key] = g
+        return g
 
 
     async def run(

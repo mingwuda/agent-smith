@@ -16,61 +16,30 @@ def _tmp_dir(tmp_path):
     return d
 
 
-# ── 2. preference TTL ───────────────────────────────────────
+# ── 3. graph 缓存按 user 分键 ───────────────────────────────
 
-def test_preference_entry_is_never_purged(tmp_path):
-    """preference 类型记忆即使过去很久也不得被 10 天 TTL 真删。"""
-    from agent_core.agent_init import AgentInitMixin
+def test_graph_cache_is_user_scoped():
+    """_get_graph 必须按 user 分键，且 set_user 后取到对应用户的 prompt。"""
+    from agent_core.agent_run import AgentRunMixin
 
-    d = _tmp_dir(tmp_path)
-    mem = LocalMemory(d)
-    key = "_learned_pref_persist"
-    mem.set(key, {"t": "preference", "v": "用中文回复"})
+    a = AgentRunMixin.__new__(AgentRunMixin)
+    a._graphs = {}
+    a._user_id = "u1"
+    created = []
 
-    agent = AgentInitMixin.__new__(AgentInitMixin)
-    agent._user_id = "test_ttl_uid"
-    # _load_learned_patterns 内部是局部 import，patch 源模块
-    import memory.local_memory as mlm
+    def fake_create(model_override="", provider_override="", scene=""):
+        created.append((a._user_id, scene))
+        return {"user": a._user_id, "scene": scene}
 
-    orig_mem, orig_dir = mlm.get_memory, mlm.user_manager.memory_dir
-    mlm.get_memory = lambda uid: mem
-    mlm.user_manager.memory_dir = lambda uid: d
-    # 把文件 mtime 推到 11 天前
-    import os
-
-    old = time.time() - 11 * 24 * 3600
-    os.utime(d / f"{key}.json", (old, old))
-    try:
-        out = agent._load_learned_patterns()
-        assert "用中文回复" not in out, "过期 preference 应退出注入位"
-        assert mem.get(key) is not None, "preference 不应从存储中清除"
-    finally:
-        mlm.get_memory, mlm.user_manager.memory_dir = orig_mem, orig_dir
-
-
-def test_technique_entry_still_expires(tmp_path):
-    """technique 仍按原规则清理，防止回归。"""
-    from agent_core.agent_init import AgentInitMixin
-
-    d = _tmp_dir(tmp_path)
-    mem = LocalMemory(d)
-    key = "_learned_tech_old"
-    mem.set(key, {"t": "technique", "v": "一次性技巧"})
-    agent = AgentInitMixin.__new__(AgentInitMixin)
-    agent._user_id = "test_ttl_uid2"
-    import memory.local_memory as mlm
-
-    orig_mem, orig_dir = mlm.get_memory, mlm.user_manager.memory_dir
-    mlm.get_memory = lambda uid: mem
-    mlm.user_manager.memory_dir = lambda uid: d
-    import os
-
-    old = time.time() - 11 * 24 * 3600
-    os.utime(d / f"{key}.json", (old, old))
-    try:
-        agent._load_learned_patterns()
-        assert mem.get(key) is None, "technique 超过 10 天应被清理"
-    finally:
-        mlm.get_memory, mlm.user_manager.memory_dir = orig_mem, orig_dir
+    a._create_graph = fake_create
+    g1 = a._get_graph()
+    a._user_id = "u2"
+    g2 = a._get_graph()
+    assert g1["user"] == "u1" and g2["user"] == "u2", "graph 必须按用户隔离"
+    # 切回 u1 命中缓存，不重建
+    a._user_id = "u1"
+    g1b = a._get_graph()
+    assert g1b is g1
+    assert len(created) == 2, f"切回原用户应命中缓存，实际重建 {len(created)} 次"
 
 

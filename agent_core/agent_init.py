@@ -50,9 +50,9 @@ class AgentInitMixin:
         self.registry: SkillRegistry = get_registry()
         self.tools: list = []  # 由外部设置
         self._thread_id = "default"
-        self._graph = None
-        # 场景化工具过滤：scene -> 按白名单过滤后的编译图缓存（见 _get_graph）
-        self._scene_graphs: dict[str, object] = {}
+        # 图缓存按 (user_id, scene) 分键：system prompt 与 inbox pre_hook 闭包都固化了
+        # user_id，单例缓存跨用户复用会串味（A 用户经验进 B 用户 prompt、实时注入静默失效）。
+        self._graphs: dict[tuple[str, str], object] = {}
         self._current_workspace = ""  # 当前会话/项目实际工作目录，用于动态修正系统提示
         self._hydrated_threads: set[str] = set()
         self._ctx_token_sizes: dict[str, int] = {}  # run_id(12位) -> 真实上下文 token 估算，用于 LLM_END 对比网关虚高
@@ -90,13 +90,11 @@ class AgentInitMixin:
         ws = str(ws or "").strip()
         if ws and ws != self._current_workspace:
             self._current_workspace = ws
-            self._graph = None
-            self._scene_graphs.clear()  # 系统提示含工作区路径 → 场景图一并失效
+            self._graphs.clear()  # 系统提示含工作区路径 → 所有用户的场景图一并失效
         elif not ws and self._current_workspace:
             # 回落到默认配置工作区
             self._current_workspace = ""
-            self._graph = None
-            self._scene_graphs.clear()
+            self._graphs.clear()
 
 
     def user_id(self) -> str:
@@ -110,7 +108,7 @@ class AgentInitMixin:
     def set_tools(self, tools: list):
         self.tools = tools
         self._rebuild_graph()
-        self._scene_graphs.clear()  # 工具集变化 → 场景图缓存全部失效
+        self._graphs.clear()  # 工具集变化 → 所有用户的图缓存全部失效
 
 
     def _model_owner(self, model: str) -> str:
@@ -346,8 +344,7 @@ class AgentInitMixin:
 
     def _load_learned_patterns(self) -> str:
         """从长期记忆中读取经验模式，用于注入系统提示。
-        自动遗忘超过 10 天的旧 technique/pitfall（避免记忆膨胀）；
-        preference 是用户明确表达的长期偏好，只退出注入排序、不真删。
+        自动遗忘超过 10 天的旧经验，避免记忆膨胀。
 
         支持两种存储格式（向后兼容）：
         - 旧：_learned_<hash> = "关键词|一句话"（纯字符串）
@@ -398,15 +395,8 @@ class AgentInitMixin:
             except OSError:
                 file_age = 0  # 无法获取则保留
 
-            is_preference = (
-                (isinstance(val, dict) and val.get("t") == "preference")
-                or (isinstance(val, str) and not key.startswith("_avoid_") and "|" not in val)
-            )
             if file_age > ttl_seconds:
-                # preference 是用户偏好，只退出本轮注入、不删磁盘记录；
-                # technique/pitfall 是有时效的经验，按原规则真删。
-                if is_preference:
-                    continue
+                # 过期，从磁盘和缓存中删除
                 try:
                     mem.delete(key)
                 except Exception:
