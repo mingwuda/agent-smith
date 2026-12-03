@@ -346,7 +346,8 @@ class AgentInitMixin:
 
     def _load_learned_patterns(self) -> str:
         """从长期记忆中读取经验模式，用于注入系统提示。
-        自动遗忘超过 10 天的旧经验，避免记忆膨胀。
+        自动遗忘超过 10 天的旧 technique/pitfall（避免记忆膨胀）；
+        preference 是用户明确表达的长期偏好，只退出注入排序、不真删。
 
         支持两种存储格式（向后兼容）：
         - 旧：_learned_<hash> = "关键词|一句话"（纯字符串）
@@ -397,8 +398,15 @@ class AgentInitMixin:
             except OSError:
                 file_age = 0  # 无法获取则保留
 
+            is_preference = (
+                (isinstance(val, dict) and val.get("t") == "preference")
+                or (isinstance(val, str) and not key.startswith("_avoid_") and "|" not in val)
+            )
             if file_age > ttl_seconds:
-                # 过期，从磁盘和缓存中删除
+                # preference 是用户偏好，只退出本轮注入、不删磁盘记录；
+                # technique/pitfall 是有时效的经验，按原规则真删。
+                if is_preference:
+                    continue
                 try:
                     mem.delete(key)
                 except Exception:
