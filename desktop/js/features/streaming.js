@@ -18,7 +18,10 @@ var _reasoningEl = null;       // 当前轮正在实时填充的「思考过程�
 var _reasoningFadeTimer = null;// 思考完成后「延时 3s 淡出关闭」的定时器
 var _thinkingEl = null;        // thought 事件在第二段顶部临时显示的「AI 正在思考...」面板
 var _thinkingFadeTimer = null; // thought 面板「延时 3s 淡出关闭」的定时器
-var _frontendFetchTimeoutMs = 300000; // 前端 fetch 总超时（ms），由「参数设置」的单轮硬超时联动放大
+// 前端「连接空闲」超时（ms）：连续这么久没收到**任何**数据才判定连接已死。
+// 注意是空闲而非总时长——只要还在收数据就重置（长回合跑十几分钟也正常）。
+// 后端约每 2s 发心跳/进度，模型卡死由后端看门狗负责报错，不归前端管。
+var _frontendIdleTimeoutMs = 120000;
 var _finalRenderRaf = 0;       // 最终答案流式渲染的 rAF 句柄（0=无挂起）
 
 // ponytail: token 流若每个 chunk 都 `innerHTML = renderMarkdown(全文)`，第 N 个 chunk 要解析
@@ -35,22 +38,6 @@ function _scheduleFinalRender(el, container) {
 }
 function _cancelFinalRender() {
   if (_finalRenderRaf) { cancelAnimationFrame(_finalRenderRaf); _finalRenderRaf = 0; }
-}
-function setFrontendFetchTimeoutMs(ms) { if (Number(ms) > 0) _frontendFetchTimeoutMs = Number(ms); }
-
-// 页面加载时自动从后端读取硬超时配置，避免前端比后端先掐断
-async function initFrontendFetchTimeout() {
-  try {
-    const res = await fetch('/users/me/settings');
-    if (res.ok) {
-      const data = await res.json();
-      if (data.llm_hard_timeout_seconds) {
-        setFrontendFetchTimeoutMs((Number(data.llm_hard_timeout_seconds) + 30) * 1000);
-      }
-    }
-  } catch (e) {
-    // 读取失败时保持默认 5 分钟，不影响核心功能
-  }
 }
 var _answerBodyEl = null;      // 第三段（最终回答）的 body 容器，token 最终答案挂载于此
 var _historyBodyEl = null;     // 第一段（工作耗时）的「完整历史」容器，承载所有 step
@@ -843,15 +830,19 @@ async function send(queuedText) {
   // 立即在侧边栏标记该会话为「正在执行」，显示 loading 图标（否则要等到 finally / 60s 刷新才会出现）
   if (typeof updateRunIndicators === 'function') updateRunIndicators();
   currentAbortController = rt.controller;  // 兼容旧引用
-  // 前端总超时：兜底保护，避免后端/网络异常导致 fetch 永久挂起。
-  // 基础 5 分钟（300000ms）确保后端重试序列有机会跑完；若「参数设置」里的单轮硬超时更大，
-  // 则通过 setFrontendFetchTimeoutMs 联动放大，避免前端比后端先掐断（否则又会卡满超时）。
+  // 前端空闲超时：连续 _frontendIdleTimeoutMs 收不到任何数据才认为连接已死（不是总时长）。
+  // 每读到一块 SSE 数据就重置，长回合只要还在推进就不会被砍。
   let fetchTimedOut = false;
-  const fetchTimeoutMs = Math.max(300000, _frontendFetchTimeoutMs); // 至少 5min，且跟随后端硬超时
-  const fetchTimeout = setTimeout(() => {
-    fetchTimedOut = true;
-    if (rt.controller) rt.controller.abort();
-  }, fetchTimeoutMs);
+  let fetchTimeout = null;
+  const armIdleTimeout = () => {
+    if (fetchTimedOut) return;
+    if (fetchTimeout) clearTimeout(fetchTimeout);
+    fetchTimeout = setTimeout(() => {
+      fetchTimedOut = true;
+      if (rt.controller) rt.controller.abort();
+    }, _frontendIdleTimeoutMs);
+  };
+  armIdleTimeout();
   setSendButtonRunning(true);
   streamingActive = true;
   isLoading = true;
@@ -892,6 +883,7 @@ async function send(queuedText) {
       if (done) break;
       
       buffer += decoder.decode(value, { stream: true });
+      armIdleTimeout();  // 收到数据即续期：空闲超时只衡量「多久没消息」
       const lines = buffer.split('\n');
       buffer = lines.pop() || '';
       
@@ -962,11 +954,19 @@ async function send(queuedText) {
       return;
     }
     if (fetchTimedOut && streamingActive && !gotTerminalEvent) {
-      // 前端总超时触发的中止：明确告知用户，并保留已收到的内容
+      // 空闲超时只说明这条 SSE 订阅静默了；后端 driver 与 HTTP 解耦，任务很可能还在跑。
+      // 因此先自动接管（重载历史 + 轮询续看，用户看到的是输出接着往下走），
+      // 只有后端也查不到本轮 run（真重启/真断网）才提示重发。
       document.querySelectorAll('.tool-status-dot.running').forEach(d => {
         d.className = 'tool-status-dot error';
       });
-      addMessage(t('responseTimeout'), 'system');
+      const _toKey = targetKey;
+      const _onTimeoutUnrecoverable = function() {
+        if (visibleSessionKey === _toKey) addMessage(t('responseTimeout'), 'system');
+      };
+      recoverInterruptedStream(targetSessionId, targetSource)
+        .then(function(ok) { if (!ok) _onTimeoutUnrecoverable(); })
+        .catch(_onTimeoutUnrecoverable);
     } else if (e.name === 'AbortError' || userStoppedCurrentRun) {
       if (currentBotMsgEl && currentFinalContent) {
         currentBotMsgEl.classList.remove('streaming-final');
