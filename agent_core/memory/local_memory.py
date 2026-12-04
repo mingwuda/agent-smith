@@ -112,10 +112,25 @@ class LocalMemory:
         self._meta: dict[str, dict] = {}  # key -> {created_at, updated_at, expires_at}
         self._fts: Optional[FtsIndex] = None
         self._fts_dirty = True  # 初始索引未建，视为脏；set/delete/expire 后置脏
+        # 多实例新鲜度：脏标记只在实例内存中，另一实例/外部进程写入后本实例看不到。
+        # 用目录 mtime 兜底：任何 *.json 写入都会更新目录 mtime（含外部直接写文件）。
+        self._fts_dir_mtime = self._dir_mtime()
         self._load_all()
         self._purge_expired()
 
     # ---------- 加载 ----------
+
+    def _dir_mtime(self) -> float:
+        """记忆目录的 mtime：任何 json 写入（含外部进程）都会更新它。
+
+        ponytail: 目录 mtime 粒度为秒级（部分文件系统），同一秒内多次写入可能漏检；
+        本实例自己的写操作有 _fts_dirty 兜底，跨实例同秒并发写属于罕见竞态。
+        如需严格一致可升级为 per-key 文件 mtime 比较或共享版本号文件。
+        """
+        try:
+            return self.data_dir.stat().st_mtime
+        except OSError:
+            return 0.0
 
     def _load_all(self):
         """从磁盘加载所有已保存的记忆文件（兼容新/旧两种格式）"""
@@ -352,6 +367,12 @@ class LocalMemory:
         """FTS5 BM25 检索，返回按相关性排序的 key 列表。"""
         if self._fts is None:
             self._fts = FtsIndex(self.data_dir / ".fts_index.sqlite3")
+        current_mtime = self._dir_mtime()
+        if current_mtime != self._fts_dir_mtime:
+            # 另一实例/外部进程改过磁盘 → 缓存已过期，重载后再重建索引
+            self._load_all()
+            self._fts_dir_mtime = current_mtime
+            self._fts_dirty = True
         if self._fts_dirty:
             self._fts.rebuild(self._cache.items())
             self._fts_dirty = False

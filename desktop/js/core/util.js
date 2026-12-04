@@ -117,3 +117,13 @@ function objToYaml(obj, indent=0) {
   }
   return lines.join('\n');
 }
+
+/* _uiToast：状态/操作类提示统一走 toast，不进聊天区（会话流只放对话内容）。
+   本文件最先加载，各 features 文件可直接调用。
+   ponytail: showToast 定义在 settings.js（加载顺序最后），只在运行时被调用，
+   故用 typeof 守卫而非直接引用，避免脚本加载顺序调整后抛 ReferenceError。
+   durationMs 透传给 showToast（限流等待等需要更久展示时传，缺省走 showToast 的 2.5s）。 */
+function _uiToast(msg, type, durationMs) {
+  if (typeof showToast === 'function') { showToast(msg, type || '', durationMs); return; }
+  try { console.info('[ui]', msg); } catch (e) { /* noop */ }
+}

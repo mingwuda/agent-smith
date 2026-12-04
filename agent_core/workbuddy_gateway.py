@@ -18,6 +18,7 @@ WorkBuddy OpenAI 兼容 shim 网关。
         >> ~/.desktop_agent/logs/workbuddy-shim.log 2>&1 &
 无第三方依赖（仅标准库 urllib，Python 3.9+）。
 """
+import base64
 import hashlib
 import json
 import os
@@ -27,6 +28,8 @@ import urllib.error
 import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import anthropic_compat
 
 HOME = os.path.expanduser("~")
 TOKEN_FILE = os.getenv("WB_TOKEN_FILE", os.path.join(HOME, "workbuddy-tokens/workbuddy-cn-tokens.json"))
@@ -41,6 +44,13 @@ MODELS = [
     "step-5-preview", "mimo-v2.6-pro",
 ]
 NS = "workbuddy-device-id"
+# Claude Code 会自己发一堆模型名（主模型 + 后台小模型 haiku + 探测），上游只认 MODELS
+# 里的名字，其余一律 400。默认落到 WB_DEFAULT_MODEL。
+DEFAULT_MODEL = os.getenv("WB_DEFAULT_MODEL", "hy4flash-free")
+
+
+def normalize_model(name):
+    return name if name in MODELS else DEFAULT_MODEL
 
 
 def log(msg):
@@ -76,6 +86,74 @@ def build_headers(acct, uid, machine, session):
         "X-Conversation-Request-ID": str(uuid.uuid4()),
         "X-Conversation-Message-ID": str(uuid.uuid4()),
     }
+
+
+_LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
+_INLINE_TIMEOUT = 10
+
+
+def _is_local_image_url(url):
+    """只把指向本机的图片 URL 转 base64；公网 URL 原样留给上游抓取。"""
+    if not isinstance(url, str):
+        return False
+    if not url.lower().startswith(("http://", "https://")):
+        return False
+    try:
+        host = urllib.request.urlparse(url).hostname or ""
+    except Exception:
+        return False
+    return host.lower() in _LOCAL_HOSTS
+
+
+def _fetch_data_url(url):
+    """下载本地图片并编码为 data URL；失败返回 None，由调用方保留原 URL。"""
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=_INLINE_TIMEOUT) as resp:
+            raw = resp.read()
+            mime = resp.headers.get("Content-Type", "image/png").split(";", 1)[0].strip()
+        if not raw:
+            return None
+        return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+    except Exception as e:
+        log(f"[inline-image] fetch failed: {e!r}")
+        return None
+
+
+def inline_local_images(payload_bytes):
+    """把 chat payload 里指向本机的 image_url 内联成 data:base64。
+
+    上游无法访问调用方本机的 127.0.0.1 上传服务（实测 code 11135）；
+    本地图片必须内联。非本地 URL 与 data URL 原样透传。转换失败不改变原请求。
+    """
+    try:
+        body = json.loads(payload_bytes)
+    except Exception:
+        return payload_bytes
+
+    changed = False
+    for msg in body.get("messages") or []:
+        content = msg.get("content")
+        if isinstance(content, str):
+            continue
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if not isinstance(part, dict) or part.get("type") != "image_url":
+                continue
+            iu = part.get("image_url") or {}
+            url = iu.get("url")
+            if not _is_local_image_url(url):
+                continue
+            data_url = _fetch_data_url(url)
+            if data_url:
+                iu["url"] = data_url
+                changed = True
+                log("[inline-image] inlined local image")
+
+    if not changed:
+        return payload_bytes
+    return json.dumps(body, ensure_ascii=False).encode("utf-8")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -114,9 +192,105 @@ class Handler(BaseHTTPRequestHandler):
             })
         self._send_json(404, {"error": {"message": f"no such route: GET {url}"}})
 
+    def _upstream(self, payload, mode):
+        """发一次上游请求；返回 (response, None) 或 (None, (code, raw_bytes))。"""
+        payload = inline_local_images(payload)
+        try:
+            acct, uid, machine, session = load_ctx()
+            req = urllib.request.Request(GATEWAY, data=payload,
+                                         headers=build_headers(acct, uid, machine, session),
+                                         method="POST")
+            return urllib.request.urlopen(req, timeout=TIMEOUT), None
+        except urllib.error.HTTPError as e:
+            return None, (e.code, e.read())
+        except Exception as e:
+            return None, (502, json.dumps({"error": {"message": f"upstream error: {e}"}}).encode())
+
+    def handle_anthropic(self, abody):
+        """POST /v1/messages：Anthropic 协议进来，OpenAI 协议出去，事件翻译回来。"""
+        if os.getenv("WB_DUMP_DIR"):
+            d = os.getenv("WB_DUMP_DIR")
+            os.makedirs(d, exist_ok=True)
+            n = len(os.listdir(d))
+            json.dump(abody, open(os.path.join(d, f"{n:03d}-in.json"), "w"), ensure_ascii=False, indent=1)
+        oa = anthropic_compat.to_openai(abody)
+        oa["model"] = normalize_model(oa.get("model"))
+        payload = json.dumps(oa, ensure_ascii=False).encode("utf-8")
+        if os.getenv("WB_DUMP_DIR"):
+            json.dump(oa, open(os.path.join(d, f"{n:03d}-out.json"), "w"), ensure_ascii=False, indent=1)
+        started = time.time()
+        model = abody.get("model", "(default)")
+        log(f"[anthropic] -> model={model} msgs={len(oa.get('messages') or [])} tools={len(oa.get('tools') or [])}")
+        msg_id = "msg_" + uuid.uuid4().hex[:24]
+
+        upstream, err = self._upstream(payload, "anthropic")
+        if err:
+            code, raw = err
+            log(f"[anthropic] <- HTTP {code}")
+            return self._send_json(code, json.loads(raw or b"{}") if raw[:1] in (b"{", b"[") else {"error": raw.decode("utf-8", "replace")})
+
+        log(f"[anthropic] <- {upstream.status} ({time.time() - started:.1f}s)")
+        # Claude Code 一律走流式（stream=true）。如果客户端要非流式，就先收集再翻译。
+        if not abody.get("stream", True):
+            chunks = list(anthropic_compat.sse_lines(upstream))
+            upstream.close()
+            text, usage, finish = "", {}, None
+            tool_calls = {}
+            for line in chunks:
+                s = line.decode("utf-8", "replace").strip()
+                if not s.startswith("data:"):
+                    continue
+                d = s[5:].strip()
+                if d == "[DONE]":
+                    break
+                try:
+                    c = json.loads(d)
+                except json.JSONDecodeError:
+                    continue
+                if c.get("usage"):
+                    usage = c["usage"]
+                for ch in c.get("choices") or []:
+                    delta = ch.get("delta") or {}
+                    text += delta.get("content") or ""
+                    finish = ch.get("finish_reason") or finish
+                    for t in delta.get("tool_calls") or []:
+                        cur = tool_calls.setdefault(t.get("index", 0), {"id": t.get("id"), "function": {"name": "", "arguments": ""}})
+                        fn = t.get("function") or {}
+                        if fn.get("name"):
+                            cur["function"]["name"] = fn["name"]
+                        cur["function"]["arguments"] += fn.get("arguments") or ""
+            msg = anthropic_compat.from_openai(
+                {"choices": [{"message": {"content": text, "tool_calls": list(tool_calls.values())},
+                              "finish_reason": finish}], "usage": usage}, model, msg_id)
+            return self._send_json(200, msg)
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        # ponytail: 无 Content-Length 的流响应必须显式 close，理由同 OpenAI 路由。
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        try:
+            sent = 0
+            for chunk in anthropic_compat.sse_translate(anthropic_compat.sse_lines(upstream), model, msg_id):
+                self.wfile.write(chunk.encode("utf-8"))
+                self.wfile.flush()
+                sent += 1
+            log(f"[anthropic] done chunks={sent} total={time.time() - started:.1f}s")
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            upstream.close()
+
     def do_POST(self):
         url = self.path.split("?", 1)[0]
-        if url not in ("/v1/chat/completions", "/v1/chat/completions/"):
+        if url in ("/v1/chat/completions", "/v1/chat/completions/"):
+            mode = "openai"
+        elif url in ("/v1/messages", "/v1/messages/"):
+            mode = "anthropic"
+        else:
             return self._send_json(404, {"error": {"message": f"no such route: POST {url}"}})
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -124,9 +298,29 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return self._send_json(400, {"error": {"message": "invalid JSON body"}})
 
-        # 上游不支持非流式请求（实测 code 11101）→ 强制 stream=true，SSE 原样透传。
+        if mode == "anthropic":
+            return self.handle_anthropic(body)
+
+        # 上游不支持非流式请求（实测 code 11101）→ 强制 stream=true。
+        # 客户端要流式就原样透传；要非流式则把 SSE 聚合成一个完整 JSON 再返回
+        # （否则调用方拿到的是 SSE 文本，会被当成 JSON 解析失败）。
+        client_stream = body.get("stream") is True
+        body["model"] = normalize_model(body.get("model"))
         body["stream"] = True
+        # Claude Agent SDK（含 ekko studio 里的 claude）会在 system 首段塞入
+        # `x-anthropic-billing-header: cc_entrypoint=sdk-cli`，WorkBuddy 上游据此判定
+        # 「非官方客户端」→ 400 code=11128。Anthropic 路由已在 anthropic_compat 里剥掉，
+        # OpenAI 路由（ekko 走这条）同样要剥。复用同一个清洗函数，保持两边一致。
+        for _m in body.get("messages") or []:
+            _c = _m.get("content")
+            if isinstance(_c, str):
+                _m["content"] = anthropic_compat._strip_channel_markers(_c)
+            elif isinstance(_c, list):
+                for _p in _c:
+                    if isinstance(_p, dict) and isinstance(_p.get("text"), str):
+                        _p["text"] = anthropic_compat._strip_channel_markers(_p["text"])
         payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        payload = inline_local_images(payload)
         started = time.time()
         model = body.get("model", "(default)")
         log(f"-> model={model} msgs={len(body.get('messages') or [])}")
@@ -140,7 +334,7 @@ class Handler(BaseHTTPRequestHandler):
         except urllib.error.HTTPError as e:
             # 上游返回非 200（通常是 JSON 错误体）：原样回传，便于诊断。
             raw = e.read()
-            log(f"<- HTTP {e.code}")
+            log(f"<- HTTP {e.code} {raw[:200]!r}")
             self.send_response(e.code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Access-Control-Allow-Origin", "*")
@@ -153,6 +347,48 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(502, {"error": {"message": f"upstream error: {e}"}})
 
         log(f"<- {upstream.status} ({time.time() - started:.1f}s)")
+
+        if not client_stream:
+            # 非流式：把上游 SSE 聚合成单个 chat.completion JSON。
+            text, reasoning, finish, usage, cid, model_name = [], [], None, None, None, model
+            try:
+                for line in anthropic_compat.sse_lines(upstream):
+                    line = line.strip()
+                    if not line.startswith(b"data:"):
+                        continue
+                    raw = line[5:].strip()
+                    if raw == b"[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(raw)
+                    except Exception:
+                        continue
+                    cid = cid or chunk.get("id")
+                    model_name = chunk.get("model") or model_name
+                    if chunk.get("usage"):
+                        usage = chunk["usage"]
+                    for ch in chunk.get("choices") or []:
+                        d = ch.get("delta") or {}
+                        if d.get("content"):
+                            text.append(d["content"])
+                        if d.get("reasoning_content"):
+                            reasoning.append(d["reasoning_content"])
+                        if ch.get("finish_reason"):
+                            finish = ch["finish_reason"]
+            finally:
+                upstream.close()
+            msg = {"role": "assistant", "content": "".join(text)}
+            if reasoning:
+                msg["reasoning_content"] = "".join(reasoning)
+            return self._send_json(200, {
+                "id": cid or f"chatcmpl-{uuid.uuid4().hex}",
+                "object": "chat.completion",
+                "created": int(started),
+                "model": model_name,
+                "choices": [{"index": 0, "message": msg, "finish_reason": finish or "stop"}],
+                "usage": usage or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+            })
+
         self.send_response(200)
         self.send_header("Content-Type", upstream.headers.get("Content-Type") or "text/event-stream")
         self.send_header("Cache-Control", "no-cache")

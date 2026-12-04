@@ -194,7 +194,7 @@ async function newSessionInProject(projectId) {
     if (typeof _sessionPageState !== 'undefined') _sessionPageState = null;
     const box = document.getElementById('messages');
     if (box) box.innerHTML = '';
-    addMessage(t('newSessionReady') || '开始新对话', 'system');
+    _uiToast(t('newSessionReady') || '开始新对话');
     await loadSessions();
   } catch (e) { /* 忽略 */ }
 }

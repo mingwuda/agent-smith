@@ -976,11 +976,6 @@ function renderParamsFields(data) {
       ? t('typesafeApiKeySaved', { preview: data.typesafe_api_key_preview })
       : t('typesafeApiKeyNotSaved');
   }
-
-  // 联动前端 fetch 总超时：留 30s 余量，且不小于 5 分钟，避免前端比后端硬超时先掐断
-  if (typeof setFrontendFetchTimeoutMs === 'function' && data.llm_hard_timeout_seconds) {
-    setFrontendFetchTimeoutMs((Number(data.llm_hard_timeout_seconds) + 30) * 1000);
-  }
 }
 
 // ---------- 设置弹窗 Tab 切换 ----------

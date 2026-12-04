@@ -21,6 +21,10 @@ const assert = require('assert');
 const SRC = fs.readFileSync(
   path.join(__dirname, '..', 'desktop', 'js', 'features', 'streaming.js'), 'utf8'
 );
+// _uiToast 已移到最先加载的 core/util.js（供多个 features 文件共用）
+const UTIL_SRC = fs.readFileSync(
+  path.join(__dirname, '..', 'desktop', 'js', 'core', 'util.js'), 'utf8'
+);
 
 // ---------- A. 源码级断言：消息区不再有干预状态提示 ----------
 const badCalls = SRC.match(/addMessage\(\s*['"][^'"]*(?:⚡|📥)[^'"]*['"]\s*,\s*['"]system['"]/g) || [];
@@ -43,12 +47,13 @@ assert.ok(
 
 // ---------- 抽函数 ----------
 function extractFn(name) {
-  const start = SRC.indexOf('function ' + name + '(');
+  const src = SRC.includes('function ' + name + '(') ? SRC : UTIL_SRC;
+  const start = src.indexOf('function ' + name + '(');
   if (start < 0) throw new Error('未找到函数: ' + name);
   let depth = 0;
-  for (let j = SRC.indexOf('{', start); j < SRC.length; j++) {
-    if (SRC[j] === '{') depth++;
-    else if (SRC[j] === '}') { depth--; if (depth === 0) return SRC.slice(start, j + 1); }
+  for (let j = src.indexOf('{', start); j < src.length; j++) {
+    if (src[j] === '{') depth++;
+    else if (src[j] === '}') { depth--; if (depth === 0) return src.slice(start, j + 1); }
   }
   throw new Error('函数体未闭合: ' + name);
 }
