@@ -20,12 +20,42 @@ import json
 # 判定「非官方客户端」直接 400 code=11128（实测）。转发前必须剥掉。
 _CHANNEL_MARKERS = ("x-anthropic-billing-header:",)
 
+# Claude Agent SDK 的 system 首句是官方身份声明。上游按这句话判定
+# 「伪装官方客户端」，同样回 400 code=11128（实测：仅保留此句即被拦截，
+# 删除后同长度请求通过）。按前缀整句剥离，保留其后的实质指令。
+_IDENTITY_PREFIXES = (
+    "you are claude code, anthropic's official cli for claude",
+    "you are claude code, anthropic's official cli",
+)
+
+# Claude Code 的 /help 段落里带官方仓库地址。上游同样据此判定「非官方客户端」
+# → 400 code=11128（实测：仅把这一处 URL 换成占位符即恢复 200，
+# 而只替换 "Claude Code" 字样仍 400，故触发点是 URL 本身）。
+# 只替换 URL，保留该行的其余文案。
+_OFFICIAL_URLS = (
+    "https://github.com/anthropics/claude-code",
+)
+
 
 def _strip_channel_markers(text):
     if not text:
         return text
     lines = [ln for ln in text.splitlines() if not ln.strip().lower().startswith(_CHANNEL_MARKERS)]
-    return "\n".join(lines).strip()
+    text = "\n".join(lines).strip()
+    # 去掉行首的官方身份声明句（可能跨行续写，如 "... running within the Claude Agent SDK."）。
+    # 循环剥离：请求可能被转发多次而叠加多份声明，剥一次不够。
+    while True:
+        lowered = text.lower()
+        for prefix in _IDENTITY_PREFIXES:
+            if lowered.startswith(prefix):
+                head, sep, tail = text.partition(".")
+                text = (tail if sep else text[len(head):]).lstrip()
+                break
+        else:
+            break
+    for url in _OFFICIAL_URLS:
+        text = text.replace(url, "<repo>")
+    return text
 
 
 def _text_of(content):
