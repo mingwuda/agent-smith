@@ -946,7 +946,8 @@ body[data-theme="dark"] .chat-tab:hover { background:rgba(255,255,255,.05); }
   .project-row .proj-name { font-size: 13px; color: #f5f5f7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .project-row .proj-path { font-size: 10px; color: #8e8e93; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: "SF Mono", Menlo, monospace; }
   .project-row .proj-actions { display: flex; align-items: center; gap: 2px; opacity: 0; transition: opacity .12s; flex: 0 0 auto; position: relative; }
-  .project-row:hover .proj-actions { opacity: 1; }
+  .project-row:hover .proj-actions,
+  .project-row:has(.proj-more-menu) .proj-actions { opacity: 1; }
   .proj-actions .pa-btn {
     width: 22px; height: 22px; border: none; background: transparent; color: #8e8e93; cursor: pointer;
     border-radius: 5px; font-size: 12px; display: flex; align-items: center; justify-content: center; padding: 0;

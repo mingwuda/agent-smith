@@ -623,6 +623,8 @@ function toggleProjectMenu(btn, projectId) {
   menu.id = 'pa-more-menu';
   menu.dataset.pid = String(projectId);
   menu.className = 'proj-more-menu';
+  // 菜单自身不冒泡：点到 padding/间隙时不触发 .project-row 的 toggleProject 重渲染
+  menu.onclick = (e) => e.stopPropagation();
   const items = [
     { icon: '📝', label: t('viewChanges') || '查看变更清单', fn: () => openFileBrowser(projectId) },
     { icon: '🕘', label: t('viewCommits') || '查看提交清单', fn: () => openCommitsPanel(projectId) },

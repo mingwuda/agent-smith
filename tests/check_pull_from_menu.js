@@ -184,6 +184,20 @@ function makeEnv(opts) {
     ok('en 有 pullCode', /pullCode: 'Pull code'/.test(i18n));
   }
 
+  console.log('【8】防回归：⋯ 菜单打开后不因 hover 失效而淡出');
+  {
+    const css = fs.readFileSync(
+      path.join(__dirname, '..', 'desktop', 'styles', 'base.css'), 'utf8'
+    );
+    // 菜单挂在 .proj-actions 内，父容器默认 opacity:0 仅靠 :hover 显示；
+    // 菜单在按钮下方，鼠标移向菜单会离开 .project-row → 淡出。必须让菜单存在时强制显示。
+    ok('base.css 有 :has(.proj-more-menu) 强制 .proj-actions 可见',
+      /\.project-row:has\(\.proj-more-menu\)\s+\.proj-actions\s*\{\s*opacity:\s*1/.test(css));
+    // 菜单自身不冒泡，避免点到 padding/间隙触发 .project-row 的 toggleProject 重渲染
+    ok('toggleProjectMenu 给菜单加 stopPropagation',
+      /menu\.onclick\s*=\s*\(e\)\s*=>\s*e\.stopPropagation\(\)/.test(SRC));
+  }
+
   console.log('\n' + (fail === 0 ? '✅ 全部通过' : '❌ 有失败项') + `：${pass} passed, ${fail} failed`);
   process.exitCode = fail === 0 ? 0 : 1;   // 不用 process.exit，避免 stdout 未 flush 丢输出
 })();
