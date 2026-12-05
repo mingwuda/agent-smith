@@ -1,6 +1,6 @@
 ---
 name: test-driven-development
-description: Use when implementing any feature or bugfix, before writing implementation code
+description: Use when the user explicitly asks for TDD or tests-first development, before writing implementation code
 ---
 
 # Test-Driven Development (TDD)

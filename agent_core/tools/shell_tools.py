@@ -431,6 +431,11 @@ async def run_shell(command: str, timeout: int = _DEFAULT_TIMEOUT, description: 
     超限时进程被操作系统终止，表现为非零退出码。
     注意：非零退出码不一定是失败——grep 无匹配、git diff 有改动都是 1。
 
+    安全确认协议：若返回以 `__CONFIRM_NEEDED__::` 开头，说明本命令被判定为高危操作
+    （如 rm -rf、taskkill、git reset --hard、git push --force 等），已被拦截且**并未真正执行**。
+    此时必须立即停止，在回复中向用户明确说明该命令的风险并请其确认，不要自行改写或绕过。
+    用户在前端点「确认执行」并输入「继续」后，用**完全相同的命令**再次调用 run_shell 即可执行（此时已放行）。
+
     示例:
       run_shell("pip install -r requirements.txt", description="安装依赖")
       run_shell("npm test", description="跑单测")

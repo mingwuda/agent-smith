@@ -38,6 +38,21 @@ from agent_helpers import _make_inbox_pre_hook, _make_todo_guard_post_hook  # im
 
 logger = get_logger(__name__)
 
+def _dynamic_datetime_block(now: datetime) -> str:
+    """生成「当前日期与时间」块。
+
+    这块内容必须每轮反映真实时间：system prompt 会被缓存的 graph 长期持有
+    （按 (user_id, scene) 分键），若直接固化进 prompt，跨天后模型仍看到旧日期。
+    所以这里做成独立函数，并配合 _get_graph 的按天缓存失效使用。
+    """
+    return (
+        "## 当前日期与时间\n"
+        + f"- 当前日期：{now.date().isoformat()}\n"
+        + f"- 当前时间：{now.strftime('%Y-%m-%d %H:%M:%S %Z%z')}\n"
+        + "- 遇到\u201c今天/昨日/今年/最新/current/latest/recent\u201d等相对时间时，必须以这里的日期为准。\n"
+    )
+
+
 
 class AgentInitMixin:
     def __init__(self, config: AgentConfig):
@@ -276,10 +291,7 @@ class AgentInitMixin:
         prompt = (
             prompt_base
             + "\n\n"
-            + "## 当前日期与时间\n"
-            + f"- 当前日期：{now.date().isoformat()}\n"
-            + f"- 当前时间：{now.strftime('%Y-%m-%d %H:%M:%S %Z%z')}\n"
-            + "- 遇到\u201c今天/昨日/今年/最新/current/latest/recent\u201d等相对时间时，必须以这里的日期为准。\n"
+            + _dynamic_datetime_block(now)
             + "\n"
             + "## 推理策略\n"
             + "- 复杂任务先分解为可验证的子任务，再列出执行计划（用 manage_todo 工具维护）。\n"

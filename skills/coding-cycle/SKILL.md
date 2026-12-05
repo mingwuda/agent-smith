@@ -1,7 +1,7 @@
 ---
 name: coding-cycle
 description: 修改代码后自动运行测试，失败则自动修复重试，无需用户中断
-triggers: [实现, 开发, 修改, 修复, 添加功能, 重构, 优化, implement, develop, fix, refactor, add feature]
+triggers: [跑测试, 自动测试, 测试循环, 改完跑测试, 修复测试, test loop, auto test, run tests after change]
 ---
 
 # Coding Cycle（自动编辑-测试-修复循环）

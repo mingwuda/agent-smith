@@ -15,6 +15,7 @@ datas = [
     (str(ROOT / "skills"), "skills"),  # main.py 始终从 app_base/"skills" 加载技能
     (str(ROOT / "AGENTS.md"), "."),    # agent.py 读取项目指引
     (str(ROOT / "agent_core" / "dbcli" / "permissions.yaml"), "agent_core/dbcli"),  # dbcli 直接读取
+    (str(ROOT / "prompts" / "system.md"), "prompts"),  # 默认系统提示词（config._default_system_prompt 读取）
 ]
 
 # ponytail: Playwright 的 driver（node.exe + JS 包）不被 PyInstaller 自动收集，

@@ -419,12 +419,19 @@ class AgentRunMixin:
         把 A 用户的经验注入给 B 用户、并让实时干预静默失效（见 agent_init 注释）。
         - model_override / provider_override 给定时总是重新编译（按请求切换模型/provider），不缓存。
         - 否则按 (当前 user_id, scene) 取缓存；set_tools/set_workspace 时全量失效。
+        - 缓存键带日期（user_id, scene, today）：system prompt 固化了「当前日期」，
+          跨天后必须重建，否则模型一直认为「今天是昨天」。
         """
         if model_override or provider_override:
             return self._create_graph(model_override, provider_override, scene=scene)
-        key = (self._user_id, scene)
+        today = datetime.now().astimezone().date().isoformat()
+        key = (self._user_id, scene, today)
         g = self._graphs.get(key)
         if g is None:
+            # 顺手清掉其他日期的过期图，避免缓存 dict 无限增长
+            stale = [k for k in self._graphs if len(k) == 3 and k[2] != today]
+            for k in stale:
+                self._graphs.pop(k, None)
             g = self._create_graph(scene=scene)
             self._graphs[key] = g
         return g

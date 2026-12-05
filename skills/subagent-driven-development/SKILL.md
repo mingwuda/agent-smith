@@ -1,7 +1,7 @@
 ---
 name: subagent-driven-development
 description: Delegate plan tasks to subagents with two-stage review — compliance then code quality
-triggers: [execute plan, implement plan, develop, subagent, delegate task]
+triggers: [execute plan, 按计划执行, 子代理开发, subagent-driven, multi-agent review]
 tools-required: [delegate_task, read_file, write_file, git_status, git_diff, run_python]
 ---
 
