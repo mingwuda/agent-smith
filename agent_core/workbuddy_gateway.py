@@ -418,11 +418,24 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else int(os.getenv("WB_SHIM_PORT", 15721))
-    srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    log(f"listening on 127.0.0.1:{port} -> {GATEWAY} ({len(MODELS)} models)")
+    # 双绑定：127.0.0.1 给本机 desktop-agent；172.17.0.1 是 docker0 网桥地址，
+    # 仅同一宿主机上的容器可达（公网不可路由），供 ekko-studio 容器接入。
+    # ponytail: 无鉴权服务不绑 0.0.0.0；若 docker0 网段变化需同步调整。
+    binds = os.getenv("WB_SHIM_BINDS", "127.0.0.1,172.17.0.1").split(",")
+    servers = [ThreadingHTTPServer((b.strip(), port), Handler) for b in binds if b.strip()]
+    log(f"listening on {', '.join(b.strip() for b in binds)}:{port} -> {GATEWAY} ({len(MODELS)} models)")
     try:
-        srv.serve_forever()
+        # ponytail: 单线程事件循环轮询两个 server，连接吞吐足够（本机+单容器场景）
+        import selectors
+        sel = selectors.DefaultSelector()
+        for s in servers:
+            s.socket.setblocking(False)
+            sel.register(s, selectors.EVENT_READ)
+        while True:
+            for key, _ in sel.select():
+                key.fileobj._handle_request_noblock()
     except KeyboardInterrupt:
         pass
     finally:
-        srv.server_close()
+        for s in servers:
+            s.server_close()

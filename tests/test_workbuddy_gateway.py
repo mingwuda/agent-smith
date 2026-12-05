@@ -14,6 +14,7 @@ import http.client
 import importlib.util
 import io
 import json
+import sys
 import threading
 import urllib.error
 import uuid
@@ -22,8 +23,11 @@ from pathlib import Path
 import pytest
 from http.server import ThreadingHTTPServer
 
-# 独立加载网关模块（纯标准库、无相对 import），避免触发 agent_core 包的其他依赖
+# 独立加载网关模块（纯标准库、无相对 import），避免触发 agent_core 包的其他依赖。
+# gateway 内部 `import anthropic_compat` 按裸模块名导入，需要 agent_core 在 sys.path
+# （全量跑时会被其他测试注入而"碰巧"通过；这里显式注入，保证单文件也能跑）。
 _ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(_ROOT / "agent_core"))
 _spec = importlib.util.spec_from_file_location(
     "workbuddy_gateway", _ROOT / "agent_core" / "workbuddy_gateway.py"
 )
@@ -204,17 +208,17 @@ def test_options_cors_preflight(shim):
 # ---------- POST 主路径 ----------
 
 def test_post_forces_stream_and_passthrough_sse(shim):
+    """客户端要流式 → 强制上游 stream=true，SSE 原样透传。"""
     port, cap = shim
     cap["upstream"] = FakeUpstream([
         'data: {"id":"1","choices":[{"delta":{"content":"你好"}}]}\n',
         'data: {"id":"2","choices":[{"delta":{"content":"世界"}}]}\n',
         "data: [DONE]\n",
     ])
-    # 客户端传 stream=false —— 网关必须改为 true
     status, headers, body = _post(port, {
         "model": "hy4flash-free",
         "messages": [{"role": "user", "content": "hi"}],
-        "stream": False,
+        "stream": True,
     })
     assert status == 200
     text = body.decode()
@@ -235,15 +239,43 @@ def test_post_forces_stream_and_passthrough_sse(shim):
     assert cap["upstream"].closed is True  # 流结束后关闭上游
 
 
+def test_post_non_stream_aggregates_json(shim):
+    """客户端要非流式 → 上游仍强制 stream=true，但把 SSE 聚合成单个
+    chat.completion JSON 返回（上游不支持非流式，实测 code 11101）。"""
+    port, cap = shim
+    cap["upstream"] = FakeUpstream([
+        'data: {"id":"1","choices":[{"delta":{"content":"你好"}}]}\n',
+        'data: {"id":"2","choices":[{"delta":{"content":"世界"}}]}\n',
+        "data: [DONE]\n",
+    ])
+    status, headers, body = _post(port, {
+        "model": "hy4flash-free",
+        "messages": [{"role": "user", "content": "hi"}],
+        "stream": False,
+    })
+    assert status == 200
+    obj = json.loads(body.decode())  # 必须是合法 JSON，OpenAI SDK 才能解析
+    assert obj["object"] == "chat.completion"
+    assert obj["id"] == "1"
+    msg = obj["choices"][0]["message"]
+    assert msg["role"] == "assistant"
+    assert msg["content"] == "你好世界"
+    assert obj["choices"][0]["finish_reason"] == "stop"
+    assert headers["access-control-allow-origin"] == "*"
+
+    req = cap["requests"][0]
+    assert json.loads(req.data)["stream"] is True  # 上游仍被强制流式
+
+
 def test_post_sse_stops_at_done(shim):
-    """读到 [DONE] 即主动收尾，不透传之后的帧（上游慢关连接时避免挂起）。"""
+    """流式透传读到 [DONE] 即主动收尾，不透传之后的帧（上游慢关连接时避免挂起）。"""
     port, cap = shim
     cap["upstream"] = FakeUpstream([
         "data: first\n",
         "data: [DONE]\n",
         "data: AFTER_DONE_SHOULD_NOT_APPEAR\n",
     ])
-    _status, _headers, body = _post(port, {"model": "m", "messages": []})
+    _status, _headers, body = _post(port, {"model": "m", "messages": [], "stream": True})
     text = body.decode()
     assert "first" in text
     assert "AFTER_DONE_SHOULD_NOT_APPEAR" not in text
