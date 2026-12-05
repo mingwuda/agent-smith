@@ -21,6 +21,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import shutil
 import subprocess
 import time
 import urllib.request
@@ -44,6 +45,9 @@ WB_TOKEN_FILE = os.getenv(
 # parents[0]=routes, [1]=api, [2]=agent_core, [3]=项目根
 _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 WB_START_SHIM = _PROJECT_ROOT / "start-shim.sh"
+# 本机若由 systemd 托管 shim（存在该单元），重启必须走 systemctl，
+# 绝不能走 start-shim.sh 的 pkill 分支（会杀掉 systemd 的进程并与 Restart=always 打架）
+_SYSTEMD_UNIT = "workbuddy-gateway.service"
 
 # 健康检查用：最小化的 chat 请求（走 shim 上游 copilot.tencent.com）
 _SHIM_BASE = f"http://127.0.0.1:{WB_SHIM_PORT}"
@@ -70,11 +74,11 @@ def read_token_info() -> dict[str, Any]:
     p = Path(WB_TOKEN_FILE)
     if not p.exists():
         return info
+    info["exists"] = True  # 文件在磁盘上即算存在；解析失败由 expired=True 表达，二者语义不同
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
         acct = data["accounts"][0]
         token = acct.get("accessToken", "")
-        info["exists"] = True
         info["uid"] = acct.get("uid")
         exp = _jwt_exp(token)
         if exp is None:
@@ -96,11 +100,38 @@ def _shim_alive() -> bool:
         return False
 
 
-def _ensure_shim_running(restart: bool = False) -> tuple[bool, str]:
-    """确保 shim 存活。restart=True 时强制重启（让它重读凭据）。返回 (ok, msg)。"""
-    if not WB_START_SHIM.exists():
-        return False, f"未找到启动脚本 {WB_START_SHIM}"
+def _systemd_managed() -> bool:
+    """shim 是否由 systemd 托管（单元存在且 enabled/active 任一成立）。"""
     try:
+        r = subprocess.run(
+            ["systemctl", "status", _SYSTEMD_UNIT],
+            capture_output=True, text=True, timeout=10,
+        )
+        # status 对 inactive 单元返回非 0，但输出仍能区分"单元存在"与"单元不存在"
+        out = (r.stdout or "") + (r.stderr or "")
+        return "could not be found" not in out and "not-found" not in out
+    except Exception:
+        return False
+
+
+def _ensure_shim_running(restart: bool = False) -> tuple[bool, str]:
+    """确保 shim 存活。restart=True 时强制重启（让它重读凭据）。返回 (ok, msg)。
+
+    两条路径：
+      - systemd 托管（本机现状）：systemctl restart，绝不 pkill（会与 Restart=always 打架）
+      - 脚本托管：start-shim.sh（内部自带 pkill 兜底，仅作用于它自己 nohup 起的进程）
+    """
+    try:
+        if _systemd_managed():
+            cmd = ["systemctl", "restart", _SYSTEMD_UNIT] if restart else ["systemctl", "start", _SYSTEMD_UNIT]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            if proc.returncode != 0:
+                return False, f"systemctl 异常: {(proc.stderr or proc.stdout or '').strip()}"
+            if _shim_alive():
+                return True, f"systemd: {cmd[0]} {cmd[1]} 完成，/health 正常"
+            return False, "systemctl 已执行但 /health 未就绪"
+        if not WB_START_SHIM.exists():
+            return False, f"未找到启动脚本 {WB_START_SHIM}，且无 systemd 单元 {_SYSTEMD_UNIT}"
         if restart and _shim_alive():
             # 先停掉，再统一 start（start 在已活时会跳过，所以必须先 stop）
             subprocess.run(
@@ -147,8 +178,8 @@ def _live_check() -> tuple[bool, str]:
 
 
 def _refresh_hint() -> str:
-    return (f"请打开 WorkBuddy 桌面端登录一次（它会刷新明文 token 文件 "
-            f"{WB_TOKEN_FILE}），然后再次点击同步。")
+    return (f"token 是明文副本，不会自动刷新：请在运行 WorkBuddy 桌面端的机器上重新登录并导出，"
+            f"覆盖 {WB_TOKEN_FILE} 后再次点击同步。")
 
 
 def sync_workbuddy_token() -> dict[str, Any]:

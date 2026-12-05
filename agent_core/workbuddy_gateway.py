@@ -32,7 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import anthropic_compat
 
 HOME = os.path.expanduser("~")
-TOKEN_FILE = os.getenv("WB_TOKEN_FILE", os.path.join(HOME, "workbuddy-tokens/workbuddy-cn-tokens.json"))
+TOKEN_FILE = os.getenv("WB_TOKEN_FILE", os.path.join(HOME, ".workbuddy-tokens/workbuddy-cn-tokens.json"))
 DEVICE_FILE = os.path.join(HOME, ".dsh/.workbuddy-device.json")
 GATEWAY = "https://copilot.tencent.com/v2/chat/completions"
 UA = "CLI/2.63.2 CodeBuddy/2.63.2"
