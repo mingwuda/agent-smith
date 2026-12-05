@@ -9,29 +9,37 @@
 导入 agent_core.main 触发 sys.path 注入（与 test_agent_helpers.py 同模式）。
 """
 import base64
-import io
+import struct
+import zlib
 
 import pytest
-from PIL import Image, ImageDraw, ImageFont
 
 from agent_core.main import app  # noqa: F401  触发 agent_core 的 sys.path 注入
 from agent_core.tools.ocr_tools import ocr_image, set_workspace
 
-_DEJAVU_FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-
 
 def _make_test_image(text: str = "Hello Vision 2026", size=(640, 180)) -> bytes:
-    """生成一张白底黑字的 PNG 测试图片（返回字节）。"""
-    img = Image.new("RGB", size, "white")
-    d = ImageDraw.Draw(img)
-    try:
-        font = ImageFont.truetype(_DEJAVU_FONT, 36)
-    except Exception:
-        font = ImageFont.load_default()
-    d.text((40, 60), text, fill="black", font=font)
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    return buf.getvalue()
+    """生成一张纯白 PNG 测试图片（返回字节），纯 stdlib 实现，不依赖 Pillow。
+
+    识别走的是被 mock 的视觉模型描述，图片内容不影响断言；
+    只需要一张格式合法的 PNG 供 ocr_image 做 base64 → data URL 转换。
+    """
+    width, height = size
+    # 每行: filter byte(0) + RGB 像素
+    row = b"\x00" + b"\xff\xff\xff" * width
+    raw = row * height
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        c = struct.pack(">I", len(data)) + tag + data
+        return c + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)  # 8bit RGB
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", ihdr)
+        + chunk(b"IDAT", zlib.compress(raw))
+        + chunk(b"IEND", b"")
+    )
 
 
 def _data_url(img_bytes: bytes) -> str:
