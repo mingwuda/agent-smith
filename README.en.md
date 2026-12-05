@@ -46,6 +46,8 @@ It works well as a personal or intranet team assistant for reading and writing w
 | Tool Result Status | Step cards show label + target; SSE `tool_result` carries status / error_kind / error_msg (ok / empty / error / timeout) |
 | Image Compression & Vision OCR | Oversized images are compressed before upload; OCR runs through the vision model via `image_to_text` (no tesseract) |
 | Document Attachments | Attach PDF / Word / Excel files to a turn |
+| Async task tracking | Long `run_shell` runs are auto-backgrounded and tracked via `get_async_task` / `wait_async_task` / `cancel_async_task` / `list_async_tasks` (adaptive polling, in-process memory) |
+| WorkBuddy Gateway | Built-in OpenAI-compatible shim connecting the Agent to the WorkBuddy CN gateway; one-click token sync with end-to-end health check in settings, plus an Anthropic-compatible entry point for Claude Code |
 
 ---
 
@@ -205,6 +207,7 @@ The composer supports:
 - **Settings** now lives in the top-right user menu (no longer a top-bar ⚙️ button)
 - The **Workbench** toggle opens/closes the right-hand dock
 - Clicking **Stop** while a task is running
+- Running long shell commands: the 120s default timeout (max 600s) picks the foreground wait window by `timeout`; long runs are backgrounded and tracked with `get_async_task` / `wait_async_task` / `cancel_async_task` / `list_async_tasks`. `wait_async_task` uses adaptive polling (50ms for the first 2s, backing off to 5s, returning immediately on completion). Tasks are in-process memory only, cleared 10 minutes after completion and wiped on restart
 
 Example prompts:
 
@@ -454,25 +457,29 @@ It supports:
 
 The sidebar shows loaded skills in a fixed-height scrollable panel. Hovering a skill displays its description and triggers. When users ask which skills are available, the backend returns the real `SkillRegistry` contents instead of relying on model guesses.
 
-The repository bundles 19 skills (the main ones are listed below):
+The repository currently bundles 19 skills in `skills/` (complete list below), plus the built-in sample `daily-report` in `agent_core/samples/`:
 
-| Skill | Source | Purpose |
-|------|--------|---------|
-| `daily-report` | built-in sample | Daily report generation |
-| `brainstorming` | oh-my-openagent | Requirements clarification, solution design |
-| `writing-plans` | oh-my-openagent | Generate execution plans |
-| `executing-plans` | oh-my-openagent | Batch plan execution |
-| `test-driven-development` | oh-my-openagent | Red-green-refactor TDD |
-| `systematic-debugging` | oh-my-openagent | Systematic 4-phase debugging |
-| `verification-before-completion` | oh-my-openagent | Pre-completion verification |
-| `receiving-code-review` | oh-my-openagent | Accepting code review feedback |
-| `frontend-ui-ux` | oh-my-openagent | Frontend UI/UX design |
-| `subagent-driven-development` | Superpowers | Subagent dispatch + two-stage review (P0) |
-| `requesting-code-review` | Superpowers | Proactive code review with severity (P0) |
-| `dispatching-parallel-agents` | Superpowers | Parallel independent subagent dispatch (P1) |
-| `finishing-a-development-branch` | Superpowers | Branch finalization and cleanup (P2) |
-| `using-git-worktrees` | Superpowers | Git Worktree isolated development (P1) |
-| `database-interaction` | built-in | Natural-language database queries |
+| Skill | Purpose |
+|------|---------|
+| `agnes-image-generator` | Agnes Image 2.1 Flash text/image-to-image generation |
+| `alibabacloud-workbench-cli` | Alibaba Cloud Workbench CLI operations |
+| `brainstorming` | Requirements clarification, solution design |
+| `coding-cycle` | Auto-run tests after code changes and retry fixes on failure |
+| `database-interaction` | Natural-language database queries |
+| `dispatching-parallel-agents` | Parallel independent subagent dispatch |
+| `executing-plans` | Execute a written implementation plan |
+| `finishing-a-development-branch` | Final verification, branch fate decision, and cleanup |
+| `frontend-ui-ux` | Frontend UI/UX design |
+| `pptx-generator` | Generate PowerPoint with PptxGenJS |
+| `receiving-code-review` | Accepting code review feedback |
+| `requesting-code-review` | Proactive code review with severity assessment |
+| `subagent-driven-development` | Subagent dispatch + two-stage review |
+| `systematic-debugging` | Systematic debugging and root-cause analysis |
+| `test-driven-development` | Red-green-refactor TDD |
+| `using-git-worktrees` | Git Worktree isolated development |
+| `verification-before-completion` | Verification before claiming completion |
+| `web-video-presentation` | Turn an article/script into a click-driven 16:9 web presentation, with optional narration |
+| `writing-plans` | Generate implementation plans |
 
 ---
 
@@ -642,6 +649,45 @@ Send a message to the bot on WeChat. The Agent will reply — responses are also
 
 ---
 
+## WorkBuddy Gateway
+
+A dependency-free (standard library only) OpenAI-compatible shim (`agent_core/workbuddy_gateway.py`) connects Moss Agent to the WorkBuddy CN gateway:
+
+- Reads `accounts[0].accessToken` from `~/.workbuddy-tokens/workbuddy-cn-tokens.json` on every request, so a token refreshed by the WorkBuddy desktop app takes effect automatically
+- Device fingerprint derived from the salt in `~/.dsh/.workbuddy-device.json`, sharing the same machine identity as the desktop app
+- Upstream enforces `stream=true`; the shim passes standard OpenAI SSE chunks (`chat.completion.chunk`) through untouched for a smooth typing effect
+- Also exposes an **Anthropic-compatible** endpoint (`agent_core/anthropic_compat.py`) for clients such as Claude Code
+
+### Start and Management
+
+```bash
+# Default port 15721 (override with WB_SHIM_PORT)
+nohup .venv/bin/python agent_core/workbuddy_gateway.py 15721 \
+  >> ~/.desktop_agent/logs/workbuddy-shim.log 2>&1 &
+
+# Or use start-shim.sh in the repo root (restarts via systemctl when a systemd unit is present)
+./start-shim.sh
+```
+
+| Variable | Meaning | Default |
+|------|------|------|
+| `WB_SHIM_PORT` | Shim listen port | `15721` |
+| `WB_TOKEN_FILE` | Plaintext token file path | `~/.workbuddy-tokens/workbuddy-cn-tokens.json` |
+| `WB_DEFAULT_MODEL` | Fallback model for names not in the upstream allowlist | `hy4flash-free` |
+
+### Settings: "Sync WorkBuddy Token"
+
+`POST /settings/workbuddy/sync-token` (admin) performs one-click:
+
+1. Parse the token JWT `exp` and report missing / expired / expiring state with days remaining
+2. Ensure the shim is alive — start it if down; when managed by systemd, restart via `systemctl restart workbuddy-gateway.service` to avoid conflicts with `Restart=always`
+3. Poll `/health` for up to 8s after restart to avoid false "not started" reports
+4. Send a real `/v1/chat/completions` request as an end-to-end health check and return a structured result
+
+> **Note**: "Sync" only validates, starts the shim, and health-checks — it does **not** reverse-decrypt the WorkBuddy desktop app's encrypted auth file. When the token expires, log in again in the WorkBuddy desktop app (which regenerates the plaintext copy), then click sync.
+
+---
+
 ## Database Interaction
 
 Moss Agent includes a built-in `dbcli` database interaction system that allows the Agent to talk to databases in natural language.
@@ -752,6 +798,7 @@ Main endpoints:
 | `/wechat/stop` | POST | Stop WeChat polling |
 | `/wechat/sessions` | GET | WeChat session list |
 | `/wechat/sessions/{id}` | GET | WeChat session messages |
+| `/settings/workbuddy/sync-token` | POST | Validate/sync WorkBuddy Token, start or restart the shim, and run an end-to-end health check (admin) |
 | `/plugins` | GET | List loaded plugins |
 | `/plugin-frontend` | GET | List plugin frontend injections |
 | `/plugin-state/{plugin_id}` | GET | Read a plugin's persisted settings |

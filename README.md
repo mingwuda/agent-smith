@@ -30,6 +30,7 @@ Moss Agent 是一个本地/私有部署的桌面 AI 工作台。它基于 FastAP
 - [插件系统](#插件系统)
 - [Jev 决策库](#jev-决策库)
 - [微信集成](#微信集成)
+- [WorkBuddy 网关](#workbuddy-网关)
 - [数据库交互](#数据库交互)
 - [远程部署](#远程部署)
 - [系统守护与自愈](#系统守护与自愈)
@@ -92,6 +93,8 @@ Moss Agent 是一个本地/私有部署的桌面 AI 工作台。它基于 FastAP
 | 工具状态分类 | `tool_result.py` 的 `classify()` 按开头显式前缀分 ok/empty/error/timeout 四类，SSE 与历史回放都带 status/error |
 | 图片压缩与视觉识别 | 大图压缩后送模型，checkpoint 按模型视觉能力剥离图片，纯文本模型 400 自动重试，OCR 统一走视觉模型 |
 | 文档附件 | 支持 PDF / Word / Excel（20MB）与图片（8MB）附件，落盘到工作区，由文件工具/视觉模型处理 |
+| 异步任务跟进 | `run_shell` 长任务自动转后台，配合 `get_async_task` / `wait_async_task` / `cancel_async_task` / `list_async_tasks` 跟进（自适应轮询，进程级内存态） |
+| WorkBuddy 网关 | 内置 OpenAI 兼容 shim，把 Agent 接到 WorkBuddy CN 网关；设置页一键同步 Token 并做端到端健康检查，同时提供 Anthropic 兼容入口供 Claude Code 接入 |
 
 ---
 
@@ -344,7 +347,8 @@ git_revert       git_command
 - 禁止提权操作（`sudo`、`su`）
 - 禁止格式化磁盘（`mkfs`、`mkswap`、`dd if=`）
 - 禁止 fork bomb 和管道关机
-- 默认 120 秒超时（最大 600 秒）
+- 默认 120 秒超时（最大 600 秒）；前台等待窗口按 `timeout` 预判，长任务直接后台化，省掉多轮轮询；`description` 用于生成步骤卡片标签
+- 长任务转后台后，Agent 用 `get_async_task` / `wait_async_task` / `cancel_async_task` / `list_async_tasks` 跟进；`wait_async_task` 采用自适应轮询（前 2 秒 50ms，逐级放宽到 5s，任务结束立即返回）。任务表为进程级内存态，完成 10 分钟后清理，重启即清空
 - 输出超过 20000 字符时自动截断（保留头 8000 + 尾 8000）
 - 自动对比执行前后工作区文件变更并汇总
 - 资源限制注入会跳过 `from __future__` 导入再插入 prologue；ulimit 前缀用 `;` 而非 `&&`，避免限制失败时短路掉命令本体
@@ -670,25 +674,29 @@ triggers: [debug, 排查, 根因]
 
 侧边栏会显示已加载技能，区域固定高度并支持滚动；鼠标悬停会展示描述和触发词。用户问“你有哪些技能”时，后端会直接返回真实 SkillRegistry 内容，避免模型误报。
 
-当前项目内置/随项目保留的技能包括 14 个：
+仓库当前共 19 个技能（`skills/` 目录，以下为完整列表），另有 `agent_core/samples/` 内置示例 `daily-report`：
 
-| 技能 | 来源 | 用途 |
-|------|------|------|
-| `daily-report` | 内置示例 | 日报生成 |
-| `brainstorming` | oh-my-openagent | 需求澄清、方案设计 |
-| `writing-plans` | oh-my-openagent | 生成实施计划 |
-| `executing-plans` | oh-my-openagent | 批量执行计划 |
-| `test-driven-development` | oh-my-openagent | TDD 红绿重构 |
-| `systematic-debugging` | oh-my-openagent | 四阶段系统化调试 |
-| `verification-before-completion` | oh-my-openagent | 完成前验证 |
-| `receiving-code-review` | oh-my-openagent | 接收代码审查反馈 |
-| `frontend-ui-ux` | oh-my-openagent | 前端 UI/UX 设计 |
-| `subagent-driven-development` | Superpowers | 子代理派发 + 两阶段审查（P0） |
-| `requesting-code-review` | Superpowers | 主动代码审查，严重等级评估（P0） |
-| `dispatching-parallel-agents` | Superpowers | 并行派发独立子代理（P1） |
-| `finishing-a-development-branch` | Superpowers | 开发分支收尾清理（P2） |
-| `using-git-worktrees` | Superpowers | Git Worktree 隔离开发环境（P1） |
-| `database-interaction` | 内置 | 自然语言数据库交互 |
+| 技能 | 用途 |
+|------|------|
+| `agnes-image-generator` | Agnes Image 2.1 Flash 文生图 / 图生图 |
+| `alibabacloud-workbench-cli` | 阿里云 Workbench CLI 操作 |
+| `brainstorming` | 需求澄清、方案设计 |
+| `coding-cycle` | 修改代码后自动跑测试，失败自动修复重试 |
+| `database-interaction` | 自然语言数据库交互 |
+| `dispatching-parallel-agents` | 并行派发独立子代理 |
+| `executing-plans` | 按书面计划执行 |
+| `finishing-a-development-branch` | 开发分支收尾、验证与清理 |
+| `frontend-ui-ux` | 前端 UI/UX 设计 |
+| `pptx-generator` | 基于 PptxGenJS 生成 PowerPoint |
+| `receiving-code-review` | 接收代码审查反馈 |
+| `requesting-code-review` | 主动发起代码审查，严重等级评估 |
+| `subagent-driven-development` | 子代理派发 + 两阶段审查 |
+| `systematic-debugging` | 系统化调试与根因定位 |
+| `test-driven-development` | TDD 红绿重构 |
+| `using-git-worktrees` | Git Worktree 隔离开发环境 |
+| `verification-before-completion` | 完成前验证 |
+| `web-video-presentation` | 文章/口播稿转点击驱动 16:9 网页演示，可选合成音频 |
+| `writing-plans` | 生成实施计划 |
 
 ---
 
@@ -957,6 +965,50 @@ http://localhost:8899/wechat/qrcode
 - Agent 处理消息需要一定时间（通常 30-60 秒），处理期间微信会显示"对方正在输入..."
 - 目前只支持 1 对 1 私聊，不支持群消息
 - 腾讯保留控制权，可能会限速或调整策略
+
+---
+
+
+<a href="#目录">⬆ 返回目录</a>
+
+## WorkBuddy 网关
+
+内置一个**无第三方依赖（仅标准库）**的 WorkBuddy OpenAI 兼容 shim 网关（`agent_core/workbuddy_gateway.py`），把 Moss Agent 接到 WorkBuddy CN 网关：
+
+- 凭据读取 `~/.workbuddy-tokens/workbuddy-cn-tokens.json` 的 `accounts[0].accessToken`（每请求现读，WorkBuddy 桌面端刷新后可自动生效）
+- 设备指纹来自 `~/.dsh/.workbuddy-device.json` 的 salt，与 WorkBuddy 桌面端共享同一台机器标识
+- 上游强制 `stream=true`，shim 逐块原样透传标准 OpenAI SSE（`chat.completion.chunk`），保证打字机体验
+- 同时提供 **Anthropic 兼容**入口（`agent_core/anthropic_compat.py`），可供 Claude Code 等客户端接入
+
+### 启动与管理
+
+```bash
+# 默认端口 15721（可用 WB_SHIM_PORT 覆盖）
+nohup .venv/bin/python agent_core/workbuddy_gateway.py 15721 \
+  >> ~/.desktop_agent/logs/workbuddy-shim.log 2>&1 &
+
+# 或用项目根的 start-shim.sh（systemd 环境下会自动走 systemctl 重启 workbuddy-gateway.service）
+./start-shim.sh
+```
+
+环境变量：
+
+| 变量 | 说明 | 默认 |
+|------|------|------|
+| `WB_SHIM_PORT` | shim 监听端口 | `15721` |
+| `WB_TOKEN_FILE` | 明文 token 文件路径 | `~/.workbuddy-tokens/workbuddy-cn-tokens.json` |
+| `WB_DEFAULT_MODEL` | 不在上游白名单内的模型名统一映射到此模型 | `hy4flash-free` |
+
+### 设置页「同步 WorkBuddy Token」
+
+`POST /settings/workbuddy/sync-token`（管理员）一键完成：
+
+1. 解析 token JWT 的 `exp`，判断是否缺失/过期/即将过期，返回剩余天数
+2. 确保 shim 存活——未运行则拉起；本机由 systemd 托管时走 `systemctl restart workbuddy-gateway.service`，避免与 `Restart=always` 打架
+3. 重启后轮询 `/health`（最多 8s）等待真正就绪，避免「刚重启就查」误报未启动
+4. 打一次真实 `/v1/chat/completions` 请求做端到端健康检查，返回结构化结果
+
+> **注意**：「同步」只做 **校验 + 拉起 shim + 健康检查**，不逆向解密 WorkBuddy 桌面端的加密 auth 文件。token 过期时的正确恢复路径是：**先在 WorkBuddy 桌面端重新登录（会重新生成明文副本），再点同步**。
 
 ---
 
@@ -1537,6 +1589,7 @@ http://127.0.0.1:8899/docs
 | `/wechat/stop` | POST | 停止微信轮询 |
 | `/wechat/sessions` | GET | 微信会话列表 |
 | `/wechat/sessions/{id}` | GET | 微信会话消息 |
+| `/settings/workbuddy/sync-token` | POST | 校验并同步 WorkBuddy Token，拉起/重启 shim 并做端到端健康检查（管理员） |
 | `/plugins` | GET | 列出已加载插件 |
 | `/plugin-state/{plugin_id}` | GET | 读取插件的持久化设置 |
 | `/plugin-state/{plugin_id}` | POST | 保存插件的持久化设置 |
