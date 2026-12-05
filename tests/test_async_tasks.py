@@ -248,15 +248,21 @@ def test_cancel_async_task_running():
         assert cancelled.startswith("✅"), cancelled
         assert proc.poll() is not None, "父进程应已退出"
 
-        # 孙进程（sleep）必须一并回收，不能留孤儿占资源
+        # 孙进程（sleep）必须一并回收，不能留孤儿占资源。
+        # 注意：本测试进程不是孙进程的父进程，孙进程死后由 PID 1 收割；
+        # 在不收割孤儿的容器/沙箱里会短暂残留 zombie（Z 状态，不占 CPU/内存），
+        # 这不是取消逻辑的缺陷——只断言没有存活的残留进程（排除 Z 状态）。
         time.sleep(0.2)
         try:
             os.killpg(pgid, 0)
         except ProcessLookupError:
             pass  # 进程组已不存在 —— 正是预期
         else:
-            leftovers = _sp.run(["ps", "-g", str(pgid), "-o", "pid="], capture_output=True, text=True).stdout.strip()
-            assert leftovers == "", f"进程组仍有残留进程: {leftovers}"
+            leftovers = _sp.run(
+                ["ps", "-g", str(pgid), "-o", "pid=,stat="], capture_output=True, text=True
+            ).stdout.strip()
+            alive = [ln for ln in leftovers.splitlines() if ln.split() and "Z" not in ln.split()[1]]
+            assert alive == [], f"进程组仍有存活进程: {alive}（原始输出: {leftovers}）"
 
         task = at.get_task(task.task_id)
         assert task.status == "cancelled"
