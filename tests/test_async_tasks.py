@@ -323,3 +323,99 @@ def test_list_async_tasks_tool():
     # 清理
     with at._TASKS_LOCK:
         at._TASKS.clear()
+
+
+# ── timeout / 轮询自适应（Freehand 借鉴）──
+
+
+def test_run_shell_foreground_window_respects_timeout():
+    """run_shell 前台窗口随 timeout 变化：大 timeout 让长命令前台一次跑完，不走 handoff。
+
+    旧实现前台硬编码 30s，模型传 timeout=120 也被无视 → 立即 handoff +
+    后续 wait_async_task 轮询往返。这里锁定：timeout 真正成为前台等待窗口。
+    """
+    with at._TASKS_LOCK:
+        at._TASKS.clear()
+    # 命令 ~1s，给 timeout=10 → 应在前台跑完，不转后台
+    result = asyncio.run(
+        shell_tools.run_shell.ainvoke({"command": "sleep 1 && echo fg_done", "timeout": 10})
+    )
+    assert "fg_done" in result
+    assert "转后台" not in result
+    assert at.task_count() == 0, "前台完成的命令不应留下后台任务"
+
+
+def test_run_shell_small_timeout_handoff():
+    """小 timeout（1s）跑 >1s 命令 → handoff 到后台，提示里展示前台窗口。"""
+    with at._TASKS_LOCK:
+        at._TASKS.clear()
+    async def _run():
+        result = await shell_tools.run_shell.ainvoke(
+            {"command": "sleep 2 && echo bg_done", "timeout": 1}
+        )
+        # handoff 后 _continue() 在后台 await 剩余输出；给足时间让它在**同一个
+        # event loop** 内自然结束，否则 asyncio.run 关闭 loop 时残留 transport
+        # 的 __del__ 触发 "Event loop is closed" 警告。
+        await asyncio.sleep(1.5)
+        return result
+
+    result = asyncio.run(_run())
+    assert "转后台" in result
+    assert "前台窗口: 1s" in result
+    assert at.task_count() == 1
+    with at._TASKS_LOCK:
+        at._TASKS.clear()
+
+
+def test_wait_async_task_backoff_grows_and_caps():
+    """wait_async_task 轮询间隔按已等时长放大，长任务封顶 5s（非固定 1s）。
+
+    用假时钟同时 mock time.time / time.sleep：sleep 记录间隔并推进假时钟，
+    这样循环能真实走到增长阶段，又不用真等 24 分钟。
+    """
+    sleeps = []
+    clock = [0.0]
+    orig_sleep = shell_tools.time.sleep
+    orig_time = shell_tools.time.time
+
+    def fake_sleep(s):
+        sleeps.append(s)
+        clock[0] += s  # 推进假时钟
+
+    shell_tools.time.sleep = fake_sleep
+    shell_tools.time.time = lambda: clock[0]
+
+    try:
+        task = at.register_task("long-running")
+        task.status = "running"
+        # timeout=100：前 2s=50ms，2~10s=0.5s，之后 0.5→5s 封顶
+        result = shell_tools.wait_async_task.invoke({"task_id": task.task_id, "timeout": 100})
+        assert "仍在运行" in result
+        assert sleeps, "应发生轮询"
+        assert sleeps[0] == 0.05, sleeps[:5]
+        assert max(sleeps) <= 5.0, "间隔必须封顶 5s"
+        # 后期间隔必须明显大于早期（证明是自适应而非固定）
+        assert max(sleeps) > sleeps[0] * 10, sleeps
+        with at._TASKS_LOCK:
+            at._TASKS.clear()
+    finally:
+        shell_tools.time.sleep = orig_sleep
+        shell_tools.time.time = orig_time
+
+
+def test_wait_async_task_accepts_large_timeout():
+    """wait_async_task 上限放宽到 600s（原来 300s 不够长任务一次等完）。"""
+    sleeps = []
+    orig_sleep = shell_tools.time.sleep
+    shell_tools.time.sleep = lambda s: sleeps.append(s)
+    try:
+        task = at.register_task("long")
+        task.status = "running"
+        # 用 done 状态让循环立即返回，只验证 clamp 不报错
+        task.status = "done"
+        result = shell_tools.wait_async_task.invoke({"task_id": task.task_id, "timeout": 600})
+        assert '"status": "done"' in result
+        with at._TASKS_LOCK:
+            at._TASKS.clear()
+    finally:
+        shell_tools.time.sleep = orig_sleep

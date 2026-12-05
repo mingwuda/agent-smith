@@ -73,9 +73,15 @@ body.wb-open .scroll-to-bottom-btn { left: calc(140px + (100vw - var(--wb-width)
 .wb-panel.active { display: flex; }
 .wb-empty { padding: 28px 16px; color: #6e6e73; font-size: 12px; text-align: center; }
 
-/* ── 文件 tab：树 | 分隔 | 预览 ── */
+/* ── 文件 tab：树 | 分隔 | 预览 ──
+   ponytail: 文件列表栏默认收起，把整块宽度让给 diff/预览；仅当用户点右上角
+   放大按钮（dock 获得 .wb-maximized）时才展开。CSS-only，复用现有 state.maximized。 */
 #wb-panel-files { flex-direction: row; }
 .wb-files-left { width: 240px; min-width: 150px; display: flex; flex-direction: column; border-right: 1px solid #2c2c2e; }
+#wb-panel-files .wb-files-left,
+#wb-panel-files .wb-files-split { display: none; }
+.workbench-dock.wb-maximized #wb-panel-files .wb-files-left { display: flex; }
+.workbench-dock.wb-maximized #wb-panel-files .wb-files-split { display: block; }
 .wb-toolbar { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-bottom: 1px solid #2c2c2e; flex-wrap: wrap; }
 .wb-select {
   flex: 1 1 110px; min-width: 0; background: #2c2c2e; color: #f5f5f7;

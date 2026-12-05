@@ -1400,8 +1400,21 @@ function openFileDiffPreview(diffData) {
   const panel = document.querySelector('.file-preview-panel');
   if (!panel) return;
 
-  // 统一渲染到预览面板自身的 #fpp-diff-wrap；末尾 Workbench.onFilePreview()
-  // 会打开并切到右侧「文件」tab。绝不碰「更改」tab——否则同一份清单左右重复。
+  // ponytail: 必须先切「文件」tab 再渲染。首次进入该 tab 时 WorkbenchFiles.init()
+  // 会同步跑 renderActive()→hideViews()，若放在渲染之后会把刚填好的 diff 藏掉
+  // （文件树默认收起后，首次初始化总是发生在点变更清单这一刻，竞态必现）。
+  // 与 file-preview.js openFilePreview 的先 onFilePreview() 后渲染顺序保持一致。
+  if (typeof Workbench !== 'undefined' && Workbench.onFilePreview) Workbench.onFilePreview();
+
+  // ponytail: onFilePreview() 首次初始化文件 tab 时，renderActive() 会在
+  // #wb-preview-host 里放一个绝对定位 z-index:2 的「请选择文件」占位层；
+  // diff 渲染不走 WorkbenchFiles 标签管线，没人摘它，会整面盖住 diff（视觉空白）。
+  // 与 renderActive() 有选中项时 old.remove() 的行为对齐，这里显式摘掉。
+  const _emptyHost = document.getElementById('wb-preview-host');
+  if (_emptyHost) { const _e = _emptyHost.querySelector('.wb-preview-empty'); if (_e) _e.remove(); }
+
+  // 统一渲染到预览面板自身的 #fpp-diff-wrap；onFilePreview() 已打开并切到
+  // 右侧「文件」tab。绝不碰「更改」tab——否则同一份清单左右重复。
   // 标题：显示文件名、状态标签和统计
   const titleEl = panel.querySelector('.fpp-title');
   if (titleEl) {
@@ -1444,7 +1457,6 @@ function openFileDiffPreview(diffData) {
 
   // 显示面板（面板搬进右侧工作台后由 dock 统一让位，不再叠加 margin）
   panel.classList.add('open');
-  if (typeof Workbench !== 'undefined' && Workbench.onFilePreview) Workbench.onFilePreview();
   if (!panel.closest('#workbench-dock')) document.body.classList.add('file-preview-open');
 }
 

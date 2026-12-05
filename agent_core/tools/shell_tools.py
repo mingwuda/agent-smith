@@ -60,12 +60,16 @@ _TAIL_CHARS = 8000
 # 默认超时（秒）
 _DEFAULT_TIMEOUT = 120
 
-# 异步任务阈值：命令预计耗时 > 此值时，run_shell 启动后台任务并立即返回 task_id，
-# 避免 agent 主循环被单个长任务阻塞。agent 拿到 task_id 后用 get_async_task / wait_async_task 跟进。
-# ponytail: 30s 阈值是经验值——90% shell 命令 < 30s；阈值过小会让简单任务变复杂。
-# 上限：若预估不准，命令会"立即返回"但实际还在跑；agent 用 list_async_tasks 自行发现。
-# ponytail: 阈值也可由 agent 通过 run_shell(timeout=...) 调整——> 阈值时仍走后台。
+# 异步任务默认阈值：模型没显式给 timeout 时，前台最多等这么久再 handoff 到后台。
+# ponytail: 30s 是经验值——90% shell 命令 < 30s；阈值过小会让简单任务变复杂。
+# 模型可用 run_shell(timeout=...) 上调前台等待窗口（封顶 _MAX_FOREGROUND_WAIT），
+# 长任务一次等完可省掉 handoff + wait_async_task 轮询往返（Freehand 核心教训）。
 _ASYNC_THRESHOLD_SECONDS = 30
+# 前台等待硬上限：即便模型给了 timeout=600，也不让单次工具调用阻塞超过 5 分钟，
+# 避免 SSE 空闲超时 / 前端卡顿；更长的任务走后台 + 轮询，实时输出仍由 SSE 推送。
+_MAX_FOREGROUND_WAIT = 300
+# 后台 wait_async_task 的等待上限（与 run_shell 的 timeout 上限对齐）
+_MAX_ASYNC_WAIT = 600
 
 # ── 实时输出缓冲（方案B：心跳注入）──
 # run_shell 执行期间，reader 把读取到的输出分块 push 到队列；
@@ -421,7 +425,9 @@ async def run_shell(command: str, timeout: int = _DEFAULT_TIMEOUT, description: 
 
     参数:
       command: 要执行的 shell 命令字符串
-      timeout: 超时秒数（默认 120，最大 600）
+      timeout: 前台等待秒数（默认 120，最大 600）。这也是你对命令时长的预判——
+               给大值（如 120/300）让长任务前台一次跑完，省掉后台 handoff + 轮询往返；
+               给小值让短命令快速返回。前台实际等待上限 300s，超时转后台继续跑。
       description: 可选，本次命令的人类可读意图摘要（如 "安装依赖"、"跑测试"），
                     供前端在步骤卡片上优先展示，比命令首行更可读。
 
@@ -487,9 +493,9 @@ async def run_shell(command: str, timeout: int = _DEFAULT_TIMEOUT, description: 
         before_files = _snapshot_meta(_ws)
 
     # ── 选择同步/异步 ──
-    # ponytail: P0 修复——所有命令都走 _run_shell_sync，sync 内部在 30s 时自动 handoff
-    # 到后台。原来"按 timeout 预判走异步"的逻辑被移除，因为它会过度异步化（默认
-    # timeout=120 > 阈值 30，导致 echo 这种 0.1s 命令也被错放后台）。
+    # ponytail: 所有命令走 _run_shell_sync；前台等待窗口 = min(timeout, 30s 经验阈值)，
+    # 模型可用 run_shell(timeout=...) 预判长任务（如 timeout=120 就前台多等一会儿，
+    # 减少一次 handoff + 后续轮询往返）。短命令不受影响——它秒回，根本到不了阈值。
     start_time = time.time()
     # P0-1：每次调用自己的输出 key，并行时各自入各自的队列，不互相清空/串台
     set_output_key(new_output_key())
@@ -501,13 +507,17 @@ async def run_shell(command: str, timeout: int = _DEFAULT_TIMEOUT, description: 
 async def _run_shell_sync(
     command, cmd, timeout, shell_cmd, before_files, _ws, start_time, description=""
 ):
-    """run_shell 主执行路径（async）：先前台跑 30s，超时则把进程转后台任务（handoff）。
+    """run_shell 主执行路径（async）：先前台跑一段，超时则转后台任务（handoff）。
 
     P0-1 改造：从「subprocess.Popen + reader 线程」改为「asyncio subprocess + 协程读」。
     好处：
       - 真正并行：多个 run_shell 在同一事件循环里并发，不再各占一个线程池槽位；
       - 实时输出按调用 key 隔离（见 _SHELL_OUTPUT_QUEUES），并行时不串台。
-    保留原语义：短命令直接返回完整结果；≥30s 才 handoff 到后台 task，不 kill 不重跑。
+    保留原语义：短命令直接返回完整结果；超过前台窗口才 handoff，不 kill 不重跑。
+
+    前台等待窗口 = min(timeout, _ASYNC_THRESHOLD_SECONDS 上限倍数)：模型可用
+    run_shell(timeout=...) 预判——长任务给大 timeout 前台一次等完，省掉 handoff +
+    后续 wait_async_task 轮询往返（Freehand：固定 30s → 334 次轮询的教训）。
 
     ponytail: 资源限制默认由命令前的 ulimit 前缀施加（exec 之后，与父进程线程状态无关）；
     MOSS_RLIMIT_MODE=preexec 时改由 popen_kwargs() 传 preexec_fn 回退。
@@ -546,9 +556,11 @@ async def _run_shell_sync(
 
     pump_task = asyncio.create_task(_pump())
 
+    # 前台等待窗口：模型给小 timeout 就快进快出；給大 timeout 就多等一会，
+    # 长任务一次跑完可不走 handoff，省掉后续 wait_async_task 的多次轮询往返。
+    foreground_wait = min(timeout, _MAX_FOREGROUND_WAIT)
     try:
-        # 前台等 30s（阈值），不是 timeout。
-        await asyncio.wait_for(asyncio.shield(proc.wait()), timeout=_ASYNC_THRESHOLD_SECONDS)
+        await asyncio.wait_for(asyncio.shield(proc.wait()), timeout=foreground_wait)
         await asyncio.wait_for(pump_task, timeout=5)
         raw_output = _smart_decode(b"".join(chunks))
         elapsed = time.time() - start_time
@@ -592,12 +604,12 @@ async def _run_shell_sync(
         return (
             f"⏱ 命令前台执行 {elapsed:.0f}s 仍未完成，已转后台继续运行。\n"
             f"- task_id: {task.task_id}\n"
-            f"- 原 timeout: {timeout}s（后台继续运行至超时）\n"
+            f"- 前台窗口: {foreground_wait}s（受 timeout={timeout}s 与 {_MAX_FOREGROUND_WAIT}s 上限约束）\n"
             f"- 命令: {command[:200]}\n"
             f"\n"
-            f"**请用以下工具跟进，不要干等：**\n"
+            f"**请用以下工具跟进，不要频繁短轮询——按预估剩余时长一次给足 timeout：**\n"
             f"- get_async_task(task_id='{task.task_id}')：查状态\n"
-            f"- wait_async_task(task_id='{task.task_id}', timeout=10)：等待完成（短轮询）\n"
+            f"- wait_async_task(task_id='{task.task_id}', timeout=120)：等待完成（自适应间隔，长任务给大 timeout）\n"
             f"- cancel_async_task(task_id='{task.task_id}')：终止\n"
             f"- list_async_tasks()：查看所有在飞任务\n"
             f"\n"
@@ -803,23 +815,23 @@ def get_async_task(task_id: str) -> str:
 
 @tool
 def wait_async_task(task_id: str, timeout: int = 10) -> str:
-    """等待异步任务完成（短轮询）。
+    """等待异步任务完成（自适应轮询）。
 
-    在 timeout 秒内每隔 1 秒检查一次任务状态；
+    轮询间隔按已等时长自动放大：前 2s 每 50ms（短任务秒回），之后逐级放宽，
+    长任务封顶 5s 一次——避免固定 1s 粒度在 24 分钟任务上空转 1440 次。
     任务完成（done / failed / cancelled / timeout）立即返回结果，
     超时则返回当前状态（不抛错，agent 可选择继续等或做别的）。
 
-    ponytail: 用短轮询而非 signal，是因为跨线程/跨协程的 signal 通知复杂且易泄漏；
-    1s 轮询粒度对"等命令完成"这个语义足够，对前台用户也不卡顿。
-    ponytail: 仅在 status == "running" 时继续轮询；pending 状态视为"还没起来"也继续等；
-    其他终态（done/failed/cancelled/timeout）立即返回。
+    ponytail: 用轮询而非 signal，是因为跨线程/跨协程的 signal 通知复杂且易泄漏。
+    ponytail: 仅在 pending/running 时继续轮询，其他终态立即返回。
 
     参数:
       task_id: 任务 ID
-      timeout: 最长等待秒数（默认 10，最大 300）。想要"等它跑完"就直接给足时间
-               （如 120），比反复调用 10s 更省往返；超时会返回进度摘要。
+      timeout: 最长等待秒数（默认 10，最大 600）。**按预估剩余时长一次给足**
+               （如后台任务预计还要 2 分钟就给 120），比反复调用 10s 省得多；
+               超时会返回进度摘要，可继续等。
     """
-    timeout = min(max(1, int(timeout)), 300)
+    timeout = min(max(1, int(timeout)), _MAX_ASYNC_WAIT)
     deadline = time.time() + timeout
     while time.time() < deadline:
         task = get_task(task_id)
@@ -828,10 +840,17 @@ def wait_async_task(task_id: str, timeout: int = 10) -> str:
         # ponytail: 仅在"已开始执行"（running）时继续轮询；其他终态立即返回
         if task.status not in ("pending", "running"):
             return json.dumps(task.to_dict(), ensure_ascii=False, indent=2)
-        # 自适应轮询间隔：前 2s 用 50ms（快速命令秒回），随后按已等时长逐步放大到 1s，
-        # 避免短任务被固定 1s 粒度拖慢，又不至于长任务空转太频繁。
+        # 自适应轮询间隔（Freehand：固定 1s → 334 次轮询的教训）：
+        #   前 2s 用 50ms（快速命令秒回）→ 逐步放大，长任务封顶 5s。
+        # 24min 任务：约 42 次 check（vs 固定 1s 的 1440 次），轮询成本降 ~97%。
+        # ponytail: 封顶 5s 是"发现完成"的延迟上限，短任务不受影响（前期 50ms 阶段就返回）。
         waited = timeout - (deadline - time.time())
-        time.sleep(0.05 if waited < 2 else min(1.0, 0.2 + waited * 0.05))
+        if waited < 2:
+            time.sleep(0.05)
+        elif waited < 10:
+            time.sleep(0.5)
+        else:
+            time.sleep(min(5.0, 0.5 + (waited - 10) * 0.1))
     # 仍 running，返回当前状态摘要，agent 决定下一步
     task = get_task(task_id)
     if task is None:
