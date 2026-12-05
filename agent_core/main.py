@@ -562,6 +562,7 @@ from api.routes.skills import router as skills_router
 from api.routes.artifacts import router as artifacts_router
 from api.routes.db import router as db_router
 from api.routes.system import router as system_router
+from api.routes.workbuddy_sync import router as workbuddy_sync_router
 from api.routes.wechat import router as wechat_router
 from api.routes.monitoring import router as monitoring_router
 from api.routes.update import router as update_router
@@ -579,7 +580,7 @@ for _router in (
     auth_router, agent_router, sessions_router, skills_router, artifacts_router,
     db_router, system_router, wechat_router, monitoring_router, update_router,
     mcp_router, projects_router, cron_router, files_router,
-    admin_evolution_router, browser_router, terminal_router,
+    admin_evolution_router, browser_router, terminal_router, workbuddy_sync_router,
 ):
     app.include_router(_router)
 

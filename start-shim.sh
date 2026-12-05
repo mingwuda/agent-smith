@@ -11,6 +11,11 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PORT="${WB_SHIM_PORT:-15721}"
+# shim 读取的明文 token 文件（WorkBuddy 桌面端登录时生成）。
+# 默认指向 ~/.workbuddy-tokens/；可被外层 WB_TOKEN_FILE 覆盖（如指向别处）。
+# 必须显式 export 给 shim 子进程，否则它回落 workbuddy_gateway.py 的硬编码默认
+# （$HOME/workbuddy-tokens/，本机通常不存在）→ 上游 502。
+WB_TOKEN_FILE="${WB_TOKEN_FILE:-$HOME/.workbuddy-tokens/workbuddy-cn-tokens.json}"
 PIDFILE="$SCRIPT_DIR/.shim.pid"
 LOG="$HOME/.desktop_agent/logs/workbuddy-shim.log"
 
@@ -73,6 +78,9 @@ fi
 # 关键：剔除代理环境变量。shim 用 urllib 转发上游，同样会读 http_proxy / https_proxy；
 # 本机 shell 默认 proxy_on(7890)，让国内上游穿代理只是多一个失败点（代理一停全挂）。
 unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY no_proxy
+
+# 显式 export 给 shim 子进程，确保它读对 token 文件（不依赖调用方 shell 的环境）
+export WB_TOKEN_FILE
 
 cd "$SCRIPT_DIR/agent_core" || { echo "❌ 找不到 agent_core 目录"; exit 1; }
 nohup "$PYTHON" workbuddy_gateway.py "$PORT" >> "$LOG" 2>&1 &

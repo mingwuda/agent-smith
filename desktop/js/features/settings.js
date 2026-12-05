@@ -208,6 +208,26 @@ function renderProviderFields(providerId) {
   if (deleteBtn) {
     deleteBtn.style.display = isCustom ? '' : 'none';
   }
+  // WorkBuddy 厂商（id = "workbuddy"）时显示「同步 Token」按钮
+  // ponytail: index.html 由 main.py 启动时读入内存缓存，新增 DOM 不会热更新；
+  // 找不到按钮时在此按需注入，刷新即生效，无需重启后端。HTML 已含按钮时复用之。
+  let wbBtn = document.getElementById('workbuddy-sync-btn');
+  if (!wbBtn) {
+    const actions = document.querySelector('.provider-actions');
+    if (actions) {
+      wbBtn = document.createElement('button');
+      wbBtn.type = 'button';
+      wbBtn.id = 'workbuddy-sync-btn';
+      wbBtn.onclick = syncWorkbuddyToken;
+      wbBtn.style.display = 'none';
+      wbBtn.textContent = currentLanguage === 'en' ? '🔄 Sync Token' : '🔄 同步 Token';
+      wbBtn.title = '校验 token 有效期、重启本地 shim 网关、做端到端健康检查';
+      actions.appendChild(wbBtn);
+    }
+  }
+  if (wbBtn) {
+    wbBtn.style.display = providerId === 'workbuddy' ? '' : 'none';
+  }
   
   // 按 model_order 排序模型列表
   const modelOrder = provider.model_order || [];
@@ -590,6 +610,34 @@ async function deleteProvider() {
     }
   } catch {
     showToast('⚠️ ' + (currentLanguage === 'en' ? 'Network error' : '网络错误'), 'error');
+  }
+}
+
+// 一键同步 WorkBuddy Token（校验有效期 + 重启 shim + 端到端健康检查）
+async function syncWorkbuddyToken() {
+  if (!isAdmin) return;
+  const btn = document.getElementById('workbuddy-sync-btn');
+  if (!btn) return;
+  const originalText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '⏳ 同步中…';
+  try {
+    const res = await fetch('/settings/workbuddy/sync-token', { method: 'POST' });
+    const data = await res.json();
+    if (data.status === 'ok') {
+      showToast('✅ ' + (data.message || (currentLanguage === 'en' ? 'Synced' : '已同步')), 'success', 4000);
+    } else if (data.status === 'stale') {
+      showToast('⚠️ ' + (data.message || (currentLanguage === 'en' ? 'Token may be stale' : 'Token 可能过期')), 'error', 5000);
+      if (data.detail) console.warn('[workbuddy-sync]', data.detail);
+    } else {
+      showToast('⚠️ ' + (data.message || (currentLanguage === 'en' ? 'Sync failed' : '同步失败')), 'error', 5000);
+      if (data.detail) console.warn('[workbuddy-sync]', data.detail);
+    }
+  } catch (e) {
+    showToast('⚠️ ' + (currentLanguage === 'en' ? 'Network error' : '网络错误') + ': ' + e, 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = originalText;
   }
 }
 
