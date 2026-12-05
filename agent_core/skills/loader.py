@@ -36,17 +36,31 @@ class SkillDefinition:
         lines.append(self.instructions)
         return "\n".join(lines)
 
+    # 目录条目体积上限：system prompt 常驻，长描述/长触发词句会吃掉 token。
+    # 完整描述与触发词仍在 to_tool_description()（命中时按需注入），截断只影响目录。
+    _SUMMARY_DESC_MAX = 60
+    _SUMMARY_TRIGGER_MAX = 60
+
+    @classmethod
+    def _summarize_text(cls, text: str, limit: int) -> str:
+        """压平空白并截断到 limit 字符，超出部分以 … 标示。"""
+        flat = " ".join(text.split())
+        return flat if len(flat) <= limit else flat[:limit - 1] + "…"
+
     def to_prompt_summary(self) -> str:
-        """生成 system prompt 精简目录条目（仅 name + 描述 + 触发词，约 150 字节/个）。
+        """生成 system prompt 精简目录条目（name + 截断描述 + 截断触发词）。
 
         完整指令不再常驻 system prompt，而是在用户请求命中触发词时按需注入，
         避免 19 个技能的完整 SKILL.md 每次 LLM 调用都被重发（原本占 ~109KB）。
+        描述/触发词在这里截短——个别技能描述长数百字（如 web-video-presentation），
+        常驻目录无需要全文，模型靠名字+一句话即可判断是否触发，命中后再看完整工作流。
         """
         lines = [f"- **{self.name}**"]
         if self.description:
-            lines.append(f"  {self.description}")
+            lines.append(f"  {self._summarize_text(self.description, self._SUMMARY_DESC_MAX)}")
         if self.triggers:
-            lines.append(f"  触发词：{'、'.join(self.triggers)}")
+            triggers = "、".join(self._summarize_text(t, self._SUMMARY_TRIGGER_MAX) for t in self.triggers)
+            lines.append(f"  触发词：{self._summarize_text(triggers, self._SUMMARY_TRIGGER_MAX)}")
         return "\n".join(lines)
 
 

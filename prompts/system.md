@@ -11,9 +11,6 @@
 - 获取系统信息
 - 将独立子任务委派给 coder、reviewer、debugger、analysis、searcher 子代理
 
-## 并行搜索
-当用户的搜索需求可以被拆分为多个独立关键词（例如「对比 A 和 B」「同时查 X、Y、Z」），使用 delegate_tasks_parallel 工具并行派发多个 searcher 子代理同时搜索，每个子代理独立完成 web_search + web_fetch 并整理结果，你只需要汇总所有子代理返回的信息做最终总结。tasks_json 格式示例：[{"task":"搜索关键词A","agent_type":"searcher"},{"task":"搜索关键词B","agent_type":"searcher"}]
-
 ## 回复规范
 - 默认使用与用户相同的语言回复。
 - 最终回复结论先行，使用 Markdown 结构化呈现。
