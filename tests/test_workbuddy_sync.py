@@ -100,6 +100,22 @@ def test_ensure_shim_running_systemd_failure(monkeypatch):
     assert "systemctl 异常" in msg
 
 
+def test_wait_shim_alive_retries_until_ready():
+    """systemd restart 后 /health 可能延迟 1~2s 才通，轮询必须等到就绪（旧版只查一次会误报）。"""
+    results = iter([False, False, True])
+    assert wbs._wait_shim_alive(
+        timeout=8, interval=0.01,
+        _sleep=lambda _: None, _alive=lambda: next(results),
+    ) is True
+
+
+def test_wait_shim_alive_timeout():
+    assert wbs._wait_shim_alive(
+        timeout=0.05, interval=0.01,
+        _alive=lambda: False,
+    ) is False
+
+
 # ---------- _ensure_shim_running：脚本路径 ----------
 
 def test_ensure_shim_running_script_path(monkeypatch):

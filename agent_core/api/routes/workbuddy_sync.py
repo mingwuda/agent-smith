@@ -114,6 +114,25 @@ def _systemd_managed() -> bool:
         return False
 
 
+def _wait_shim_alive(
+    timeout: float = 8.0, interval: float = 0.3, _sleep=None, _alive=None,
+) -> bool:
+    """重启后 shim 需 1~2s 才监听，短暂轮询避免「刚重启就查 /health」误报未就绪。
+
+    ponytail: 固定间隔轮询上限 8s，够覆盖本机 systemd 启动（实测 ~1-2s）；
+    若有环境启动更慢，调 timeout 即可，无需引入退避算法。
+    """
+    alive = _alive or _shim_alive
+    sleep = _sleep or time.sleep
+    deadline = time.monotonic() + timeout
+    while True:
+        if alive():
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        sleep(interval)
+
+
 def _ensure_shim_running(restart: bool = False) -> tuple[bool, str]:
     """确保 shim 存活。restart=True 时强制重启（让它重读凭据）。返回 (ok, msg)。
 
@@ -127,7 +146,7 @@ def _ensure_shim_running(restart: bool = False) -> tuple[bool, str]:
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
             if proc.returncode != 0:
                 return False, f"systemctl 异常: {(proc.stderr or proc.stdout or '').strip()}"
-            if _shim_alive():
+            if _wait_shim_alive():
                 return True, f"systemd: {cmd[0]} {cmd[1]} 完成，/health 正常"
             return False, "systemctl 已执行但 /health 未就绪"
         if not WB_START_SHIM.exists():
