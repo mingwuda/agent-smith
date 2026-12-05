@@ -70,3 +70,6 @@ pytest-of-unknown/
 
 # 资源限制测试的临时探针文件（勿入库）
 _rl_probe.bin
+
+# 编辑器/重构产生的备份文件
+*.bak
