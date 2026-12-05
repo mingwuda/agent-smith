@@ -18,6 +18,7 @@ from services.agent_service import (
     _ensure_session,
     _is_skill_inventory_query,
     _image_model_override,
+    _image_switch_notice,
     _format_loaded_skills,
     _save_assistant_result,
     _resolve_user,
@@ -614,8 +615,13 @@ async def _drive_agent_stream(
             thread_id=session_id,
             provider_override=provider_override,
         )
-        if model_override:
-            hub.publish(f"data: {json.dumps({'type': 'model_switch', 'model': model_override, 'reason': '图片输入'}, ensure_ascii=False)}\n\n")
+        # 只在「本轮真带图片 + 当前模型不支持视觉」时提示，且显示视觉路由真正会用的模型名。
+        # 事故（2026-12-05）：旧代码只要 model_override 非空（用户在发送框选了模型就会非空）
+        # 就发提示，纯文本请求也弹「已切换到支持的模型：hy4flash-free」，且模型名是用户选的
+        # 而非真正标记了视觉的模型。
+        _switch_vision_model = _image_switch_notice(attachments, model_override, provider_override)
+        if _switch_vision_model:
+            hub.publish(f"data: {json.dumps({'type': 'model_switch', 'model': _switch_vision_model, 'reason': '图片输入'}, ensure_ascii=False)}\n\n")
         async for sse_event in stream:
             if sse_event.strip() == "data: [DONE]":
                 continue

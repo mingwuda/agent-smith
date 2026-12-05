@@ -57,6 +57,52 @@ def _image_model_override(attachments: list[dict]) -> str:
     return ""
 
 
+def _image_switch_notice(
+    attachments: list[dict],
+    model_override: str = "",
+    provider_override: str = "",
+    vision_resolver=None,
+) -> str:
+    """本轮是否要提示「图片已切换到视觉模型」，返回真正会用的视觉模型名（空串=不提示）。
+
+    事故（2026-12-05）：旧逻辑在 agent.py 里只要 model_override 非空就发 model_switch，
+    而 model_override = _image_model_override() or req.model —— 用户在发送框选了模型就会
+    非空，于是纯文本请求也弹「本轮图片输入已自动切换到支持的模型：hy4flash-free」，
+    且显示的是用户选的模型而非真正标记了视觉的模型。
+
+    现在只在「本轮真带图片 + 当前模型不支持视觉 + 系统确实会用视觉模型描述」时提示，
+    模型名取视觉路由真正会用的那个（与 describe_image_data_url 同源）。
+    """
+    if not any((a.get("mime_type") or "").lower().startswith("image/") for a in (attachments or [])):
+        return ""  # 没带图片 → 静默
+
+    # 当前模型本身支持视觉 → 不会切换，静默
+    try:
+        from agent_core.agent_helpers import _model_supports_vision
+        from app_state import get_agent
+        agent = get_agent()
+        cfg = getattr(agent, "config", None)
+        if cfg is not None and _model_supports_vision(cfg, provider_id=provider_override, model=model_override):
+            return ""
+    except Exception:
+        pass  # 取不到配置时保守：继续走视觉路由判断
+
+    # 取视觉路由真正会用的模型名（注入 resolver 便于测试）
+    resolve = vision_resolver
+    if resolve is None:
+        try:
+            from tools.vision_router import _resolve_vision_model as resolve
+        except Exception:
+            return ""
+    try:
+        triple = resolve()
+    except Exception:
+        return ""
+    if not triple:
+        return ""  # 没配视觉模型 → 没有切换发生，静默
+    return str(triple[2] or "")  # (api_key, base_url, model_name)
+
+
 def _format_loaded_skills() -> str:
     skills = sorted(get_registry().list_all(), key=lambda item: item.name)
     if not skills:
