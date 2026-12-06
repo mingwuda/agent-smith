@@ -203,6 +203,14 @@ def _resolve_user(request: Request) -> str:
     from app_state import get_agent
     if get_agent():
         get_agent().set_user(uid)
+        # 同步给子代理管理器：子代理运行时按它注入主代理的经验模式（P0-10）。
+        # 放在 set_user 后一起切，避免并发请求串用户（与 agent_service 其他
+        # per-request 同步同一时机）。失败不阻塞请求。
+        try:
+            from subagents import manager as _sub_manager
+            _sub_manager.set_user(uid)
+        except Exception:
+            pass
     # 设置数据库交互上下文（角色和用户信息，后续可从用户配置扩展）
     try:
         user = user_manager.get_user(uid) or {}

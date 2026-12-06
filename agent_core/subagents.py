@@ -9,7 +9,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Literal, Optional
 
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 from langgraph.prebuilt import create_react_agent
@@ -127,6 +127,9 @@ class SubagentManager:
         self._graph_cache: dict[str, object] = {}  # agent_type -> 预构建的 React 图（LLM/tools 复用）
         # 当前批次任务列表（按 capsule_id 索引），供前端 SSE 轮询用
         self._current_batch: list[SubagentTask] = []
+        # 主代理 user_id（configure 时由 main 注入）：子代理运行时按它读取
+        # 主代理积累的经验模式注入 system 消息（P0-10）。
+        self._user_id: str = "default"
 
     # 已完成任务的保留时长：只有 /subagents/tasks/{id} 查询会看（调试用）。
     # 跑完即永久攒在 _tasks 会内存无界增长，超过 TTL 的终态任务直接淘汰。
@@ -145,9 +148,45 @@ class SubagentManager:
         for tid in stale:
             self._tasks.pop(tid, None)
 
-    def configure(self, config: AgentConfig, tools: list, review_llm=None):
+    def set_user(self, user_id: str) -> None:
+        """同步主代理当前用户。子代理按它读取经验模式注入（P0-10）。
+
+        user 切换由调用方负责同步：main.py 启动时 configure 传入，
+        services/agent_service 每请求 set_user 后同步到这里（多用户场景）。
+        """
+        self._user_id = user_id or "default"
+
+    def _learned_patterns_message(self, task: str) -> Optional["SystemMessage"]:
+        """按当前任务生成经验注入 SystemMessage（P0-10：子代理拿不到主代理经验）。
+
+        主代理建图时通过 _load_learned_patterns 注入经验，但子代理图是启动时
+        预构建共享的，prompt 固定——主代理积累的 50 条踩坑经验子代理一条都不知道，
+        白名单里的 recall_memory 还要子代理「主动想起来查」才会命中。
+
+        这里在每次任务运行前按任务文本做轻量检索（复用 _memory_recall_block，
+        失败静默返回 None），不改动共享 graph。返回 None 表示无可注入内容。
+        """
+        try:
+            from agent_helpers import _memory_recall_block
+            block = _memory_recall_block(task, self._user_id)
+            if not block:
+                return None
+            return SystemMessage(
+                content=block
+                + "\n（以上是主代理从过往任务积累的相关经验，供参考；"
+                + "如需完整经验可用 recall_memory 主动检索。）"
+            )
+        except Exception:
+            return None  # 注入失败绝不阻塞子代理执行
+
+    def configure_user(self, user_id: str) -> None:
+        """兼容别名：main.py 启动时同步 user_id。"""
+        self.set_user(user_id)
+
+    def configure(self, config: AgentConfig, tools: list, review_llm=None, user_id: str = "default"):
         self._config = config
         self._review_llm = review_llm
+        self.set_user(user_id)
         all_tools = [
             item for item in tools
             if getattr(item, "name", "") not in {"delegate_task", "delegate_tasks_parallel"}
@@ -396,13 +435,26 @@ class SubagentManager:
         item.append_log(f"开始执行 {item.agent_type} 子代理任务...")
         item.append_log(f"任务: {message[:200]}")
 
+        # ── P0-10：运行时注入主代理积累的相关经验 ──
+        # 共享 graph 的 prompt 在启动时固定，无法像主代理那样建图时注入；
+        # 改为每任务运行前按任务文本检索经验，拼进首条消息（失败/无命中静默跳过）。
+        input_msgs = []
+        try:
+            _exp_msg = self._learned_patterns_message(item.task)
+            if _exp_msg is not None:
+                input_msgs.append(_exp_msg)
+                item.append_log("📚 已注入主代理相关经验")
+        except Exception:
+            pass
+        input_msgs.append(HumanMessage(content=message))
+
         final_text = ""
         started_ids: set = set()   # 已发出 tool_start 的工具调用 id
         ended_ids: set = set()     # 已发出 tool_end 的工具调用 id
         _prev_ai_content = ""      # 上一轮 AI 内容（values 模式会重复返回，用来去重）
         try:
             async for chunk in graph.astream(
-                {"messages": [HumanMessage(content=message)]},
+                {"messages": input_msgs},
                 {"recursion_limit": max(1, int(self._config.recursion_limit or 60))},
                 stream_mode="values",
             ):

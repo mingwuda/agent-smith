@@ -343,14 +343,23 @@ class AgentInitMixin:
         return prompt
 
 
-    def _load_learned_patterns(self) -> str:
+    def _load_learned_patterns(self, prune: bool = True) -> str:
         """从长期记忆中读取经验模式，用于注入系统提示。
-        自动遗忘超过 10 天的旧经验，避免记忆膨胀。
+        按类型分级自动遗忘过期经验，避免记忆膨胀。
 
         支持两种存储格式（向后兼容）：
         - 旧：_learned_<hash> = "关键词|一句话"（纯字符串）
         - 新：_learned_<hash> = {"t": "technique"|"preference", "v": "..."}
               _avoid_<hash>  = {"t": "pitfall", "v": "不要 X"}
+
+        时效分级（P0-8：原实现一律 10 天硬 TTL，用户核心偏好与代价高昂的
+        踩坑经验也会被删，且与 50 条封顶双保险叠加后经验窗口过短）：
+        - preference（用户偏好）   ：不过期——偏好不该有时效
+        - pitfall（_avoid_ 踩坑）  ：60 天——纠正成本高，多保留
+        - technique（_learned_）   ：30 天——迭代快，靠封顶+刷新自然淘汰
+        复用的经验会随 mem.set 刷新 updated_at/mtime，持续保鲜不被误删。
+
+        prune=False 时只读不删（供子代理等只读方注入使用，避免读路径隐式写）。
         """
         if not self._user_id:
             return ""
@@ -361,7 +370,10 @@ class AgentInitMixin:
         mem_dir = user_manager.memory_dir(self._user_id)
 
         now = time.time()
-        ttl_seconds = 10 * 24 * 3600  # 10 天
+        # 类型分级 TTL（秒）：preference 永久，pitfall 60 天，technique/旧格式 30 天
+        TTL_PREFERENCE = 0                 # 0 = 不过期
+        TTL_PITFALL = 60 * 24 * 3600
+        TTL_TECHNIQUE = 30 * 24 * 3600
         learned = []   # (updated_at, text)
         avoid = []     # (updated_at, text)
         deleted_count = 0
@@ -387,23 +399,37 @@ class AgentInitMixin:
             if not isinstance(val, (str, dict)):
                 continue
 
-            # 检查文件修改时间
-            mem_file = mem_dir / f"{key}.json"
-            file_age = now
-            try:
-                if mem_file.exists():
-                    file_age = now - mem_file.stat().st_mtime
-            except OSError:
-                file_age = 0  # 无法获取则保留
+            # 按类型取 TTL：dict 值读 t 字段；旧纯字符串按 technique 处理
+            if isinstance(val, dict):
+                kind = str(val.get("t") or "technique")
+            else:
+                kind = "technique"
+            if key.startswith("_avoid_") and kind != "preference":
+                kind = "pitfall"
+            ttl_seconds = {
+                "preference": TTL_PREFERENCE,
+                "pitfall": TTL_PITFALL,
+            }.get(kind, TTL_TECHNIQUE)
 
-            if file_age > ttl_seconds:
-                # 过期，从磁盘和缓存中删除
+            if prune and ttl_seconds > 0:
+                # 只在清理模式下检查文件修改时间（读路径不隐式改数据）；
+                # ttl<=0 的类型（如 preference）不参与过期判断
+                mem_file = mem_dir / f"{key}.json"
+                file_age = now
                 try:
-                    mem.delete(key)
-                except Exception:
-                    pass
-                deleted_count += 1
-                continue
+                    if mem_file.exists():
+                        file_age = now - mem_file.stat().st_mtime
+                except OSError:
+                    file_age = 0  # 无法获取则保留
+
+                if file_age > ttl_seconds:
+                    # 过期，从磁盘和缓存中删除
+                    try:
+                        mem.delete(key)
+                    except Exception:
+                        pass
+                    deleted_count += 1
+                    continue
 
             text = extract_value(val)
             if not text:
