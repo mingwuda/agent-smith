@@ -17,6 +17,7 @@ let isLoading = false;
 let _pythonProgressSource = null;
 let _toolTimers = {};  // { step: timestamp } 用于计算工具耗时
 let sessionsCache = [];
+let currentSessionAgent = 'desktop-agent';
 let currentSessionId = null;
 let settingsData = null;
 let currentUser = null;

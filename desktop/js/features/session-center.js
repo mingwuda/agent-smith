@@ -37,7 +37,7 @@ const IconRail = (function () {
   function _syncMobileDrawer(view) {
     const sidebar = document.getElementById('sidebar');
     if (!sidebar || window.innerWidth > 768) return;
-    const inDrawer = ['workspace', 'agent'].indexOf(view) >= 0;
+    const inDrawer = (view === 'workspace'); // agent 页隐藏整个 sidebar，不开抽屉
     sidebar.classList.toggle('open', inDrawer);
     const overlay = document.getElementById('sidebar-overlay');
     if (overlay) overlay.classList.toggle('show', inDrawer);
@@ -60,7 +60,7 @@ const IconRail = (function () {
       document.body.classList.remove('view-chat');
       document.body.classList.add('view-agent');
       _showPanel('agent');
-      if (typeof AgentCenter !== 'undefined') AgentCenter.render();
+      if (typeof AgentCenter !== 'undefined') AgentCenter.refresh();
       return;
     }
 
@@ -81,6 +81,16 @@ const IconRail = (function () {
 
 const SessionCenter = (function () {
   const NOW = () => Date.now();
+
+  // 可参考 ekko studio 的 agent 选择页； здесь 只列内置 + 已检测安装的 CLI，
+  // 与 AgentCenter 的 AGENT_DEFINITIONS 保持同一组 id/icon。
+  const AGENTS = [
+    { id: 'desktop-agent', name: 'Desktop Agent', icon: '🤖', vendor: 'builtin' },
+    { id: 'claude', name: 'Claude', icon: '🟠', vendor: 'Anthropic' },
+  ];
+  function _agentMeta(id) {
+    return AGENTS.find(function (a) { return a.id === (id || 'desktop-agent'); }) || AGENTS[0];
+  }
 
   function _dateOf(s) {
     const raw = s.updated_at || s.created_at || '';
@@ -121,10 +131,11 @@ const SessionCenter = (function () {
     const proj = s.project_id ? _projectName(s.project_id) : '';
     const date = _fmtDate(s);
     const isWechat = s.source === 'wechat';
+    const agent = _agentMeta(s.agent);
     return '<div class="sc-card' + (isCurrent ? ' current' : '') + '" onclick="SessionCenter.openSession(\'' +
       _esc(s.id) + '\',\'' + _esc(s.source || 'web') + '\')">' +
       '<div class="sc-card-top">' +
-        '<div class="sc-card-avatar">' + (isWechat ? '💬' : '🤖') + '</div>' +
+        '<div class="sc-card-avatar">' + (isWechat ? '💬' : _esc(agent.icon)) + '</div>' +
         '<div class="sc-card-heading">' +
           '<div class="sc-card-title">' + _esc(title) + '</div>' +
           '<div class="sc-card-sub">' + _esc(t('scMsgCount', { count: s.message_count || 0 })) + (active ? _esc(t('scOpened')) : '') + '</div>' +
@@ -132,7 +143,7 @@ const SessionCenter = (function () {
         (date ? '<div class="sc-card-date">' + _esc(date) + '</div>' : '') +
       '</div>' +
       '<div class="sc-card-tags">' +
-        '<span class="sc-tag agent">default</span>' +
+        '<span class="sc-tag agent">' + _esc(agent.name) + '</span>' +
         (proj ? '<span class="sc-tag project">' + _esc(proj) + '</span>' : '<span class="sc-tag">' + _esc(t('scUnsorted')) + '</span>') +
         '<span class="sc-avatars">' +
           '<span class="sc-mini-av bot" title="Agent">🤖</span>' +
@@ -156,7 +167,7 @@ const SessionCenter = (function () {
             '</div>' +
           '</div>' +
           '<div class="sc-card-tags">' +
-            '<span class="sc-tag agent">default</span>' +
+            '<span class="sc-tag agent">Desktop Agent</span>' +
             '<span class="sc-tag">' + _esc(t('scSingle')) + '</span>' +
           '</div>' +
         '</div>' +
@@ -202,12 +213,45 @@ const SessionCenter = (function () {
 
   function openSession(id, source) {
     IconRail.go('chat');
+    const sess = (typeof sessionsCache !== 'undefined' ? sessionsCache : []).find(function (x) {
+      return x.id === id && (x.source || 'web') === (source || 'web');
+    });
+    if (sess) currentSessionAgent = sess.agent || 'desktop-agent';
     if (typeof switchSession === 'function') switchSession(id, source || 'web');
+  }
+
+  // 新建会话先选 agent（ekko studio 卡片式；这里用内联浮层，零新依赖）。
+  function togglePicker() {
+    const box = document.getElementById('sc-agent-picker');
+    if (!box) return;
+    const show = box.style.display === 'none';
+    if (show) {
+      box.innerHTML = '<div class="sc-picker-title">' + _esc(t('scPickAgent') || '选一个 Agent，开始你的下一段对话') + '</div>' +
+        '<div class="sc-picker-cards">' + AGENTS.map(function (a) {
+          return '<button class="sc-picker-card" onclick="SessionCenter.newChatWith(\'' + a.id + '\')">' +
+            '<span class="sc-picker-icon">' + _esc(a.icon) + '</span>' +
+            '<span class="sc-picker-name">' + _esc(a.name) + '</span>' +
+            '<span class="sc-picker-vendor">' + _esc(a.vendor) + '</span>' +
+          '</button>';
+        }).join('') + '</div>';
+    }
+    box.style.display = show ? '' : 'none';
+  }
+
+  function newChatWith(agentId) {
+    const box = document.getElementById('sc-agent-picker');
+    if (box) box.style.display = 'none';
+    if (typeof newSession !== 'function') return;
+    const kick = function () { setTimeout(render, 0); };
+    const r = newSession(agentId);
+    if (r && typeof r.then === 'function') r.then(kick).catch(kick);
+    else kick();
   }
 
   // 当前工作区单聊：若已有当前页签则回聊天，否则新建会话
   function openCurrent() {
     IconRail.go('chat');
+    currentSessionAgent = 'desktop-agent';
     const key = (typeof ChatTabs !== 'undefined') ? ChatTabs.activeKey() : null;
     // ponytail: 原实现只回聊天区就 return，卡片文案「打开/新建」中的「新建」是死路径。
     // 已有激活页签就复用，没有就真建一个。
@@ -215,16 +259,8 @@ const SessionCenter = (function () {
     if (typeof newSession === 'function') newSession();
   }
 
-  // 新建会话：newSession 内部会 loadSessions，但那次刷新发生在 view-chat 下，
-  // loadSessions 里的 SessionCenter.render 被 !view-chat 守卫挡掉。这里在会话落地后
-  // 显式刷一次，避免返回中心看到过期列表。
-  function newChat() {
-    if (typeof newSession !== 'function') return;
-    const kick = function () { setTimeout(render, 0); };
-    const r = newSession();
-    if (r && typeof r.then === 'function') r.then(kick).catch(kick);
-    else kick();
-  }
+  // ponytail: ＋ 先弹 agent 选择（newChatWith 里才真正建会话并 refresh）。
+  function newChat() { togglePicker(); }
 
-  return { render: render, openSession: openSession, openCurrent: openCurrent, newChat: newChat };
+  return { render: render, openSession: openSession, openCurrent: openCurrent, newChat: newChat, newChatWith: newChatWith };
 })();

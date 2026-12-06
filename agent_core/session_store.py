@@ -118,6 +118,16 @@ def _init_db(conn: sqlite3.Connection):
         conn.execute("ALTER TABLE sessions ADD COLUMN project_id TEXT DEFAULT ''")
     except sqlite3.OperationalError:
         pass
+    # 兼容性迁移：会话绑定的 agent（空 = desktop-agent，兼容旧会话）
+    try:
+        conn.execute("ALTER TABLE sessions ADD COLUMN agent TEXT DEFAULT ''")
+    except sqlite3.OperationalError:
+        pass
+    # claude --resume 用的原生 session id（参考 ekko studio 同名字段）
+    try:
+        conn.execute("ALTER TABLE sessions ADD COLUMN agent_session_id TEXT DEFAULT ''")
+    except sqlite3.OperationalError:
+        pass
 
     # ── 项目表 ──
     conn.execute(
@@ -193,22 +203,31 @@ def _row_to_session(row: sqlite3.Row, include_messages: bool = False, messages: 
         session["project_id"] = row["project_id"] or ""
     except (IndexError, KeyError):
         session["project_id"] = ""
+    # ponytail: 空 agent 视为内置 desktop-agent，旧会话无需迁移
+    try:
+        session["agent"] = row["agent"] or "desktop-agent"
+    except (IndexError, KeyError):
+        session["agent"] = "desktop-agent"
+    try:
+        session["agent_session_id"] = row["agent_session_id"] or ""
+    except (IndexError, KeyError):
+        session["agent_session_id"] = ""
     if include_messages:
         session["messages"] = messages or []
     return session
 
 
-def create_session(user_id: str = "default", title: Optional[str] = None, session_id: Optional[str] = None, project_id: Optional[str] = None) -> dict:
+def create_session(user_id: str = "default", title: Optional[str] = None, session_id: Optional[str] = None, project_id: Optional[str] = None, agent: str = "") -> dict:
     """创建一个新会话"""
     session_id = session_id or str(uuid.uuid4())[:8]
     now = _timestamp()
     with _connect(user_id) as conn:
         conn.execute(
             """
-            INSERT OR IGNORE INTO sessions (id, title, created_at, updated_at, project_id)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT OR IGNORE INTO sessions (id, title, created_at, updated_at, project_id, agent)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (session_id, title or f"会话 {now[:16].replace('T', ' ')}", now, now, project_id or ''),
+            (session_id, title or f"会话 {now[:16].replace('T', ' ')}", now, now, project_id or '', agent or ''),
         )
     return get_session(user_id, session_id) or {
         "id": session_id,
@@ -244,13 +263,24 @@ def add_message(user_id: str, session_id: str, role: str, content: str, model: s
     return get_session(user_id, session_id)
 
 
+def set_agent_session_id(user_id: str, session_id: str, native_id: str) -> bool:
+    """保存 claude 原生会话 id，供下一轮 --resume 续接。"""
+    with _connect(user_id) as conn:
+        cur = conn.execute(
+            "UPDATE sessions SET agent_session_id = ? WHERE id = ?",
+            (native_id or "", session_id),
+        )
+        return cur.rowcount > 0
+
+
 def list_sessions(user_id: str = "default") -> list[dict]:
     """列出某个用户的所有会话"""
     with _connect(user_id) as conn:
         rows = conn.execute(
             """
             SELECT s.id, s.title, s.created_at, s.updated_at, COUNT(m.id) AS message_count,
-                   s.workspace, COALESCE(s.project_id,'') AS project_id
+                   s.workspace, COALESCE(s.project_id,'') AS project_id, COALESCE(s.agent,'') AS agent,
+                   COALESCE(s.agent_session_id,'') AS agent_session_id
             FROM sessions s
             LEFT JOIN messages m ON m.session_id = s.id
             GROUP BY s.id
@@ -266,7 +296,8 @@ def get_session(user_id: str, session_id: str) -> Optional[dict]:
         row = conn.execute(
             """
             SELECT s.id, s.title, s.created_at, s.updated_at, COUNT(m.id) AS message_count,
-                   s.workspace, COALESCE(s.project_id,'') AS project_id
+                   s.workspace, COALESCE(s.project_id,'') AS project_id, COALESCE(s.agent,'') AS agent,
+                   COALESCE(s.agent_session_id,'') AS agent_session_id
             FROM sessions s LEFT JOIN messages m ON m.session_id = s.id
             WHERE s.id = ? GROUP BY s.id
             """,
@@ -297,7 +328,8 @@ def get_session_lite(user_id: str, session_id: str, limit: int = 20, offset: int
         row = conn.execute(
             """
             SELECT s.id, s.title, s.created_at, s.updated_at, COUNT(m.id) AS message_count,
-                   s.workspace, COALESCE(s.project_id,'') AS project_id
+                   s.workspace, COALESCE(s.project_id,'') AS project_id, COALESCE(s.agent,'') AS agent,
+                   COALESCE(s.agent_session_id,'') AS agent_session_id
             FROM sessions s LEFT JOIN messages m ON m.session_id = s.id
             WHERE s.id = ? GROUP BY s.id
             """,

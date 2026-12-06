@@ -24,6 +24,7 @@ class SessionInfo(BaseModel):
     message_count: int
     source: str = "web"  # "web" 或 "wechat"
     project_id: str = ""  # 归属的项目 ID（空字符串表示未归属）
+    agent: str = "desktop-agent"  # 会话绑定的 agent（desktop-agent / claude 等）
 
 
 class SessionListResponse(BaseModel):
@@ -139,13 +140,14 @@ def get_session(session_id: str, request: Request, source: str = "auto"):
 
 class CreateSessionRequest(BaseModel):
     project_id: str = ""
+    agent: str = "desktop-agent"
 
 
 @router.post("/sessions", response_model=CreateSessionResponse)
 def create_session(req: CreateSessionRequest, request: Request):
     """创建新会话（可指定归属项目）"""
     uid = _get_current_user(request)
-    session = session_store.create_session(uid, project_id=req.project_id or None)
+    session = session_store.create_session(uid, project_id=req.project_id or None, agent=req.agent or "")
     return CreateSessionResponse(id=session["id"], title=session["title"])
 
 

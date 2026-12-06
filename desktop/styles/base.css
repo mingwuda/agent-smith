@@ -1370,6 +1370,10 @@ body[data-theme="dark"] .chat-tab:hover { background:rgba(255,255,255,.05); }
 /* 会话中心 */
 .session-center, .agent-center { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; background: #f5f5f7; overflow: hidden; }
 /* 主区三视图互斥：默认(无 class)=会话中心；view-chat=聊天；view-agent=Agent 管理 */
+/* Agent 页不展示工作区侧栏（ekko studio 同款：Agent 页主区全宽），移动端抽屉也不开 */
+body.view-agent #sidebar { display: none; }
+/* Agent 页隐藏工作台：workbench-dock 覆盖右半屏会拦截卡片按钮的点击（安装/更新点不动） */
+body.view-agent #workbench-dock { display: none; }
 body.view-chat .session-center, body.view-chat .agent-center { display: none; }
 body.view-agent .session-center { display: none; }
 body:not(.view-agent) .agent-center { display: none; }
@@ -1433,6 +1437,23 @@ body:not(.view-chat) #chat-area { display: none; }
 .sc-mini-av.bot { background: #5856d6; color: #fff; }
 .sc-mini-av.user { background: #af52de; color: #fff; }
 .sc-empty { padding: 50px 20px; text-align: center; color: #8e8e93; font-size: 13px; }
+
+/* ---------- 新建会话：Agent 选择浮层（参考 ekko studio 卡片页） ---------- */
+.sc-agent-picker {
+  padding: 14px 22px 4px; border-bottom: 1px solid #e5e5ea;
+  background: linear-gradient(135deg, #fafbff, #fff);
+}
+.sc-picker-title { font-size: 13px; font-weight: 600; color: #3a3a3c; margin-bottom: 10px; }
+.sc-picker-cards { display: flex; gap: 10px; flex-wrap: wrap; padding-bottom: 10px; }
+.sc-picker-card {
+  width: 130px; padding: 12px 10px; border: 1px solid #e5e5ea; border-radius: 10px;
+  background: #fff; cursor: pointer; text-align: center; transition: border-color .15s, box-shadow .15s;
+  display: flex; flex-direction: column; align-items: center; gap: 4px;
+}
+.sc-picker-card:hover { border-color: #0a84ff; box-shadow: 0 4px 12px rgba(10,132,255,.14); }
+.sc-picker-icon { font-size: 24px; }
+.sc-picker-name { font-size: 12.5px; font-weight: 600; color: #1c1c1e; }
+.sc-picker-vendor { font-size: 10.5px; color: #8e8e93; }
 
 /* ---------- Agent 管理卡片（借鉴 ekko studio） ---------- */
 .sc-btn.wide { width: auto; padding: 0 12px; font-size: 12px; }

@@ -489,6 +489,8 @@ async function switchSession(sessionId, source, forceLoad = false) {
     currentSessionId = sessionId;
     currentSessionSource = source;
     threadId = sessionId;
+    var _s = sessionsCache.find(function (x) { return x.id === sessionId; });
+    currentSessionAgent = (_s && _s.agent) || 'desktop-agent';
     if (typeof syncStreamingActive === 'function') syncStreamingActive();
     if (typeof updateRunIndicators === 'function') updateRunIndicators();
     if (typeof refreshStats === 'function') refreshStats();
@@ -498,6 +500,8 @@ async function switchSession(sessionId, source, forceLoad = false) {
   currentSessionId = sessionId;
   currentSessionSource = source;
   threadId = sessionId;
+  var _sess = sessionsCache.find(function (x) { return x.id === sessionId; });
+  currentSessionAgent = (_sess && _sess.agent) || 'desktop-agent';
   // 切走时清理上一可见会话遗留的全局「思考中/生成中/空闲监测」指示器（它们不属于新会话）
   if (typeof hideTyping === 'function') hideTyping();
   if (typeof removeGeneratingBadge === 'function') removeGeneratingBadge();
@@ -799,16 +803,17 @@ document.addEventListener('visibilitychange', function() {
 });
 window.addEventListener('online', _autoResumeVisibleSession);
 
-async function newSession() {
+async function newSession(agent) {
   try {
     const res = await fetch('/sessions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ project_id: '' }),
+      body: JSON.stringify({ project_id: '', agent: agent || 'desktop-agent' }),
     });
     if (!res.ok) return;
     const data = await res.json();
     currentSessionId = data.id;
+    currentSessionAgent = agent || 'desktop-agent';
     currentSessionSource = 'web';
     threadId = data.id;
     // 标记新会话为可见渲染目标（同时把之前可见会话的 live 关掉，使其后台继续运行不渲染）

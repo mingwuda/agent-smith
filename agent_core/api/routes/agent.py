@@ -57,6 +57,7 @@ class RunRequest(BaseModel):
     project_id: str = ""
     provider: str = ""  # 可选：指定本次请求使用的 provider id（覆盖全局 active_provider，仅本次生效）
     model: str = ""  # 可选：指定本次请求使用的模型名（覆盖 provider 默认模型，仅本次生效）
+    agent: str = ""  # 可选：与会话绑定的 agent（空 = desktop-agent；claude = 走 claude CLI）
 
 
 class RunResponse(BaseModel):
@@ -146,20 +147,84 @@ def _cleanup_finished_hubs() -> None:
             _live_hubs.pop(mid, None)
 
 
+# ---------- claude agent 分支（参考 ekko studio 的 coding-agent 路由） ----------
+
+def _resolve_workdir(uid: str, session_id: str) -> str:
+    """claude 的工作目录：用会话已设的工作区，否则空 = 继承服务端 cwd。"""
+    sess = session_store.get_session(uid, session_id) or {}
+    return sess.get("workspace", "") or ""
+
+def _session_agent(uid: str, session_id: str, req_agent: str = "") -> str:
+    """会话绑定的 agent 优先，请求里显式指定时可覆盖。空 = 内置 desktop-agent。"""
+    sess = session_store.get_session(uid, session_id) or {}
+    return (req_agent or sess.get("agent") or "desktop-agent").strip()
+
+
+async def _claude_stream(uid: str, session_id: str, message: str, workdir: str, req_agent: str = ""):
+    """claude 会话的 SSE 流：跑 claude CLI，按现有 SSE 协议发 token/done，落历史。
+
+    ponytail: 不接 ekko 那套 ACP stream-json 长驻进程；claude -p + --resume 足够覆盖
+    「选 agent 交互 + 多轮续接」。多轮 id 存 session 的 agent_session_id。
+    """
+    import claude_agent
+
+    async def gen():
+        if not claude_agent.available():
+            err = "claude CLI 未安装，请在 Agent 管理页安装后再试"
+            session_store.add_message(uid, session_id, "assistant", "❌ " + err, model="claude")
+            yield f"data: {json.dumps({'type': 'error', 'content': err}, ensure_ascii=False)}\n\n"
+            yield "data: [DONE]\n\n"
+            return
+        sess = session_store.get_session(uid, session_id) or {}
+        native_id = sess.get("agent_session_id", "")
+        try:
+            text, new_native_id = await claude_agent.run(message, native_id, workdir)
+            if new_native_id and new_native_id != native_id:
+                session_store.set_agent_session_id(uid, session_id, new_native_id)
+            # 逐段发 token（前端按 token 事件流式渲染；这里一次性得到全文后分块，
+            # 首字延迟略高但实现最省，claude -p 本身无逐字流）。
+            for i in range(0, len(text), 24):
+                chunk = text[i:i + 24]
+                yield f"data: {json.dumps({'type': 'token', 'content': chunk}, ensure_ascii=False)}\n\n"
+            session_store.add_message(uid, session_id, "assistant", text, model="claude")
+            yield f"data: {json.dumps({'type': 'done', 'content': text, 'model': 'claude'}, ensure_ascii=False)}\n\n"
+        except Exception as e:
+            logger.exception("[claude] run failed")
+            err = f"claude 调用失败: {e}"
+            session_store.add_message(uid, session_id, "assistant", "❌ " + err, model="claude")
+            yield f"data: {json.dumps({'type': 'error', 'content': err}, ensure_ascii=False)}\n\n"
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(
+        gen(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+    )
+
+
 # ---------- 路由 ----------
 
 
 @router.post("/run", response_model=RunResponse)
 async def run_agent(req: RunRequest, request: Request):
     """发送消息给 Agent 并获取回复"""
+    uid = _resolve_user(request)
+    session_id = req.thread_id
+    if _session_agent(uid, session_id, req.agent) == "claude":
+        import claude_agent
+        if not claude_agent.available():
+            raise HTTPException(503, "claude CLI 未安装")
+        sess = session_store.get_session(uid, session_id) or {}
+        text, native_id = await claude_agent.run(req.message, sess.get("agent_session_id", ""), sess.get("workspace", ""))
+        if native_id:
+            session_store.set_agent_session_id(uid, session_id, native_id)
+        session_store.add_message(uid, session_id, "assistant", text, model="claude")
+        return RunResponse(result=text, steps=[])
     if not agent:
         init_agent(caller="route.agent.run")
     if not agent:
         logger.error("Agent 初始化失败，请检查 API Key 设置")
         raise HTTPException(503, "Agent 初始化失败，请检查 API Key 设置")
     
-    uid = _resolve_user(request)
-    session_id = req.thread_id
     message_id = str(uuid.uuid4())
     set_log_context(session_id=session_id, message_id=message_id)
     _apply_session_workspace(uid, session_id, req.project_id)
@@ -266,13 +331,16 @@ async def run_agent(req: RunRequest, request: Request):
 @router.post("/run/stream")
 async def run_agent_stream(req: RunRequest, request: Request):
     """流式处理消息（SSE）"""
+    uid = _resolve_user(request)
+    session_id = req.thread_id
+    # claude 会话不依赖内置 agent 初始化，先分流（避免无 key 时 503）
+    if _session_agent(uid, session_id, req.agent) == "claude":
+        return await _claude_stream(uid, session_id, req.message, _resolve_workdir(uid, session_id), req.agent)
     if not agent:
         init_agent(caller="route.agent.stream")
     if not agent:
         raise HTTPException(503, "Agent 初始化失败")
     
-    uid = _resolve_user(request)
-    session_id = req.thread_id
     message_id = str(uuid.uuid4())
     set_log_context(session_id=session_id, message_id=message_id)
     _apply_session_workspace(uid, session_id, req.project_id)

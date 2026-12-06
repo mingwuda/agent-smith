@@ -1,0 +1,109 @@
+"""Agent 状态查询接口。
+
+参考 ekko studio 的 coding-agents registry/definitions 模式：
+表驱动定义 + `command --version` 检测。claude 为正式集成，codex/hermes
+走同一套通用检测（预留：命令在 PATH 上即可显示版本，无需额外集成代码）。
+"""
+import asyncio
+import re
+import shutil
+import subprocess
+from typing import Any
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+
+from logger import get_logger
+
+logger = get_logger(__name__)
+router = APIRouter(tags=["agents"])
+
+# definition 表：与 ekko studio CLAUDE_CODE_DEFINITION / CODEX_DEFINITION 对齐。
+# status: builtin | cli；installed 由检测决定。
+AGENT_DEFINITIONS: list[dict[str, Any]] = [
+    {"id": "desktop-agent", "name": "Desktop Agent", "provider": "Desktop Agent", "icon": "🤖", "command": "", "status": "builtin", "tags": ["builtin"]},
+    {"id": "claude", "name": "Claude", "provider": "Anthropic", "icon": "🟠", "command": "claude", "status": "cli", "tags": ["Anthropic", "CLI"]},
+    {"id": "codex", "name": "Codex", "provider": "OpenAI", "icon": "🔷", "command": "codex", "status": "cli", "tags": ["OpenAI", "CLI"]},
+    {"id": "hermes", "name": "Hermes", "provider": "Nous Research", "icon": "👤", "command": "hermes", "status": "cli", "tags": ["CLI"]},
+]
+
+# 与 ekko studio extractVersion 同款：抓 x.y.z，退化取首个 token。
+_VERSION_RE = re.compile(r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?")
+
+
+def _detect_cli(command: str) -> dict[str, Any]:
+    """检测单个 CLI：which 定位 + `--version` 读版本（ekko studio getCodingAgentStatus 同款）。"""
+    path = shutil.which(command)
+    if not path:
+        return {"installed": False, "version": "", "path": "", "error": ""}
+    try:
+        out = subprocess.run(
+            [path, "--version"], capture_output=True, text=True, timeout=8, check=False
+        )
+        raw = ((out.stdout or "") + "\n" + (out.stderr or "")).strip()
+        version = _VERSION_RE.search(raw)
+        return {
+            "installed": True,
+            "version": version.group(0) if version else (raw.split()[0] if raw else ""),
+            "path": path,
+            "error": "" if out.returncode == 0 else f"exit {out.returncode}",
+        }
+    except Exception as e:  # noqa: BLE001 - 检测失败不应让整页崩掉，ekko studio 同样兜底
+        logger.warning("detect agent %s failed: %s", command, e)
+        return {"installed": True, "version": "", "path": path, "error": str(e)}
+
+
+@router.get("/agents/status")
+def agents_status():
+    """返回 Agent 卡片数据：内置 Desktop Agent + CLI 检测（claude/codex/hermes）。"""
+    agents: list[dict[str, Any]] = []
+    for d in AGENT_DEFINITIONS:
+        item = dict(d)
+        if d["status"] == "builtin":
+            item.update({"installed": True, "version": "", "path": "", "error": ""})
+        else:
+            item.update(_detect_cli(d["command"]))
+        agents.append(item)
+    return {"agents": agents}
+
+
+# ---------- CLI 安装 / 更新（当前仅 claude，参考 ekko studio 的 npm 安装方式） ----------
+# ekko studio 安装 Claude Code 用的是 `npm i -g @anthropic-ai/claude-code`。
+# 安装与更新是同一条命令：npm 对未安装是装、对已安装是升到 latest，语义一致。
+_CLAUDE_NPM_PKG = "@anthropic-ai/claude-code@latest"
+
+
+class AgentActionRequest(BaseModel):
+    agent: str
+
+
+async def _npm_install_claude() -> dict[str, Any]:
+    """在线程池里跑 npm install -g，避免阻塞事件循环；固定命令数组无 shell 注入面。"""
+    npm = shutil.which("npm")
+    if not npm:
+        return {"ok": False, "error": "npm 不在 PATH 上，无法安装 Claude Code"}
+    cmd = [npm, "install", "-g", _CLAUDE_NPM_PKG]
+    logger.info("agent install: %s", " ".join(cmd))
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        )
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=300)
+        out = ((stdout or b"") + b"\n" + (stderr or b"")).decode("utf-8", "replace").strip()
+        if proc.returncode == 0:
+            return {"ok": True, "output": out[-600:]}
+        return {"ok": False, "error": (out or f"npm exit {proc.returncode}")[-600:]}
+    except asyncio.TimeoutError:
+        return {"ok": False, "error": "npm install 超过 300 秒，已停止等待"}
+    except Exception as e:  # noqa: BLE001 - 安装失败要把原因回传前端
+        logger.warning("npm install claude failed: %s", e)
+        return {"ok": False, "error": str(e)}
+
+
+@router.post("/agents/install")
+@router.post("/agents/update")
+async def agent_install_or_update(req: AgentActionRequest):
+    """安装/更新 CLI agent。安全：agent 白名单 + 固定命令，禁止任意命令执行。"""
+    if req.agent != "claude":
+        raise HTTPException(status_code=400, detail="当前仅支持安装/更新 claude，codex/hermes 敬请期待")
+    return await _npm_install_claude()

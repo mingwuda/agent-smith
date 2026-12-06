@@ -868,6 +868,7 @@ async function send(queuedText) {
         project_id: (typeof currentProjectId !== 'undefined' ? currentProjectId : '') || '',
         provider: _reqProvider,
         model: _reqModel,
+        agent: (typeof currentSessionAgent !== 'undefined' ? currentSessionAgent : '') || '',
       }),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
