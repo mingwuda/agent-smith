@@ -6,6 +6,43 @@
 
 let currentSessionSource = '';  // 当前会话来源: "web" / "wechat" / ""
 let _sessionLoadToken = 0;      // 会话加载请求令牌: 单调递增, 仅最后一次 loadSessionMessages 可写回 DOM(防切/建会话时旧请求晚到回写)
+let _pendingScrollToBottom = false; // 有会话在后台(#chat-area 隐藏)加载完历史, 待进入聊天视图时滚到底部
+let _scrollBottomRaf = 0;       // 排队的 rAF 句柄(等异步渲染把高度撑起来后再滚)
+let _scrollBottomTries = 0;     // 已重试帧数, 上限兜底避免布局永远不稳定时反复排队
+
+// 打开历史会话后滚到最新消息。
+// ponytail: 只在「强制」场景加载历史(switchSession/流式重建)时挂 rAF 等布局撑高, 普通实时流仍走
+// smartScroll「用户已在底部才跟随」的语义, 不打断翻看历史。上限 ~10 帧(@60fps ≈167ms),
+// 足够覆盖 markdown/图片首帧渲染; 之后若还有异步撑高, 交给悬浮「向下」按钮, 不再无限重试。
+function forceScrollToBottom(container, force) {
+  if (!container) return;
+  // 隐藏(#chat-area display:none)时 scrollHeight=0, 现在滚是空操作; 记下需求, 显示后再滚。
+  if (container.offsetParent === null) { _pendingScrollToBottom = true; return; }
+  container.scrollTop = container.scrollHeight;
+  if (!force) return;
+  cancelAnimationFrame(_scrollBottomRaf);
+  _scrollBottomTries = 0;
+  const step = () => {
+    if (container.scrollTop < container.scrollHeight - container.clientHeight - 2 && _scrollBottomTries < 10) {
+      container.scrollTop = container.scrollHeight;
+      _scrollBottomTries++;
+      _scrollBottomRaf = requestAnimationFrame(step);
+    } else {
+      _scrollBottomRaf = 0;
+    }
+  };
+  _scrollBottomRaf = requestAnimationFrame(step);
+}
+
+// 页面进入聊天视图后, 兑现后台加载时挂起的滚动需求(见 IconRail.go / icon-rail 点击)。
+function flushPendingScrollToBottom() {
+  if (!_pendingScrollToBottom) return;
+  _pendingScrollToBottom = false;
+  const container = document.getElementById('messages');
+  if (!container || container.offsetParent === null) return;
+  // force=true：先滚一次, 再用 rAF 等隐藏->显示后首帧布局把内容撑高后续滚。
+  forceScrollToBottom(container, true);
+}
 
 function _sessionKey(s) {
   // source 为空时与 getOrCreateRuntime 保持一致，避免侧边栏 data-key 和 runtime key 不匹配
@@ -161,8 +198,9 @@ async function loadSessionMessages(sessionId, source, options = {}) {
       // 绑定滚动加载更多
       _attachSessionScrollLoader();
     }
-    // 会话消息加载完成后强制滚动到底部
-    if (container) container.scrollTop = container.scrollHeight;
+    // 会话消息加载完成后滚到底部。隐藏时先挂起, 由进入聊天视图时兑现;
+    // 不在此处挂 rAF 强制重试——保留给 switchSession 的显式加载路径, 避免并发分页加载互相抢滚动。
+    if (container) forceScrollToBottom(container, false);
   } catch (e) {
     // 异常时移除加载提示
     const hint = document.getElementById('__session_loading_hint__');
@@ -491,9 +529,13 @@ async function switchSession(sessionId, source, forceLoad = false) {
     threadId = sessionId;
     var _s = sessionsCache.find(function (x) { return x.id === sessionId; });
     currentSessionAgent = (_s && _s.agent) || 'desktop-agent';
+    if (typeof syncAgentSelect === 'function') syncAgentSelect(currentSessionAgent);
     if (typeof syncStreamingActive === 'function') syncStreamingActive();
     if (typeof updateRunIndicators === 'function') updateRunIndicators();
     if (typeof refreshStats === 'function') refreshStats();
+    // 打开一个「已在页签中」的历史会话：activate() 只切显隐、恢复缓存的 scrollTop,
+    // 不会重加载也不会滚到底。用户显式打开历史会话应看最新消息 -> 滚到底(带 rAF 等布局稳定)。
+    forceScrollToBottom(document.getElementById('messages'), true);
     return;
   }
 
@@ -502,6 +544,7 @@ async function switchSession(sessionId, source, forceLoad = false) {
   threadId = sessionId;
   var _sess = sessionsCache.find(function (x) { return x.id === sessionId; });
   currentSessionAgent = (_sess && _sess.agent) || 'desktop-agent';
+  if (typeof syncAgentSelect === 'function') syncAgentSelect(currentSessionAgent);
   // 切走时清理上一可见会话遗留的全局「思考中/生成中/空闲监测」指示器（它们不属于新会话）
   if (typeof hideTyping === 'function') hideTyping();
   if (typeof removeGeneratingBadge === 'function') removeGeneratingBadge();
@@ -532,6 +575,9 @@ async function switchSession(sessionId, source, forceLoad = false) {
     } else {
       // 加载该会话的历史消息（内部已立即清空旧消息）
       await loadSessionMessages(sessionId, source, { limit: 20, offset: -20 });
+      // 显式打开历史会话 -> 滚到最新。loadSessionMessages 里那次滚动可能在 #chat-area 隐藏时
+      // 变成空操作, 这里在切会话入口再滚一次(带 rAF 重试等 markdown/图片撑高)。
+      forceScrollToBottom(document.getElementById('messages'), true);
       refreshStats();
       // 加载该会话的工作目录
       loadWorkspaceDisplay();
@@ -814,6 +860,7 @@ async function newSession(agent) {
     const data = await res.json();
     currentSessionId = data.id;
     currentSessionAgent = agent || 'desktop-agent';
+    if (typeof syncAgentSelect === 'function') syncAgentSelect(currentSessionAgent);
     currentSessionSource = 'web';
     threadId = data.id;
     // 标记新会话为可见渲染目标（同时把之前可见会话的 live 关掉，使其后台继续运行不渲染）

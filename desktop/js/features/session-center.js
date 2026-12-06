@@ -72,6 +72,11 @@ const IconRail = (function () {
       // 回到当前页签，不重新加载
       ChatTabs.activate(ChatTabs.activeKey());
     }
+    // 会话在后台(#chat-area 隐藏)加载完历史时 scrollHeight=0 滚不动; 现在聊天区显示出来了,
+    // 兑现挂起的滚动需求。置于 activate() 之后, 确保拿到持有 id=messages 的激活面板。
+    if (view === 'chat' && typeof flushPendingScrollToBottom === 'function') {
+      flushPendingScrollToBottom();
+    }
   }
 
   return { go: go };
@@ -216,7 +221,10 @@ const SessionCenter = (function () {
     const sess = (typeof sessionsCache !== 'undefined' ? sessionsCache : []).find(function (x) {
       return x.id === id && (x.source || 'web') === (source || 'web');
     });
-    if (sess) currentSessionAgent = sess.agent || 'desktop-agent';
+    if (sess) {
+      currentSessionAgent = sess.agent || 'desktop-agent';
+      if (typeof syncAgentSelect === 'function') syncAgentSelect(currentSessionAgent);
+    }
     if (typeof switchSession === 'function') switchSession(id, source || 'web');
   }
 
@@ -252,6 +260,7 @@ const SessionCenter = (function () {
   function openCurrent() {
     IconRail.go('chat');
     currentSessionAgent = 'desktop-agent';
+    if (typeof syncAgentSelect === 'function') syncAgentSelect('desktop-agent');
     const key = (typeof ChatTabs !== 'undefined') ? ChatTabs.activeKey() : null;
     // ponytail: 原实现只回聊天区就 return，卡片文案「打开/新建」中的「新建」是死路径。
     // 已有激活页签就复用，没有就真建一个。

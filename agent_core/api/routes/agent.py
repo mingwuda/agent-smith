@@ -161,10 +161,11 @@ def _session_agent(uid: str, session_id: str, req_agent: str = "") -> str:
 
 
 async def _claude_stream(uid: str, session_id: str, message: str, workdir: str, req_agent: str = ""):
-    """claude 会话的 SSE 流：跑 claude CLI，按现有 SSE 协议发 token/done，落历史。
+    """claude 会话的 SSE 流：跑 claude CLI（stream-json），逐事件映射成现有 SSE 协议。
 
-    ponytail: 不接 ekko 那套 ACP stream-json 长驻进程；claude -p + --resume 足够覆盖
-    「选 agent 交互 + 多轮续接」。多轮 id 存 session 的 agent_session_id。
+    事件映射：claude text 块→token；thinking 块→thought；tool_use→tool_start；
+    tool_result→tool_result；result→done。全部事件落 stream_log，历史回放可见
+    工具卡片（与 desktop-agent 分支同款体验）。多轮 id 存 session 的 agent_session_id。
     """
     import claude_agent
 
@@ -177,22 +178,65 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str, 
             return
         sess = session_store.get_session(uid, session_id) or {}
         native_id = sess.get("agent_session_id", "")
+        # claude 分支此前不落 user 消息：一旦失败/页面刷新，用户刚发的话凭空消失，
+        # 观感就是「没有正确响应」。与 desktop-agent 分支对齐：进分支先落 user 消息。
+        session_store.add_message(uid, session_id, "user", message)
+        message_id = str(uuid.uuid4())
+        stream_log.mark_running(uid, session_id, message_id)
+        logger.info("[claude] stream start uid=%s sid=%s resume=%s msg_len=%d", uid, session_id, bool(native_id), len(message))
+        tool_started_at = {}  # step -> monotonic 起点，算 tool_result 耗时
+        tool_args = {}        # step -> tool_start 的 args，tool_result 回填给前端标签
+        text_blocks = []      # 过程性 text 块，result 为空时兜底拼接
         try:
-            text, new_native_id = await claude_agent.run(message, native_id, workdir)
+            final_text = ""
+            new_native_id = ""
+            async for ev in claude_agent.run_stream(message, native_id, workdir):
+                kind = ev["kind"]
+                payload = None
+                if kind == "text":
+                    text_blocks.append(ev["text"])
+                    payload = {"type": "token", "content": ev["text"]}
+                elif kind == "thought":
+                    payload = {"type": "thought", "thought": ev["text"]}
+                elif kind == "tool_start":
+                    tool_started_at[ev["step"]] = time.monotonic()
+                    tool_args[ev["step"]] = ev.get("args") or {}
+                    payload = {"type": "tool_start", "step": ev["step"],
+                               "tool": ev["tool"], "args": ev.get("args") or {}}
+                elif kind == "tool_result":
+                    started = tool_started_at.get(ev["step"])
+                    dur = int((time.monotonic() - started) * 1000) if started else 0
+                    payload = {"type": "tool_result", "step": ev["step"],
+                               "tool": ev["tool"], "args": tool_args.get(ev["step"], {}),
+                               "result": ev["result"], "error": ev["error"], "duration_ms": dur}
+                elif kind == "result":
+                    final_text = ev["text"]
+                    new_native_id = ev["session_id"]
+                    if ev.get("is_error"):
+                        raise RuntimeError(final_text or "claude 返回错误")
+                    continue
+                if payload:
+                    stream_log.append_event(uid, session_id, message_id, payload)
+                    yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
             if new_native_id and new_native_id != native_id:
                 session_store.set_agent_session_id(uid, session_id, new_native_id)
-            # 逐段发 token（前端按 token 事件流式渲染；这里一次性得到全文后分块，
-            # 首字延迟略高但实现最省，claude -p 本身无逐字流）。
-            for i in range(0, len(text), 24):
-                chunk = text[i:i + 24]
-                yield f"data: {json.dumps({'type': 'token', 'content': chunk}, ensure_ascii=False)}\n\n"
-            session_store.add_message(uid, session_id, "assistant", text, model="claude")
-            yield f"data: {json.dumps({'type': 'done', 'content': text, 'model': 'claude'}, ensure_ascii=False)}\n\n"
+            if not final_text:
+                final_text = "\n\n".join(text_blocks).strip()
+            if not final_text:
+                raise RuntimeError("claude 无返回内容")
+            session_store.add_message(uid, session_id, "assistant", final_text, model="claude")
+            done = {"type": "done", "content": final_text, "model": "claude"}
+            stream_log.append_event(uid, session_id, message_id, done)
+            yield f"data: {json.dumps(done, ensure_ascii=False)}\n\n"
         except Exception as e:
             logger.exception("[claude] run failed")
             err = f"claude 调用失败: {e}"
             session_store.add_message(uid, session_id, "assistant", "❌ " + err, model="claude")
-            yield f"data: {json.dumps({'type': 'error', 'content': err}, ensure_ascii=False)}\n\n"
+            err_ev = {"type": "error", "content": err}
+            stream_log.append_event(uid, session_id, message_id, err_ev)
+            yield f"data: {json.dumps(err_ev, ensure_ascii=False)}\n\n"
+        finally:
+            stream_log.clear_running(uid, session_id, message_id, finished=True)
         yield "data: [DONE]\n\n"
 
     return StreamingResponse(

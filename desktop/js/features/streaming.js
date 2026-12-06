@@ -810,6 +810,12 @@ async function send(queuedText) {
   const _slash = _cpRaw.indexOf('/');
   const _reqProvider = _slash > 0 ? _cpRaw.slice(0, _slash) : _cpRaw;
   const _reqModel = _slash > 0 ? _cpRaw.slice(_slash + 1) : '';
+  // agent 选择以输入栏 select 的当前值为准（单一事实来源）：
+  // 切会话/页签会把 currentSessionAgent 重置为会话绑定的 agent，若用户刚选了
+  // claude 还没发消息就被切回，变量会静默丢失 —— DOM 值才是用户眼睛看到的。
+  const _agentSel = document.getElementById('composer-agent-select');
+  const reqAgent = (_agentSel && _agentSel.value) ||
+    ((typeof currentSessionAgent !== 'undefined' ? currentSessionAgent : '') || '');
 
   addUserMessage(text, attachments);
   // 推入输入历史
@@ -868,7 +874,7 @@ async function send(queuedText) {
         project_id: (typeof currentProjectId !== 'undefined' ? currentProjectId : '') || '',
         provider: _reqProvider,
         model: _reqModel,
-        agent: (typeof currentSessionAgent !== 'undefined' ? currentSessionAgent : '') || '',
+        agent: reqAgent,
       }),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);

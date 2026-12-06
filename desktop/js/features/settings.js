@@ -1044,6 +1044,49 @@ function switchSettingsTab(tabId) {
   });
 })();
 
+// ── 底部发送区 Agent 选择器（desktop-agent / claude 等已安装 CLI） ──
+// 选 agent 只影响当前会话后续请求走哪条后端（内置 agent / claude CLI），
+// 与上面的模型选择器互相独立：claude 的模型由 claude_agent.py 自行决定。
+var composerAgent = 'desktop-agent';
+
+function refreshAgentSelect() {
+  const select = document.getElementById('composer-agent-select');
+  if (!select) return;
+  // 与 session-center 的 AGENTS 同一组 id；这里只需 builtin + claude 两个，
+  // codex/hermes 后端白名单会 400，先不放进来（与 agent-center.js 拦截逻辑一致）。
+  const agents = [
+    { id: 'desktop-agent', name: 'Desktop Agent', icon: '🤖' },
+    { id: 'claude', name: 'Claude', icon: '🟠' },
+  ];
+  select.innerHTML = agents.map(a =>
+    '<option value="' + a.id + '">' + a.icon + ' ' + a.name + '</option>').join('');
+  select.value = composerAgent;
+}
+
+(function initComposerAgentSelect() {
+  const select = document.getElementById('composer-agent-select');
+  if (!select) return;
+  refreshAgentSelect();
+  // 切 agent 即改 currentSessionAgent，下一条消息的 /run/stream 就会带上；
+  // 会话已有的 agent 绑定由 sessions.js 切会话时写回 composerAgent（见 syncAgentSelect）。
+  select.addEventListener('change', function() {
+    composerAgent = this.value || 'desktop-agent';
+    if (typeof currentSessionAgent !== 'undefined') currentSessionAgent = composerAgent;
+    if (typeof showToast === 'function') {
+      showToast((composerAgent === 'claude' ? '🟠 ' : '🤖 ') +
+        (composerAgent === 'claude' ? '本会话后续消息将由 Claude 响应' : '已切回 Desktop Agent'), 'info', 2500);
+    }
+  });
+})();
+
+// 会话切换/新建后由 sessions.js / session-center.js 调用：把会话绑定的 agent 同步进选择器。
+function syncAgentSelect(agentId) {
+  composerAgent = agentId || 'desktop-agent';
+  if (typeof currentSessionAgent !== 'undefined') currentSessionAgent = composerAgent;
+  const select = document.getElementById('composer-agent-select');
+  if (select) select.value = composerAgent;
+}
+
 // ── 视觉模型切换 + 持久化 ──
 // toggleVisionModel: 切换单个模型的"视觉"标记，乐观更新 + 调后端
 // persistOrder: 集中向 POST /settings/order 提交 provider_order / model_order / vision_models

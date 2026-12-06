@@ -340,8 +340,10 @@ body[data-theme="dark"] .chat-tab:hover { background:rgba(255,255,255,.05); }
   .toolbar-spacer { flex:1; }
   #attach-btn { width:32px; height:32px; border:none; border-radius:50%; background:#e8e8ed; color:#555; font-size:20px; font-weight:300; cursor:pointer; flex-shrink:0; display:flex; align-items:center; justify-content:center; transition:background .15s; line-height:1; padding:0; }
   #attach-btn:hover { background:#ddd; color:#333; }
-  #composer-provider-select { height:32px; border:1px solid #d1d1d6; border-radius:8px; background:#fff; padding:0 24px 0 10px; font-size:13px; color:#333; cursor:pointer; outline:none; flex-shrink:0; max-width:160px; appearance:none; -webkit-appearance:none; background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23666' stroke-width='1.5'/%3E%3C/svg%3E"); background-repeat:no-repeat; background-position:right 8px center; }
-  #composer-provider-select:focus { border-color:#007aff; }
+  /* 聊天区两个下拉框（Agent / 模型）共用同一套外观；固定同宽避免随 option 文本浮动
+     （模型选择器选项长、agent 选择器短，max-width 方案下两框宽窄不一） */
+  #composer-agent-select, #composer-provider-select { width:150px; height:32px; border:1px solid #d1d1d6; border-radius:8px; background:#fff; padding:0 24px 0 10px; font-size:13px; color:#333; cursor:pointer; outline:none; flex-shrink:0; appearance:none; -webkit-appearance:none; background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23666' stroke-width='1.5'/%3E%3C/svg%3E"); background-repeat:no-repeat; background-position:right 8px center; }
+  #composer-agent-select:focus, #composer-provider-select:focus { border-color:#007aff; }
   #send { width:32px; height:32px; border:none; border-radius:50%; background:#007aff; color:#fff; cursor:pointer; flex-shrink:0; display:flex; align-items:center; justify-content:center; transition:all .15s; padding:0; }
   #send:hover { background:#0062cc; }
   #send:disabled { opacity:.45; cursor:not-allowed; }
