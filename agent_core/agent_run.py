@@ -39,6 +39,7 @@ from agent_helpers import (
     _drop_dangling_tool_call_messages, _dump_context_profile,
     _extract_steps_from_messages, _extract_usage_tokens,
     _human_content, _is_recursion_limit_error, _extract_reasoning, _message_text, _looks_truncated,
+    _memory_recall_block,
     _model_supports_vision, _normalize_messages, _recursion_limit_message, _retry_notifications_ctx,
     _sse, _strip_image_content_from_messages, _strip_think_tags, _synthesize_guard_summary,
     _synthetic_ocr_sse_steps, _split_inflight_tail,
@@ -421,15 +422,25 @@ class AgentRunMixin:
         - 否则按 (当前 user_id, scene) 取缓存；set_tools/set_workspace 时全量失效。
         - 缓存键带日期（user_id, scene, today）：system prompt 固化了「当前日期」，
           跨天后必须重建，否则模型一直认为「今天是昨天」。
+        - 缓存键带记忆版本号（today 后第 4 位）：system prompt 注入了从长期记忆
+          读取的经验/踩坑/Case，记忆写入（反思落盘、用户纠正等）会 bump 版本号，
+          版本变化时当天内也重建，让新经验立即生效而非隔天才注入。
         """
         if model_override or provider_override:
             return self._create_graph(model_override, provider_override, scene=scene)
         today = datetime.now().astimezone().date().isoformat()
-        key = (self._user_id, scene, today)
+        try:
+            from memory.local_memory import get_memory
+            mem_version = get_memory(self._user_id).version
+        except Exception:
+            mem_version = 0  # 记忆不可用时退化为仅按天缓存
+        key = (self._user_id, scene, today, mem_version)
         g = self._graphs.get(key)
         if g is None:
-            # 顺手清掉其他日期的过期图，避免缓存 dict 无限增长
-            stale = [k for k in self._graphs if len(k) == 3 and k[2] != today]
+            # 顺手清掉同用户/场景的其他过期图（旧日期或旧记忆版本），避免缓存 dict 无限增长
+            stale = [k for k in self._graphs
+                     if len(k) == 4 and k[:2] == (self._user_id, scene)
+                     and (k[2] != today or k[3] != mem_version)]
             for k in stale:
                 self._graphs.pop(k, None)
             g = self._create_graph(scene=scene)
@@ -490,6 +501,12 @@ class AgentRunMixin:
                     "[场景注入] tid=%s 命中场景: %s",
                     tid, scene,
                 )
+
+        # ── 查询时记忆自动召回：按当轮消息检索相关长期记忆注入（失败/无命中静默跳过）──
+        _recall_block = _memory_recall_block(message, self._user_id)
+        if _recall_block:
+            input_messages.insert(0, SystemMessage(content=_recall_block))
+            logger.info("[记忆召回] tid=%s 注入相关长期记忆 %d 字", tid, len(_recall_block))
 
         logger.info(
             "[run] 开始: tid=%s, thread_key=%s, provider=%s, model=%s, message_len=%d",
@@ -758,6 +775,12 @@ class AgentRunMixin:
                     "[场景注入] tid=%s 命中场景: %s",
                     tid, scene,
                 )
+
+        # ── 查询时记忆自动召回：按当轮消息检索相关长期记忆注入（失败/无命中静默跳过）──
+        _recall_block = _memory_recall_block(message, self._user_id)
+        if _recall_block:
+            input_messages.insert(0, SystemMessage(content=_recall_block))
+            logger.info("[记忆召回] tid=%s 注入相关长期记忆 %d 字", tid, len(_recall_block))
 
         # ── 按需注入命中的技能完整指令（命中触发，避免把全部技能塞进 system prompt）──
         # system prompt 里只放精简目录（name+描述+触发词）；当用户输入命中某技能触发词/名称时，

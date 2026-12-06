@@ -13,7 +13,7 @@ import user_manager
 from api.deps import _get_current_user, _workspace_for_user
 from tools import file_tools, browser_tools, shell_tools, git_tools, database_tool
 from skills.registry import get_registry
-from memory.local_memory import get_memory
+from memory.local_memory import get_memory, set_current_project
 from logger import get_logger
 
 logger = get_logger(__name__)
@@ -229,6 +229,10 @@ def _apply_session_workspace(uid: str, session_id: str, project_id: str = ""):
         dp = session_store.get_project_workspace(uid, project_id)
         if dp:
             ws = dp
+    # 同步项目上下文给记忆模块：remember 写入自动附带 project 标记，
+    # recall_memory / 查询时自动召回按它过滤，实现「按项目精准命中」。
+    # 每次请求都重设（ContextVar 随请求隔离；project_id 为空时也清空，防串项目）。
+    set_current_project(project_id)
     # 2/3. 回退到会话/项目解析
     if not ws:
         ws = session_store.get_session_workspace(uid, session_id)

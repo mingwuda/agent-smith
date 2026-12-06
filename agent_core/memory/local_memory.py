@@ -17,6 +17,19 @@ from memory.fts_index import FtsIndex
 
 LEGACY_MEMORY_DIR = Path.home() / ".desktop_agent" / "memory"
 _current_user: ContextVar[str] = ContextVar("memory_current_user", default="default")
+# 当前请求所属项目 id（ContextVar：随请求隔离）。由服务层在处理请求时设置
+# （_apply_session_workspace），remember 写入时自动附带，recall/自动召回时
+# 用于 search_scoped 的 project 过滤——让「按项目精准命中」真正可用。
+_current_project: ContextVar[str] = ContextVar("memory_current_project", default="")
+
+
+def set_current_project(project_id: str):
+    """设置当前请求上下文中的项目 id。供服务层处理请求时调用。"""
+    _current_project.set(str(project_id or ""))
+
+
+def get_current_project() -> str:
+    return _current_project.get() or ""
 
 # 新格式包装键（用双下划线避免与用户自定义 dict 值冲突）
 _K_VALUE = "__value__"
@@ -112,6 +125,10 @@ class LocalMemory:
         self._meta: dict[str, dict] = {}  # key -> {created_at, updated_at, expires_at}
         self._fts: Optional[FtsIndex] = None
         self._fts_dirty = True  # 初始索引未建，视为脏；set/delete/expire 后置脏
+        # 经验版本号：任何写入（set/delete/过期清理）都自增。
+        # 供上游缓存（如 agent graph 按 (user, scene, today) 分键）感知记忆变化，
+        # 让白天新学到的经验当天就能重建进 system prompt，而不必等到跨天。
+        self.version = 0
         # 多实例新鲜度：脏标记只在实例内存中，另一实例/外部进程写入后本实例看不到。
         # 用目录 mtime 兜底：任何 *.json 写入都会更新目录 mtime（含外部直接写文件）。
         self._fts_dir_mtime = self._dir_mtime()
@@ -186,6 +203,7 @@ class LocalMemory:
                 removed = True
         if removed:
             self._fts_dirty = True
+            self.version += 1
 
     # ---------- 读写 ----------
 
@@ -219,6 +237,9 @@ class LocalMemory:
         }
         if not same:
             self._fts_dirty = True
+        # 新建/内容变化都视为记忆库演化（相同值覆盖只刷 meta，不影响注入内容）
+        if not same or not existed:
+            self.version += 1
         self._save(key)
         for _prefix in _EVOLUTION_PREFIXES:
             if key.startswith(_prefix):
@@ -266,10 +287,12 @@ class LocalMemory:
         if key in self._cache:
             del self._cache[key]
             self._fts_dirty = True
+            self.version += 1
         self._meta.pop(key, None)
         f = self.data_dir / f"{key}.json"
         if f.exists():
             f.unlink()
+            self.version += 1
         # P2-10：同步清理 Markdown 镜像，避免删除后残留孤儿 .md
         md = self.data_dir / f"{key}.md"
         if md.exists():
@@ -391,6 +414,11 @@ class LocalMemory:
         过滤在内存缓存上做（缓存内容含 scope 字段），再投放极短的线性扫描打分；
         由于先缩后搜，命中噪声远低于全库搜索。返回格式与 search() 一致。
 
+        project 过滤语义（P0 修正）：project 匹配 value.project == project **或
+        value 无 project 标记（全局记忆）**——按项目检索时应同时召回该项目的
+        专属记忆与全局通用记忆，而非只看带标记的。若只要项目专属记忆，调用方
+        自行在结果里区分。session 过滤仍要求精确匹配。
+
         语义增强（P0-2）与 search() 对齐：min_score 过滤弱相关，extra_terms 同义扩展。
         exclude_archive：排除压缩归档（_ctx_old_），语义同 search()，默认排除。
         """
@@ -405,10 +433,15 @@ class LocalMemory:
             if track is not None and _track_for_key(key) != track:
                 continue
             if any(dim is not None for dim in (project, session)) and isinstance(value, dict):
-                if project is not None and str(value.get("project", "")) != str(project):
-                    continue
-                if session is not None and str(value.get("session", "")) != str(session):
-                    continue
+                if project is not None:
+                    # 项目记忆（带标记且匹配）或全局记忆（无 project 标记）都算命中
+                    vp = value.get("project")
+                    if vp is not None and str(vp) != str(project):
+                        continue
+                if session is not None:
+                    vs = value.get("session")
+                    if vs is None or str(vs) != str(session):
+                        continue
             candidates.append(key)
         if not candidates:
             return "该维度下暂无匹配的记忆"

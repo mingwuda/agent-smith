@@ -34,7 +34,7 @@ from memory.local_memory import set_current_user
 from monitoring.usage_tracker import get_tracker, UsageTracker
 from network_resolver import configure_host_resolution
 from skills.registry import get_registry, SkillRegistry
-__all__ = ['logger', '_extract_tool_name', '_extract_tool_args', '_truncate', '_sse', '_tool_signature', '_tool_call_label', '_loop_guard_message', '_SCENE_PROMPTS', '_detect_scene', '_get_nested', '_extract_usage_tokens', '_message_text', '_normalize_messages', '_dump_context_profile', '_is_recursion_limit_error', '_recursion_limit_message', '_synthesize_guard_summary', '_connection_diagnostic', '_human_content', '_synthetic_ocr_sse_steps', '_SCREENSHOT_URL_RE', '_strip_screenshot_urls_from_text', '_strip_image_content_from_message', '_strip_image_content_from_messages', '_tool_call_ids', '_tool_message_id', '_drop_dangling_tool_call_messages', '_split_inflight_tail', '_recent_round_user_indexes', 'session_messages_to_langchain', 'compact_history_messages', '_extract_steps_from_messages', '_truncate_args', '_on_llm_idle_retry', '_astream_with_idle_timeout', 'RetryableLLM', 'is_rate_limit_error', 'llm_waiting', '_mark_llm_wait', '_llm_wait_ctx', 'op_busy', 'OpBusy', '_op_busy_ctx', 'resolve_outer_idle_timeout']
+__all__ = ['logger', '_extract_tool_name', '_extract_tool_args', '_truncate', '_sse', '_tool_signature', '_tool_call_label', '_loop_guard_message', '_SCENE_PROMPTS', '_detect_scene', '_get_nested', '_extract_usage_tokens', '_message_text', '_normalize_messages', '_dump_context_profile', '_is_recursion_limit_error', '_recursion_limit_message', '_synthesize_guard_summary', '_connection_diagnostic', '_human_content', '_synthetic_ocr_sse_steps', '_SCREENSHOT_URL_RE', '_strip_screenshot_urls_from_text', '_strip_image_content_from_message', '_strip_image_content_from_messages', '_tool_call_ids', '_tool_message_id', '_drop_dangling_tool_call_messages', '_split_inflight_tail', '_recent_round_user_indexes', 'session_messages_to_langchain', 'compact_history_messages', '_extract_steps_from_messages', '_truncate_args', '_on_llm_idle_retry', '_astream_with_idle_timeout', 'RetryableLLM', 'is_rate_limit_error', 'llm_waiting', '_mark_llm_wait', '_llm_wait_ctx', 'op_busy', 'OpBusy', '_op_busy_ctx', 'resolve_outer_idle_timeout', '_memory_recall_block']
 
 
 """桌面 AI 智能体核心"""
@@ -146,6 +146,48 @@ _SCENE_PROMPTS = {
         "- 涉及统计/趋势/对比时，先确认口径和样本范围。"
     ),
 }
+
+
+# ── 查询时记忆自动召回（query-time recall）────────────────────────────────
+# 此前记忆只有两条通路：system prompt 静态注入 top-5（与当轮 query 无关）+
+# recall_memory 被动工具（模型想起来才调）。本函数补第三条：每轮入口用当前
+# user message 做相关性检索，把命中的长期记忆注入当轮上下文，让「该想起来的
+# 经验」无需模型主动查询也能到场。检索失败/无命中一律返回 None，绝不阻断主流程。
+_MEMORY_RECALL_MAX_CHARS = 600
+_MEMORY_RECALL_MIN_SCORE = 30  # 过滤仅因子串偶然重合命中的弱相关项
+
+
+def _memory_recall_block(message: str, user_id: str = "") -> Optional[str]:
+    """按当轮用户消息自动召回相关长期记忆，返回可注入的文本块或 None。
+
+    - 只召回经验/踩坑/Case 等真实记忆（exclude_archive=True 排除压缩归档暂存）；
+    - 当前请求带项目上下文时走 search_scoped（项目内 + 全局记忆优先，见 search_scoped）；
+    - min_score=30 过滤弱相关（key 前缀命中 40+、value 包含 30+ 才能通过）；
+    - 总长截断，避免长记忆刷爆当轮上下文；
+    - 任何异常静默返回 None（记忆是增强，不是依赖）。
+    """
+    text = (message or "").strip()
+    if len(text) < 4:
+        return None  # 过短消息（寒暄/单字指令）没有可检索的语义
+    try:
+        from memory.local_memory import get_current_project, get_memory
+        mem = get_memory(user_id) if user_id else get_memory()
+        project = get_current_project()
+        if project:
+            result = mem.search_scoped(
+                text, project=project, min_score=_MEMORY_RECALL_MIN_SCORE,
+                exclude_archive=True)
+        else:
+            result = mem.search(text, min_score=_MEMORY_RECALL_MIN_SCORE, exclude_archive=True)
+        if not result or result.startswith(("未找到包含", "该维度下")):
+            return None
+        block = result[:_MEMORY_RECALL_MAX_CHARS]
+        return (
+            "## 相关长期记忆（按本轮消息自动召回，可能与当前任务相关）\n"
+            + block
+        )
+    except Exception:
+        return None
 
 
 # ── 场景化工具过滤（借鉴 Claude Code「最小可行工具集」原则）────────────────
