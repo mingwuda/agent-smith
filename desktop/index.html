@@ -24,6 +24,58 @@
 
 <div id="sidebar-overlay"></div>
 
+<!-- 左侧窄图标栏（借鉴 ekko studio）：切换会话中心 / 各功能面板 -->
+<div id="icon-rail">
+  <div class="ir-avatar" onclick="toggleUserMenu(event)" title="用户菜单"><span id="ir-avatar-text">?</span></div>
+  <div id="user-menu" class="user-menu-dropdown">
+        <div class="user-menu-header">
+          <span id="user-menu-name"></span>
+        </div>
+        <div class="user-menu-item" id="settings-menu-item" style="display:none;" onclick="openSettings()">
+          <span class="umi-icon">⚙️</span>
+          <span data-i18n="settingsButton">设置</span>
+        </div>
+        <div class="user-menu-item" onclick="openMemory()">
+          <span class="umi-icon">🧠</span>
+          <span data-i18n="memoryButton">记忆</span>
+        </div>
+        <div class="user-menu-item" onclick="openChangePassword()">
+          <span class="umi-icon">🔑</span>
+          <span data-i18n="changePassword">修改密码</span>
+        </div>
+        <div class="user-menu-item" onclick="openWechatBot()">
+          <span class="umi-icon">🤖</span>
+          <span data-i18n="wechatBot">微信 Bot</span>
+        </div>
+        <div class="user-menu-item" onclick="switchLanguage()">
+          <span class="umi-icon">🌐</span>
+          <span id="user-menu-lang"></span>
+        </div>
+        <div class="user-menu-divider"></div>
+        <div class="user-menu-item" onclick="logout()">
+          <span class="umi-icon">👋</span>
+          <span data-i18n="logoutButton">登出</span>
+        </div>
+      </div>
+
+  <div class="ir-items">
+    <button class="ir-btn active" data-view="center" onclick="IconRail.go('center')" title="会话中心" data-i18n-title="irChat">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9.1 9.1 0 0 1-3.9-.9L3 21l1.9-4.8A8.4 8.4 0 0 1 3 11.5 8.5 8.5 0 0 1 12 3a8.5 8.5 0 0 1 9 8.5z"/></svg>
+    </button>
+    <button class="ir-btn" data-view="workspace" onclick="IconRail.go('workspace')" title="工作区" data-i18n-title="irWorkspace">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+    </button>
+    <button class="ir-btn" data-view="agent" onclick="IconRail.go('agent')" title="Agent" data-i18n-title="irAgent">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M9 4h6"/><circle cx="9" cy="14" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="14" r="1.2" fill="currentColor" stroke="none"/><path d="M9 17h6"/></svg>
+    </button>
+  </div>
+  <div class="ir-bottom">
+    <button class="ir-btn" data-view="settings" onclick="IconRail.go('settings')" title="设置" data-i18n-title="irSettings">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></svg>
+    </button>
+  </div>
+</div>
+
 <!-- 侧边栏 -->
 <div id="sidebar">
   <!-- 工作区头部 -->
@@ -191,7 +243,35 @@
 
 <!-- 主区域 -->
 <div id="main">
+
+<!-- 会话中心（借鉴 ekko studio）：按时间分组的会话卡片列表，点卡片进聊天页签 -->
+<div id="session-center" class="session-center">
+  <div class="sc-toolbar">
+    <div class="sc-title" data-i18n="scTitle">会话中心</div>
+    <div class="sc-tools">
+      <input id="sc-search" class="sc-search" type="text" data-i18n-placeholder="scSearch" placeholder="搜索会话..." oninput="SessionCenter.render()" />
+      <button class="sc-btn" onclick="SessionCenter.newChat()" title="新建会话" data-i18n-title="scNew">＋</button>
+      <button class="sc-btn" onclick="SessionCenter.render()" title="刷新" data-i18n-title="scRefresh">⟳</button>
+    </div>
+  </div>
+  <div id="sc-body" class="sc-body">
+    <div class="sc-loading" data-i18n="loading">加载中...</div>
+  </div>
+</div>
   <!-- 聊天区（默认全宽） -->
+<!-- Agent 管理（借鉴 ekko studio）：内置/已安装/未安装 agent 卡片网格 -->
+<div id="agent-center" class="agent-center">
+  <div class="sc-toolbar">
+    <div class="sc-title" data-i18n="acTitle">Agent 管理</div>
+    <div class="sc-tools">
+      <button class="sc-btn wide" onclick="AgentCenter.refresh()" title="刷新" data-i18n-title="acRefresh">⟳</button>
+      <button class="sc-btn wide" onclick="AgentCenter.askAI()" title="询问 AI" data-i18n-title="acAskAI">✦</button>
+    </div>
+  </div>
+  <div id="ac-body" class="sc-body">
+    <div class="sc-loading" data-i18n="loading">加载中...</div>
+  </div>
+</div>
   <div id="chat-area" class="chat-area">
   <div id="header">
     <div class="left">
@@ -213,39 +293,7 @@
         <div id="mcp-list"></div>
         <div id="mcp-empty" class="mcp-empty" data-i18n="mcpNoServer">未配置 MCP Server</div>
       </div>
-      <div id="user-avatar" onclick="toggleUserMenu(event)">
-        <span id="avatar-text"></span>
-      </div>
-      <div id="user-menu" class="user-menu-dropdown">
-        <div class="user-menu-header">
-          <span id="user-menu-name"></span>
-        </div>
-        <div class="user-menu-item" id="settings-menu-item" style="display:none;" onclick="openSettings()">
-          <span class="umi-icon">⚙️</span>
-          <span data-i18n="settingsButton">设置</span>
-        </div>
-        <div class="user-menu-item" onclick="openMemory()">
-          <span class="umi-icon">🧠</span>
-          <span data-i18n="memoryButton">记忆</span>
-        </div>
-        <div class="user-menu-item" onclick="openChangePassword()">
-          <span class="umi-icon">🔑</span>
-          <span data-i18n="changePassword">修改密码</span>
-        </div>
-        <div class="user-menu-item" onclick="openWechatBot()">
-          <span class="umi-icon">🤖</span>
-          <span data-i18n="wechatBot">微信 Bot</span>
-        </div>
-        <div class="user-menu-item" onclick="switchLanguage()">
-          <span class="umi-icon">🌐</span>
-          <span id="user-menu-lang"></span>
-        </div>
-        <div class="user-menu-divider"></div>
-        <div class="user-menu-item" onclick="logout()">
-          <span class="umi-icon">👋</span>
-          <span data-i18n="logoutButton">登出</span>
-        </div>
-      </div>
+      
       <!-- 右侧工作台收缩开关：文件 / 更改 / 终端 / 浏览器 -->
       <button class="workbench-toggle" id="workbench-toggle" onclick="Workbench.toggle()" data-i18n-title="wbToggleWorkbench" title="展开/收起工作台" aria-label="展开/收起工作台" aria-expanded="false" aria-controls="workbench-dock">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
@@ -876,6 +924,8 @@
   <script src="/static/js/features/sessions.js"></script>
   <script src="/static/js/features/file-preview.js"></script>
   <script src="/static/js/features/workspace.js"></script>
+    <script src="/static/js/features/session-center.js"></script>
+    <script src="/static/js/features/agent-center.js"></script>
   <script src="/static/js/features/cron.js"></script>
   <script src="/static/js/features/browser-live.js"></script>
   <script src="/static/js/features/settings.js"></script>

@@ -82,4 +82,6 @@ setInterval(loadSessions, 60000);
     addMessage('cd agent_core\npython main.py', 'system');
     addMessage(t('refreshAfterStart'), 'system');
   }
+  // ponytail: 默认落在会话中心（ekko 风格），页签在后台已还原好，点卡片/图标即进聊天。
+  if (typeof IconRail !== 'undefined') IconRail.go('center');
 })();

@@ -390,6 +390,7 @@ function renderProviderOrderList(data) {
     const row = document.createElement('div');
     row.className = 'vision-model-row provider-order-row' + (isActive ? ' is-active' : '');
     row.dataset.index = idx;
+    row.setAttribute('draggable', 'true');  // 缺了它 HTML5 原生 DnD 的 dragstart 不触发，厂商列表拖不动
 
     // 拖拽手柄
     const handle = document.createElement('span');

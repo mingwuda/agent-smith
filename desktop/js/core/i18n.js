@@ -299,6 +299,26 @@ const I18N = {
     newSessionInProject: '新建会话',
     newStandaloneSession: '新建独立会话',
     unassignedSessions: '其他会话',
+    irChat: '会话中心',
+    irWorkspace: '工作区',
+    irAgent: 'Agent',
+    irSettings: '设置',
+    scTitle: '会话中心',
+    scSearch: '搜索会话...',
+    scNew: '新建会话',
+    scRefresh: '刷新',
+    scToday: '今天', scYesterday: '昨天', scLast7: '最近 7 天', scLast30: '最近 30 天',
+    scOlder: '更早', scUnsorted: '未分类',
+    scCurrentWorkspace: '当前工作区', scCurrentAgent: '当前工作区的 agent',
+    scCurrentSub: '打开/新建当前工作区的单聊会话', scSingle: '单聊',
+    scNoMatch: '没有匹配的会话', scEmpty: '暂无会话，点击右上角 ＋ 新建',
+    scMsgCount: '{count} 条消息', scOpened: ' · 已打开', scUser: '用户',
+    acTitle: 'Agent 管理', acRefresh: '刷新', acAskAI: '询问 AI',
+    acSettings: '设置', acView: '查看', acInstall: '一键安装', acDelete: '删除',
+    acUpdateTo: '更新到 {v}', acAutoUpdate: '自动更新',
+    acInstallHint: '可由 Studio 安装、检查更新和删除。',
+    acPending: '{name} · {act}（即将支持）',
+    builtin: '内置', installed: '已安装', missing: '未安装',
     projectNamePrompt: '项目名称：',
     projectDirPrompt: '项目目录路径（留空则使用默认工作区）：',
     newProjectTitle: '新建项目',
@@ -623,6 +643,26 @@ const I18N = {
     newSessionInProject: 'New session',
     newStandaloneSession: 'New standalone session',
     unassignedSessions: 'Other sessions',
+    irChat: 'Chats',
+    irWorkspace: 'Workspace',
+    irAgent: 'Agent',
+    irSettings: 'Settings',
+    scTitle: 'Chats',
+    scSearch: 'Search chats...',
+    scNew: 'New chat',
+    scRefresh: 'Refresh',
+    scToday: 'Today', scYesterday: 'Yesterday', scLast7: 'Last 7 days', scLast30: 'Last 30 days',
+    scOlder: 'Older', scUnsorted: 'Unsorted',
+    scCurrentWorkspace: 'Current workspace', scCurrentAgent: 'Agent of current workspace',
+    scCurrentSub: 'Open/create a chat for the current workspace', scSingle: 'Direct chat',
+    scNoMatch: 'No matching chats', scEmpty: 'No chats yet — click ＋ to create one',
+    scMsgCount: '{count} messages', scOpened: ' · opened', scUser: 'User',
+    acTitle: 'Agent Management', acRefresh: 'Refresh', acAskAI: 'Ask AI',
+    acSettings: 'Settings', acView: 'View', acInstall: 'Install', acDelete: 'Delete',
+    acUpdateTo: 'Update to {v}', acAutoUpdate: 'Auto update',
+    acInstallHint: 'Install, check updates and remove via Studio.',
+    acPending: '{name} · {act} (coming soon)',
+    builtin: 'Built-in', installed: 'Installed', missing: 'Not installed',
     projectNamePrompt: 'Project name:',
     projectDirPrompt: 'Project directory (leave empty for default workspace):',
     newProjectTitle: 'New Project',
@@ -702,6 +742,9 @@ function switchLanguage() {
   } else {
     renderSessionList(sessionsCache, currentSessionId);
   }
+  // 会话中心/Agent 管理的分组名/卡片文案是 t() 动态渲染的，切语言后必须重绘
+  if (typeof SessionCenter !== 'undefined') SessionCenter.render();
+  if (typeof AgentCenter !== 'undefined') AgentCenter.render();
   refreshSkills();
   checkHealth();
 }

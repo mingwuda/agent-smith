@@ -26,6 +26,14 @@
     .modal { width:95vw; padding:16px; }
     .msg.bot pre { font-size:12px; padding:8px; }
     .steps-container { max-width:98%; }
+    /* 会话中心：小屏搜索框伸缩 + 卡片单列，避免溢出 */
+    #icon-rail { width:48px; flex-basis:48px; }
+    #icon-rail .ir-btn { width:36px; height:36px; }
+    .sc-toolbar { padding:10px 12px; gap:8px; }
+    .sc-title { font-size:17px; }
+    .sc-search { width:auto; flex:1; min-width:0; }
+    .sc-body { padding:12px 12px 30px; }
+    .sc-grid { grid-template-columns:1fr; }
   }
   @media (min-width: 769px) {
     #sidebar.collapsed { width:0; overflow:hidden; border-right:none; padding:0; min-width:0; }

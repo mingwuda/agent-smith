@@ -19,16 +19,15 @@ async function loadCurrentUser() {
     document.getElementById('settings-modal').classList.remove('active');
   }
   // 更新用户头像
-  const avatarText = document.getElementById('avatar-text');
+  const avatarText = document.getElementById('ir-avatar-text');
   const userName = document.getElementById('user-menu-name');
   if (currentUser) {
     const display = currentUser.name || currentUser.id || '?';
-    avatarText.textContent = display.charAt(0).toUpperCase();
-    avatarText.title = display;
-    userName.textContent = display;
+    if (avatarText) { avatarText.textContent = display.charAt(0).toUpperCase(); avatarText.title = display; }
+    if (userName) userName.textContent = display;
   } else {
-    avatarText.textContent = '?';
-    userName.textContent = '?';
+    if (avatarText) avatarText.textContent = '?';
+    if (userName) userName.textContent = '?';
   }
   return currentUser;
 }
@@ -49,7 +48,7 @@ function toggleUserMenu(event) {
 }
 // 点击其他地方关闭
 document.addEventListener('click', function(e) {
-  if (!e.target.closest('#user-avatar') && !e.target.closest('#user-menu')) {
+  if (!e.target.closest('.ir-avatar') && !e.target.closest('#user-menu')) {
     closeUserMenu();
   }
 });

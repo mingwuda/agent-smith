@@ -81,17 +81,20 @@ class UpdateUserRoleRequest(BaseModel):
 
 @router.get("/")
 def serve_ui():
-    """提供桌面 UI（每次从磁盘读取 index.html，便于开发时热更新，无需重启后端）"""
-    from app_state import get_ui_dir, get_html_content
+    """提供桌面 UI：每次读磁盘并重算脚本哈希，保证 HTML 与 JS 版本一致。
+
+    ponytail: 曾在启动时缓存版本化 HTML，前后端热更新期间 HTML 里的 ?v= 仍是旧值，
+    而 StaticFiles 按路径返回新 JS，导致 JS 访问的 DOM id 与页面不匹配（头像 null）。
+    每次重算读 ~30 个小文件哈希，页面加载频率下成本可忽略；缓存换来的版本错位不值。
+    """
+    from app_state import get_ui_dir
     ui_dir = get_ui_dir()
     ui_index = (ui_dir / "index.html") if ui_dir else None
-    content = get_html_content()
-    # 优先用 main.py 启动时算好的版本化 HTML（script 带内容哈希，根治长驻标签页跑旧 JS）。
-    # 仅当内存副本缺失（如未走 main.py 启动）时才回退到磁盘直读；磁盘直读始终可用，
-    # 但会因无版本号而让浏览器缓存旧脚本，故不作为首选。
-    if not content and ui_index is not None and ui_index.exists():
+    content = None
+    if ui_index is not None and ui_index.exists():
         try:
-            content = ui_index.read_text(encoding="utf-8")
+            from agent_core.ui_versioning import versioned_html
+            content = versioned_html(ui_index.read_text(encoding="utf-8"), ui_dir)
         except OSError:
             pass
     if content:

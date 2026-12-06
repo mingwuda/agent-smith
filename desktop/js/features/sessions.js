@@ -60,6 +60,10 @@ async function loadSessions() {
     }
     // 重建列表后，依据各会话 runtime 状态恢复「正在执行」指示器
     updateRunIndicators();
+    // 会话中心（ekko 风格卡片列表）跟随会话数据刷新
+    if (typeof SessionCenter !== 'undefined' && !document.body.classList.contains('view-chat')) {
+      SessionCenter.render();
+    }
   } catch {}
 }
 
