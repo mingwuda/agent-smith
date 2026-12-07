@@ -908,6 +908,8 @@ body[data-theme="dark"] .chat-tab:hover { background:rgba(255,255,255,.05); }
     background: #1c1c1e; color: #fff; box-shadow: 0 4px 16px rgba(0,0,0,.18);
     opacity: 0; transform: translateY(12px); transition: all .25s ease;
     max-width: 360px; pointer-events: auto;
+    /* 同步失败提示带「处置建议」第二行，需要 \n 生效 */
+    white-space: pre-line; line-height: 1.5;
   }
   .toast.show { opacity: 1; transform: translateY(0); }
   .toast.success { background: #30d158; color: #fff; }

@@ -96,6 +96,14 @@ _COMPACTION_LLM_TEMPLATE = (
 _REFLECTION_INTERVAL = 12      # 每 N 次工具调用触发一次自检（原 8）
 _REFLECTION_TIMEOUT = 5.0      # 单次反思硬超时（秒），超时静默放行
 
+# 压缩摘要增强（_llm_enhance_summary）的硬超时。
+# _build_llm 带 timeout=api_timeout_seconds(120) + max_retries=api_max_retries(3)，
+# 即 openai SDK 自身会串行重试 4 次 → 单次调用最坏挂 480s。实测远程 4 次
+# 「模型响应超时（390 秒）」全部是这条路：这 480s 内图零事件、外层看门狗看不见
+# （它跑在消费端，心跳协程拿不到执行机会），结束时旧账瞬间把整轮判死(final_len=0)。
+# 本调用只是压缩的锦上添花（失败即回退规则摘要），不值得占住整轮，故设短硬超时。
+_COMPACTION_ENHANCE_TIMEOUT = 60.0
+
 
 class AgentRunMixin:
     async def _llm_enhance_summary(self, rules_summary: str, model_override: str = "",
@@ -108,9 +116,14 @@ class AgentRunMixin:
         text = (rules_summary or "").strip()
         if not text:
             return ""
+        started_at = time.time()
         try:
             llm = self._build_llm(model_override, provider_override)
-            resp = await llm.ainvoke([HumanMessage(content=_COMPACTION_LLM_TEMPLATE.format(summary=text))])
+            # wait_for 取消的是整个 ainvoke（含 SDK 内部的串行重试），所以这是真正的墙钟上限
+            resp = await asyncio.wait_for(
+                llm.ainvoke([HumanMessage(content=_COMPACTION_LLM_TEMPLATE.format(summary=text))]),
+                timeout=_COMPACTION_ENHANCE_TIMEOUT,
+            )
             content = getattr(resp, "content", "")
             if isinstance(content, list):
                 content = "".join(
@@ -119,7 +132,10 @@ class AgentRunMixin:
             content = (content or "").strip()
             return content
         except Exception:
-            logger.warning("[压缩] LLM 摘要增强调用失败，回退规则摘要", exc_info=True)
+            logger.warning(
+                "[压缩] LLM 摘要增强调用失败（耗时 %.1fs，上限 %.0fs），回退规则摘要",
+                time.time() - started_at, _COMPACTION_ENHANCE_TIMEOUT, exc_info=True,
+            )
             return ""
 
     async def _maybe_llm_enhance(self, compacted, report, model_override, provider_override):

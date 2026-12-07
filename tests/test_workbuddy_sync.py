@@ -41,7 +41,7 @@ def _write_token_file(tmp_path: Path, exp: float) -> str:
 # ---------- read_token_info ----------
 
 def test_read_token_info_valid(tmp_path, monkeypatch):
-    monkeypatch.setattr(wbs, "WB_TOKEN_FILE", _write_token_file(tmp_path, time.time() + 86400 * 10))
+    monkeypatch.setenv("WB_TOKEN_FILE", _write_token_file(tmp_path, time.time() + 86400 * 10))
     info = wbs.read_token_info()
     assert info["exists"] is True
     assert info["expired"] is False
@@ -50,7 +50,7 @@ def test_read_token_info_valid(tmp_path, monkeypatch):
 
 
 def test_read_token_info_expired(tmp_path, monkeypatch):
-    monkeypatch.setattr(wbs, "WB_TOKEN_FILE", _write_token_file(tmp_path, time.time() - 100))
+    monkeypatch.setenv("WB_TOKEN_FILE", _write_token_file(tmp_path, time.time() - 100))
     info = wbs.read_token_info()
     assert info["exists"] is True
     assert info["expired"] is True
@@ -58,18 +58,165 @@ def test_read_token_info_expired(tmp_path, monkeypatch):
 
 
 def test_read_token_info_missing(tmp_path, monkeypatch):
-    monkeypatch.setattr(wbs, "WB_TOKEN_FILE", str(tmp_path / "nope.json"))
+    monkeypatch.setenv("WB_TOKEN_FILE", str(tmp_path / "nope.json"))
     info = wbs.read_token_info()
-    assert info == {"exists": False, "uid": None, "days_left": None, "expired": True}
+    assert info["exists"] is False
+    assert info["expired"] is True
+    assert info["uid"] is None
 
 
 def test_read_token_info_broken_json(tmp_path, monkeypatch):
     p = tmp_path / "bad.json"
     p.write_text("not-json", encoding="utf-8")
-    monkeypatch.setattr(wbs, "WB_TOKEN_FILE", str(p))
+    monkeypatch.setenv("WB_TOKEN_FILE", str(p))
     info = wbs.read_token_info()
-    assert info["exists"] is True
-    assert info["expired"] is True  # 解析失败视为不可用
+    assert info["exists"] is False  # 无可用 accessToken → 视为不存在
+    assert info["expired"] is True
+
+
+# ---------- 凭据来源选择（B3 回归：只认快照导致插件刷新后仍用旧 token → 上游 401） ----------
+# 本机实测现状：dsh 插件持续刷新 ~/.dsh/workbuddy-vault/cn/*.json（明文），
+# 而 ~/workbuddy-tokens/workbuddy-cn-tokens.json 是一次性导出、不会自动更新。
+# 只认后者会让 shim 在插件已刷到新 token 后仍用旧 token，表现为：
+# 本地 JWT exp 未到（"还剩 13.7 天"）但上游 401，排障方向完全跑偏。
+
+def _write_snapshot(p: Path, exp: float, uid: str = "u1") -> Path:
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(
+        json.dumps({"accounts": [{"uid": uid, "accessToken": _make_jwt(exp)}]}),
+        encoding="utf-8",
+    )
+    return p
+
+
+def _write_vault(p: Path, exp: float, uid: str = "u1", account_id: str = "acct1") -> Path:
+    """vault 形态：auth.accessToken + account.uid（与快照的 accounts[0] 结构不同）。"""
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(
+        json.dumps({
+            "version": 1,
+            "accountId": account_id,
+            "auth": {"accessToken": _make_jwt(exp), "domain": "www.workbuddy.cn"},
+            "account": {"uid": uid},
+        }),
+        encoding="utf-8",
+    )
+    return p
+
+
+def test_cred_normalize_snapshot_shape(tmp_path, monkeypatch):
+    """快照形态能被归一成统一结构。"""
+    from importlib import reload
+
+    import workbuddy_cred as wc
+
+    snap = _write_snapshot(tmp_path / "snap.json", time.time() + 86400 * 10)
+    cred = wc._normalize(json.loads(snap.read_text(encoding="utf-8")))
+    assert cred == {"accessToken": cred["accessToken"], "uid": "u1", "domain": "www.workbuddy.cn"}
+    assert cred["accessToken"]
+
+
+def test_cred_normalize_vault_shape(tmp_path):
+    """vault 形态（auth/account 嵌套）能被归一成统一结构。"""
+    import workbuddy_cred as wc
+
+    v = _write_vault(tmp_path / "v.json", time.time() + 86400 * 10, account_id="acct9")
+    cred = wc._normalize(json.loads(v.read_text(encoding="utf-8")))
+    assert cred["uid"] == "u1"
+    assert cred["accessToken"]
+
+
+def test_cred_normalize_rejects_unusable():
+    """没有 accessToken 的形态一律返回 None（而不是抛错）。"""
+    import workbuddy_cred as wc
+
+    assert wc._normalize({}) is None
+    assert wc._normalize({"accounts": []}) is None
+    assert wc._normalize({"auth": {"accessToken": ""}}) is None
+
+
+def test_cred_prefers_vault_over_snapshot(tmp_path, monkeypatch):
+    """核心回归：vault 与快照同时存在时，必须选 vault（它是持续刷新的那份）。"""
+    import workbuddy_cred as wc
+
+    vault_dir = tmp_path / "vault"
+    v = _write_vault(vault_dir / "acct1.json", time.time() + 86400 * 28)
+    snap = _write_snapshot(tmp_path / "snap.json", time.time() + 86400 * 13)
+    monkeypatch.setattr(wc, "_VAULT_DIR", vault_dir)
+    monkeypatch.setattr(wc, "_SNAPSHOT_CANDIDATES", (snap,))
+    monkeypatch.delenv("WB_TOKEN_FILE", raising=False)
+
+    cred, src = wc.load()
+    assert src == v
+    assert cred["uid"] == "u1"
+
+
+def test_cred_falls_back_to_snapshot(tmp_path, monkeypatch):
+    """vault 不存在时回退快照（老机器/未装插件的场景）。"""
+    import workbuddy_cred as wc
+
+    snap = _write_snapshot(tmp_path / "snap.json", time.time() + 86400 * 13)
+    monkeypatch.setattr(wc, "_VAULT_DIR", tmp_path / "no-vault")
+    monkeypatch.setattr(wc, "_SNAPSHOT_CANDIDATES", (snap,))
+    monkeypatch.delenv("WB_TOKEN_FILE", raising=False)
+
+    cred, src = wc.load()
+    assert src == snap
+
+
+def test_cred_picks_newest_vault_when_multiple(tmp_path, monkeypatch):
+    """多账号时取 mtime 最新的 vault（插件最近刷新的那个）。"""
+    import os
+
+    import workbuddy_cred as wc
+
+    vault_dir = tmp_path / "vault"
+    old = _write_vault(vault_dir / "old.json", time.time() + 86400 * 5, account_id="old")
+    new = _write_vault(vault_dir / "new.json", time.time() + 86400 * 20, account_id="new")
+    os.utime(old, (time.time() - 3600, time.time() - 3600))
+    monkeypatch.setattr(wc, "_VAULT_DIR", vault_dir)
+    monkeypatch.delenv("WB_TOKEN_FILE", raising=False)
+
+    cred, src = wc.load()
+    assert src == new
+
+
+def test_cred_env_override_wins(tmp_path, monkeypatch):
+    """WB_TOKEN_FILE 显式指定时不参与探测。"""
+    import workbuddy_cred as wc
+
+    p = _write_vault(tmp_path / "x.json", time.time() + 86400 * 3)
+    monkeypatch.setenv("WB_TOKEN_FILE", str(p))
+    cred, src = wc.load()
+    assert src == p
+
+
+def test_cred_missing_all_raises_with_paths(tmp_path, monkeypatch):
+    """全都不存在时报错要带上尝试过的路径，便于定位。"""
+    import workbuddy_cred as wc
+
+    monkeypatch.setattr(wc, "_VAULT_DIR", tmp_path / "no-vault")
+    monkeypatch.setattr(wc, "_SNAPSHOT_CANDIDATES", (tmp_path / "no-snap.json",))
+    monkeypatch.delenv("WB_TOKEN_FILE", raising=False)
+    with pytest.raises(FileNotFoundError, match="no-snap.json"):
+        wc.load()
+
+
+# ---------- shim 绑定（B2 回归：macOS 上写死 docker0 地址导致 Errno 49） ----------
+
+def test_shim_default_binds_are_platform_aware(monkeypatch):
+    """macOS 没有 docker0：默认绑定不得含 172.17.0.1，否则 shim 直接 OSError [Errno 49] 起不来。
+
+    实测踩到的坑：从 Linux 搬来的默认值 "127.0.0.1,172.17.0.1" 在 macOS 上 bind 失败，
+    start-shim.sh 报「shim 进程已退出」，同步按钮显示「shim 链路未就绪」。
+    """
+    import importlib
+
+    gw = importlib.import_module("workbuddy_gateway")
+    monkeypatch.setattr(gw.sys, "platform", "darwin")
+    assert gw.default_binds() == "127.0.0.1"
+    monkeypatch.setattr(gw.sys, "platform", "linux")
+    assert "172.17.0.1" in gw.default_binds()
 
 
 # ---------- _ensure_shim_running：systemd 路径 ----------
@@ -169,3 +316,62 @@ def test_systemd_managed_systemctl_missing(monkeypatch):
 
     monkeypatch.setattr("subprocess.run", fake_run)
     assert wbs._systemd_managed() is False
+
+
+# ---------- _live_check 失败分类 ----------
+# 真故障（2026-12-07）：token 本地 exp 还有 28 天，但上游 401；同步页却只报「上游鉴权失败」，
+# 把 429 限流也归到一起，导致排障方向跑偏（其实那一刻是免费模型配额被限，等重置即可）。
+# 下面三条锁死「401 要重登 / 429 只需等」这条区分。
+
+def _http_error(code: int, body: bytes):
+    import io
+    from urllib.error import HTTPError
+    return HTTPError("http://x", code, "err", {}, io.BytesIO(body))
+
+
+def test_live_check_reports_401_as_upstream_auth(monkeypatch):
+    def fake_urlopen(req, timeout=0):
+        raise _http_error(401, b'{"msg": "token revoked"}')
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    ok, msg, kind = wbs._live_check()
+    assert ok is False
+    assert kind == "upstream_auth"
+    assert "401" in msg and "token revoked" in msg
+
+
+def test_live_check_reports_429_as_upstream_quota(monkeypatch):
+    """429 是配额/频率限制，必须与鉴权失败区分开（不该引导用户去重新登录）。"""
+    def fake_urlopen(req, timeout=0):
+        raise _http_error(429, '{"code": 6004, "msg": "使用量已超出频率限制"}'.encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    ok, msg, kind = wbs._live_check()
+    assert ok is False
+    assert kind == "upstream_quota"
+    assert "429" in msg and "频率限制" in msg
+
+
+def test_live_check_probe_model_not_quota_shared(monkeypatch):
+    """探测模型不能是免费额度模型（实测会被自身限流误报）。"""
+    import json as _json
+    captured = {}
+
+    class FakeResp:
+        status = 200
+        def read(self):
+            return _json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode()
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout=0):
+        captured["body"] = _json.loads(req.data.decode())
+        return FakeResp()
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    ok, _, kind = wbs._live_check()
+    assert ok is True and kind == ""
+    assert captured["body"]["model"] == wbs._PROBE_MODEL
+    assert "free" not in wbs._PROBE_MODEL

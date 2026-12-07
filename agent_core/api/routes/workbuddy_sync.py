@@ -31,16 +31,17 @@ from typing import Any
 from fastapi import APIRouter, Request
 
 from api.deps import _require_admin
+import workbuddy_cred
 
 # ── 路径常量：与 start-shim.sh / workbuddy_gateway.py 保持一致 ──
 # shim 网关默认端口（与 start-shim.sh 的 WB_SHIM_PORT 默认值一致）
 WB_SHIM_PORT = int(os.getenv("WB_SHIM_PORT", "15721"))
-# shim 实际读取的明文 token 文件。
-# 复用 gateway 的约定：环境变量 WB_TOKEN_FILE 可覆盖，否则 ~/.workbuddy-tokens/...
-WB_TOKEN_FILE = os.getenv(
-    "WB_TOKEN_FILE",
-    os.path.expanduser("~/.workbuddy-tokens/workbuddy-cn-tokens.json"),
-)
+# shim 实际读取的凭据文件。来源与选择逻辑统一交给 workbuddy_cred：
+# 优先 dsh 插件持续刷新的 vault，回退一次性导出的快照。
+# （历史上这里只认快照，插件刷新后 shim 仍用旧 token → 上游 401 而本地 exp 未到。）
+WB_TOKEN_FILE = workbuddy_cred.describe_source()
+# 健康检查探测模型：挑一个不共享免费额度的稳定模型，避免把限流误判成鉴权问题
+_PROBE_MODEL = "glm-5.3-flash"
 # start-shim.sh 在项目根。__file__ = agent_core/api/routes/workbuddy_sync.py
 # parents[0]=routes, [1]=api, [2]=agent_core, [3]=项目根
 _PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -69,26 +70,29 @@ def _jwt_exp(token: str) -> int | None:
 
 
 def read_token_info() -> dict[str, Any]:
-    """读取 shim 的 token 文件，返回 {exists, uid, days_left, expired}。"""
-    info: dict[str, Any] = {"exists": False, "uid": None, "days_left": None, "expired": True}
-    p = Path(WB_TOKEN_FILE)
-    if not p.exists():
-        return info
-    info["exists"] = True  # 文件在磁盘上即算存在；解析失败由 expired=True 表达，二者语义不同
+    """读取 shim 实际会用的凭据，返回 {exists, uid, days_left, expired, source}。
+
+    走 workbuddy_cred.load()，因此与 shim 的读取逻辑完全一致（vault 优先、快照回退）。
+    历史教训：这里若自己按 accounts[0] 硬解析，遇到 vault 形态会误报「文件不存在」或
+    「已过期」，与 shim 的真实行为对不上。
+    """
+    info: dict[str, Any] = {
+        "exists": False, "uid": None, "days_left": None, "expired": True,
+        "source": WB_TOKEN_FILE,
+    }
     try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-        acct = data["accounts"][0]
-        token = acct.get("accessToken", "")
-        info["uid"] = acct.get("uid")
-        exp = _jwt_exp(token)
-        if exp is None:
-            info["expired"] = True
-            return info
-        info["days_left"] = max(0.0, round((exp - time.time()) / 86400.0, 1))
-        info["expired"] = exp <= time.time()
-    except Exception:
-        # 文件存在但解析失败 → 视为不可用
+        cred, src = workbuddy_cred.load()
+    except FileNotFoundError:
+        return info
+    info["exists"] = True
+    info["source"] = str(src)
+    info["uid"] = cred.get("uid") or None
+    exp = _jwt_exp(cred.get("accessToken", ""))
+    if exp is None:
         info["expired"] = True
+        return info
+    info["days_left"] = max(0.0, round((exp - time.time()) / 86400.0, 1))
+    info["expired"] = exp <= time.time()
     return info
 
 
@@ -172,10 +176,19 @@ def _ensure_shim_running(restart: bool = False) -> tuple[bool, str]:
         return False, "shim 启动超时（>30s）"
 
 
-def _live_check() -> tuple[bool, str]:
-    """打一次真实 chat 请求验证端到端链路。"""
+def _live_check() -> tuple[bool, str, str]:
+    """打一次真实 chat 请求验证端到端链路。返回 (ok, 消息, 失败类别)。
+
+    失败类别取值：''（通过）/ 'upstream_auth'（401）/ 'upstream_quota'（429 限流）/
+    'upstream_other'（其它）。区分 401 与 429 很重要：前者要重新登录，后者只需等重置，
+    两者都归成「鉴权失败」会让排障方向跑偏（本机 12-07 就踩过这个坑）。
+
+    ponytail: 探测模型用 glm-5.3-flash 而非 hy4flash-free——后者是免费额度模型，
+    极易被自身频率限制（12-07 实测 429 code=6004），会把「链路正常」误报成「上游异常」。
+    只要能拿到 choices 就足以证明 token + 网关可用，不必挑最强模型。
+    """
     body = json.dumps({
-        "model": "hy4flash-free",
+        "model": _PROBE_MODEL,
         "stream": False,
         "messages": [{"role": "user", "content": "ping"}],
     }).encode("utf-8")
@@ -189,16 +202,28 @@ def _live_check() -> tuple[bool, str]:
         with urllib.request.urlopen(req, timeout=60) as r:
             data = json.loads(r.read().decode("utf-8"))
             if "choices" in data:
-                return True, "健康检查通过"
+                return True, "健康检查通过", ""
             err = data.get("error") or data.get("code") or "未知"
-            return False, f"上游返回错误: {err}"
+            return False, f"上游返回错误: {err}", "upstream_other"
+    except urllib.error.HTTPError as e:
+        # shim 把上游错误原样透传（状态码保留），所以这里能拿到 401 / 429
+        try:
+            payload = json.loads(e.read().decode("utf-8", "replace"))
+        except Exception:
+            payload = {}
+        detail = payload.get("msg") or payload.get("message") or ""
+        if e.code == 401:
+            return False, f"上游 401 鉴权失败{('：' + detail) if detail else ''}", "upstream_auth"
+        if e.code == 429:
+            return False, f"上游 429 配额/频率限制{('：' + detail) if detail else ''}", "upstream_quota"
+        return False, f"上游 HTTP {e.code}{('：' + detail) if detail else ''}", "upstream_other"
     except Exception as e:
-        return False, f"健康检查失败: {e!r}"
+        return False, f"健康检查失败: {e!r}", "upstream_other"
 
 
 def _refresh_hint() -> str:
-    return (f"token 是明文副本，不会自动刷新：请在运行 WorkBuddy 桌面端的机器上重新登录并导出，"
-            f"覆盖 {WB_TOKEN_FILE} 后再次点击同步。")
+    return (f"凭据来自 {WB_TOKEN_FILE}（dsh 插件刷新的 vault 优先）；若该来源不可用，"
+            f"请在运行 WorkBuddy 桌面端的机器上重新登录后再次点击同步。")
 
 
 def sync_workbuddy_token() -> dict[str, Any]:
@@ -213,21 +238,23 @@ def sync_workbuddy_token() -> dict[str, Any]:
     info = read_token_info()
     # 无论 token 状态如何，都先确保 shim 存活（重启以重读最新凭据）
     shim_ok, shim_msg = _ensure_shim_running(restart=True)
-    healthy, health_msg = (False, "跳过（shim 未就绪）")
+    healthy, health_msg, fail_kind = (False, "跳过（shim 未就绪）", "")
     if shim_ok:
-        healthy, health_msg = _live_check()
+        healthy, health_msg, fail_kind = _live_check()
 
-    # 文件缺失
+    # 凭据缺失（vault 与快照都没读到可用的 accessToken）
     if not info["exists"]:
         return {
             "status": "expired",
             "shim_running": shim_ok,
             "days_left": 0.0,
+            "source": info["source"],
             "message": "未找到 WorkBuddy token 文件",
-            "detail": f"路径 {WB_TOKEN_FILE} 不存在。{_refresh_hint()}（shim: {shim_msg}）",
+            "detail": f"{_refresh_hint()}（shim: {shim_msg}）",
         }
 
     days = info["days_left"] or 0.0
+    src = info["source"]
 
     # token 已过期 / 解析不出 exp
     if info["expired"]:
@@ -235,6 +262,7 @@ def sync_workbuddy_token() -> dict[str, Any]:
             "status": "expired",
             "shim_running": shim_ok,
             "days_left": 0.0,
+            "source": src,
             "message": "WorkBuddy token 已过期或不可用",
             "detail": f"{_refresh_hint()}（shim: {shim_msg}；健康检查: {health_msg}）",
         }
@@ -245,25 +273,40 @@ def sync_workbuddy_token() -> dict[str, Any]:
             "status": "stale",
             "shim_running": shim_ok,
             "days_left": days,
+            "source": src,
             "message": f"token 即将过期（剩余 {days} 天），建议尽快刷新",
             "detail": f"{_refresh_hint()}（shim: {shim_msg}；健康检查: {health_msg}）",
         }
 
-    # token 充足。若 shim / 健康检查没就绪，说明链路有问题（多半是 shim 没起来或 token 实际已失效）
+    # 本地 exp 充足但链路不通：按失败类别给出不同的处理方向（401 重登 / 429 等重置）
     if not (shim_ok and healthy):
+        if fail_kind == "upstream_quota":
+            msg = f"token 本地有效（剩余 {days} 天），但上游配额/频率已达上限"
+            detail = (f"shim: {shim_msg}；健康检查: {health_msg}。"
+                      f"这不是鉴权问题，等上游额度重置后即可恢复，无需重新登录。")
+        elif fail_kind == "upstream_auth":
+            msg = f"token 本地有效（剩余 {days} 天），但上游 401 鉴权失败"
+            detail = (f"shim: {shim_msg}；健康检查: {health_msg}。"
+                      f"本地 exp 未到但上游 401，通常是该 token 已被上游吊销（在别处重新登录、"
+                      f"并发会话超限或风控）。{_refresh_hint()}")
+        else:
+            msg = f"token 本地有效（剩余 {days} 天），但 shim 或健康检查未就绪"
+            detail = f"shim: {shim_msg}；健康检查: {health_msg}。"
         return {
             "status": "stale",
             "shim_running": shim_ok,
             "days_left": days,
-            "message": f"token 仍有效（剩余 {days} 天），但 shim 链路未就绪",
-            "detail": f"shim: {shim_msg}；健康检查: {health_msg}。若健康检查报鉴权错误，"
-                      f"说明 shim 读的 token 文件可能比桌面端旧，请 {_refresh_hint().split('（')[0]}",
+            "source": src,
+            "message": msg,
+            "detail": detail,
+            "fail_kind": fail_kind,
         }
 
     return {
         "status": "ok",
         "shim_running": True,
         "days_left": days,
+        "source": src,
         "message": f"WorkBuddy token 有效（剩余 {days} 天），shim 已重启并健康",
         "detail": health_msg,
     }

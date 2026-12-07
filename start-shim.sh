@@ -12,10 +12,25 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PORT="${WB_SHIM_PORT:-15721}"
 # shim 读取的明文 token 文件（WorkBuddy 桌面端登录时生成）。
-# 默认指向 ~/.workbuddy-tokens/；可被外层 WB_TOKEN_FILE 覆盖（如指向别处）。
-# 必须显式 export 给 shim 子进程，否则它回落 workbuddy_gateway.py 的硬编码默认
-# （$HOME/workbuddy-tokens/，本机通常不存在）→ 上游 502。
-WB_TOKEN_FILE="${WB_TOKEN_FILE:-$HOME/.workbuddy-tokens/workbuddy-cn-tokens.json}"
+# 来源优先级与 agent_core/workbuddy_cred.py 保持一致：dsh 插件持续刷新的 vault 优先，
+# 其次才是历史快照。历史上这里只认快照，插件刷新后 shim 仍用旧 token → 上游 401，
+# 而本地 JWT exp 未到，排障时极易误判成「token 有效但上游拒绝」。
+# 外层 WB_TOKEN_FILE 仍可覆盖；显式 export 给 shim 子进程，比让它自己探测更可控。
+if [[ -z "${WB_TOKEN_FILE:-}" ]]; then
+  _vault_dir="$HOME/.dsh/workbuddy-vault/cn"
+  if [[ -d "$_vault_dir" ]]; then
+    # 多账号时取最新刷新的那个（按 mtime 倒序取第一个）
+    _newest="$(ls -t "$_vault_dir"/*.json 2>/dev/null | head -1)"
+    [[ -n "$_newest" ]] && WB_TOKEN_FILE="$_newest"
+  fi
+  if [[ -z "${WB_TOKEN_FILE:-}" ]]; then
+    for _cand in "$HOME/workbuddy-tokens/workbuddy-cn-tokens.json" \
+                 "$HOME/.workbuddy-tokens/workbuddy-cn-tokens.json"; do
+      if [[ -f "$_cand" ]]; then WB_TOKEN_FILE="$_cand"; break; fi
+    done
+  fi
+fi
+WB_TOKEN_FILE="${WB_TOKEN_FILE:-$HOME/workbuddy-tokens/workbuddy-cn-tokens.json}"
 PIDFILE="$SCRIPT_DIR/.shim.pid"
 LOG="$HOME/.desktop_agent/logs/workbuddy-shim.log"
 

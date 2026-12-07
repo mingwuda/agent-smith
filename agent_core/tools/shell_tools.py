@@ -272,6 +272,47 @@ def _is_command_forbidden(command: str) -> tuple[bool, str]:
     return False, ""
 
 
+# ── 自重启识别 ──
+# 事故（2026-12-07 16:46）：agent 判断「后端没有热重载」，执行 ./start.sh restart，
+# 把自己所在的 uvicorn 进程杀了——本轮任务、SSE 连接、未落库的最终回答一起消失，
+# 用户只看到半截回复。这类命令不该被静默放行，但也不该永久禁止（用户可能确实要重启），
+# 所以归入下面的「高危可确认」清单：命中后返回 __CONFIRM_NEEDED__，由用户决定。
+#
+# 判据必须区分「执行」和「只是搜这个字符串」：`grep "start.sh restart" xxx`
+# 是诊断命令，不能拦。因此按 shell 段（; && || |）切分，只看段首的调用形态。
+_SEGMENT_SPLIT_RE = re.compile(r"[;&|]+")
+_START_SH_INVOKE_RE = re.compile(
+    r"^[\s]*(?:(?:bash|sh|zsh)\s+(?:-\S+\s+)*)?(?:\./)?start\.sh\b(.*)$",
+    re.IGNORECASE,
+)
+
+
+def _is_self_restart_command(command: str) -> bool:
+    """命令是否会重启/终止本 agent 自身进程。
+
+    覆盖三类入口：
+      1. ``start.sh``（除 status 外的任何动作都会 kill main.py 进程）
+      2. ``curl .../system/restart``（端点内部 os._exit）
+      3. ``pkill/killall -f main.py``（直接杀工作进程）
+    """
+    for seg in _SEGMENT_SPLIT_RE.split(command):
+        seg = seg.strip()
+        if not seg:
+            continue
+        m = _START_SH_INVOKE_RE.match(seg)
+        if m:
+            args = (m.group(1) or "").strip().lower()
+            if not args.startswith(("status", "--status", "- status")):
+                return True          # 无参 start 也会经 kill_stray_workers 杀掉自身
+            continue
+        low = seg.lower()
+        if ("curl" in low or "wget" in low) and "/system/restart" in low:
+            return True
+        if re.search(r"\b(pkill|killall|kill)\b", low) and re.search(r"main\.py|desktop-agent", low):
+            return True
+    return False
+
+
 # ── 高危但可确认执行的命令 ──
 # 命中后 run_shell 不会真正执行，而是返回 __CONFIRM_NEEDED__ 标记，由前端弹出确认框；
 # 用户在前端点「确认执行」后，命令被加入当前用户的已确认集合，代理再次调用时才放行。
@@ -318,6 +359,12 @@ def _is_command_high_risk(command: str) -> tuple[bool, str]:
     for pattern, reason in _HIGH_RISK_PATTERNS:
         if re.search(pattern, command, re.IGNORECASE):
             return True, reason
+    # 自重启：正则清单表达不了「区分执行与搜索」，交给专用判定。
+    if _is_self_restart_command(command):
+        return True, (
+            "该命令会重启或终止本 agent 自身进程，当前任务会立即中断且无法恢复输出"
+            "（历史里会留下一条中断记录）。确需重启请让用户在设置页点「重启后端」"
+        )
     return False, ""
 
 

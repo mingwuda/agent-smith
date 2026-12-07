@@ -54,7 +54,9 @@ def token_files(monkeypatch, tmp_path):
     ]}), encoding="utf-8")
     df = tmp_path / "device.json"
     df.write_text(json.dumps({"salt": SALT}), encoding="utf-8")
-    monkeypatch.setattr(gw, "TOKEN_FILE", str(tf))
+    # load_ctx 走 workbuddy_cred.load()（vault 优先、快照回退），所以用环境变量锁定来源，
+    # 而不是 monkeypatch gw.TOKEN_FILE —— 后者已不再是读取入口。
+    monkeypatch.setenv("WB_TOKEN_FILE", str(tf))
     monkeypatch.setattr(gw, "DEVICE_FILE", str(df))
     return tf, df
 

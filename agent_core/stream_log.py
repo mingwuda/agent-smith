@@ -17,12 +17,15 @@
   - 清理：finished 且超过保留期的文件由 cleanup() 定期删除，避免无限膨胀。
 """
 import json
+import logging
 import re
 import time
 from pathlib import Path
 from typing import Optional
 
 import user_manager
+
+logger = logging.getLogger(__name__)
 
 _STREAMS_SUBDIR = "streams"
 # 保留 finished 流日志的天数（之后清理，防磁盘无限膨胀）
@@ -98,16 +101,26 @@ def clear_running(user_id: str, session_id: str, message_id: str, finished: bool
 
 
 def clear_all_running_on_startup() -> int:
-    """服务启动时清空所有会话遗留的 running.json 登记，返回清理的会话数。
+    """服务启动时把上个进程遗留的 running 登记清空，返回清理的会话数。
 
     跨进程的 run 必然已死（driver 随旧进程一起消失）。不清的话这些残留登记会让
     last_active_run 一直回报 running=True，前端据此无限轮询、UI 卡在"运行中"。
+
+    **但在清理之前，先把每个未完成的 run 落成一条「中断」assistant 消息**：
+    重启（尤其是 agent 自己执行 start.sh restart 那次事故）会静默吞掉本轮，
+    用户只看到半截回复、不知道发生了什么。落一条消息后，会话历史里能看到
+    「上一轮因服务重启中断」，用户回复「继续」即可接着做——todo 清单与消息历史
+    本来就在磁盘上，agent 下一轮能自行接续。
     任何异常自吞：启动清理失败不应阻断服务。
     """
     removed = 0
     try:
         # 路径与 _streams_dir/_session_dir 一致：USERS_DIR/<uid>/sessions/streams/<session>/running.json
         for rf in user_manager.USERS_DIR.glob(f"*/sessions/{_STREAMS_SUBDIR}/*/{_RUNNING_FILE}"):
+            try:
+                _record_interrupts(rf)
+            except Exception:
+                logger.debug("[stream_log] 记录中断失败: %s", rf, exc_info=True)
             try:
                 rf.unlink()
                 removed += 1
@@ -116,6 +129,40 @@ def clear_all_running_on_startup() -> int:
     except Exception:
         pass
     return removed
+
+
+def _record_interrupts(running_file: Path) -> None:
+    """把 running.json 里未完成的 run 各落一条 assistant 中断消息。
+
+    消息落进 session store（而非只写流日志），这样刷新/重开页面都能看到，
+    且不依赖前端新增 UI。
+    """
+    import session_store  # 延迟导入：会话存储依赖较重，启动清理不希望被它拖挂
+
+    try:
+        data = json.loads(running_file.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return  # 坏文件直接跳过：中断记录是尽力而为，不能阻断启动清理
+    if not isinstance(data, dict) or not data:
+        return
+    # 路径：USERS_DIR/<uid>/sessions/streams/<session>/running.json
+    # 用相对 USERS_DIR 解析，比逐级 parent 更耐目录层级变化。
+    parts = running_file.relative_to(user_manager.USERS_DIR).parts
+    if len(parts) < 5:
+        return
+    uid, session_id = parts[0], parts[3]
+    for message_id in data:
+        events = read_events(uid, session_id, message_id)
+        if events and events[-1].get("finished") is True:
+            continue  # 已正常结束，只是登记没清干净
+        steps = sum(1 for e in events if e.get("type") == "tool_start")
+        detail = f"（已执行 {steps} 步）" if steps else ""
+        session_store.add_message(
+            uid, session_id, "assistant",
+            f"⚠️ 上一轮任务因服务重启中断{detail}，未生成最终回答。回复「继续」可接着完成。",
+        )
+        logger.info("[stream_log] 记录中断 run: uid=%s session=%s message=%s steps=%d",
+                    uid, session_id, message_id, steps)
 
 
 def get_active_runs(user_id: str, session_id: str) -> dict:

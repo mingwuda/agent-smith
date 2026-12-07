@@ -615,6 +615,13 @@ async function deleteProvider() {
 }
 
 // 一键同步 WorkBuddy Token（校验有效期 + 重启 shim + 端到端健康检查）
+// fail_kind 由后端区分：upstream_auth（401，须重登）/ upstream_quota（429，等重置即可）。
+// 两种处置方向完全不同，所以必须把建议直接显示出来，不能只写 console。
+const WB_FAIL_HINT = {
+  upstream_auth: '该 token 已被上游吊销，需重新登录并导出新 token',
+  upstream_quota: '配额/频率限制，等上游重置即可恢复，无需重新登录',
+};
+
 async function syncWorkbuddyToken() {
   if (!isAdmin) return;
   const btn = document.getElementById('workbuddy-sync-btn');
@@ -628,7 +635,8 @@ async function syncWorkbuddyToken() {
     if (data.status === 'ok') {
       showToast('✅ ' + (data.message || (currentLanguage === 'en' ? 'Synced' : '已同步')), 'success', 4000);
     } else if (data.status === 'stale') {
-      showToast('⚠️ ' + (data.message || (currentLanguage === 'en' ? 'Token may be stale' : 'Token 可能过期')), 'error', 5000);
+      const hint = WB_FAIL_HINT[data.fail_kind] || '';
+      showToast('⚠️ ' + (data.message || 'Token 可能过期') + (hint ? '\n' + hint : ''), 'error', 6000);
       if (data.detail) console.warn('[workbuddy-sync]', data.detail);
     } else {
       showToast('⚠️ ' + (data.message || (currentLanguage === 'en' ? 'Sync failed' : '同步失败')), 'error', 5000);

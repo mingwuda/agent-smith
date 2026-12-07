@@ -30,9 +30,14 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import anthropic_compat
+import workbuddy_cred
 
 HOME = os.path.expanduser("~")
-TOKEN_FILE = os.getenv("WB_TOKEN_FILE", os.path.join(HOME, ".workbuddy-tokens/workbuddy-cn-tokens.json"))
+# 凭据来源交给 workbuddy_cred：它优先读 dsh 插件持续刷新的 vault
+# （~/.dsh/workbuddy-vault/cn/*.json），回退到一次性导出的快照
+# （~/workbuddy-tokens/…）。历史上这里只认快照，导致插件早已刷新、
+# shim 仍拿旧 token → 上游 401 而本地 exp 未到，极难排障。
+TOKEN_FILE = workbuddy_cred.describe_source()
 DEVICE_FILE = os.path.join(HOME, ".dsh/.workbuddy-device.json")
 GATEWAY = "https://copilot.tencent.com/v2/chat/completions"
 UA = "CLI/2.63.2 CodeBuddy/2.63.2"
@@ -49,6 +54,15 @@ NS = "workbuddy-device-id"
 DEFAULT_MODEL = os.getenv("WB_DEFAULT_MODEL", "hy4flash-free")
 
 
+def default_binds() -> str:
+    """默认监听地址。Linux 上额外含 docker0 网桥（供同宿主机容器接入）；macOS 没有该网卡。
+
+    历史教训：把 "127.0.0.1,172.17.0.1" 写死为默认值，在 macOS 上 bind 直接
+    OSError [Errno 49] Can't assign requested address，shim 起不来、同步按钮报「链路未就绪」。
+    """
+    return "127.0.0.1,172.17.0.1" if sys.platform.startswith("linux") else "127.0.0.1"
+
+
 def normalize_model(name):
     return name if name in MODELS else DEFAULT_MODEL
 
@@ -58,8 +72,11 @@ def log(msg):
 
 
 def load_ctx():
-    """每次请求现读凭据（支持 WorkBuddy 应用刷新 token 后自动生效）。"""
-    acct = json.load(open(TOKEN_FILE, encoding="utf-8"))["accounts"][0]
+    """每次请求现读凭据（支持插件刷新 vault 后自动生效）。
+
+    优先读 vault（插件持续刷新），回退快照；两种形态由 workbuddy_cred 归一。
+    """
+    acct, src = workbuddy_cred.load()
     salt = json.load(open(DEVICE_FILE, encoding="utf-8"))["salt"]
     uid = acct["uid"]
 
@@ -420,12 +437,24 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else int(os.getenv("WB_SHIM_PORT", 15721))
-    # 双绑定：127.0.0.1 给本机 desktop-agent；172.17.0.1 是 docker0 网桥地址，
-    # 仅同一宿主机上的容器可达（公网不可路由），供 ekko-studio 容器接入。
-    # ponytail: 无鉴权服务不绑 0.0.0.0；若 docker0 网段变化需同步调整。
-    binds = os.getenv("WB_SHIM_BINDS", "127.0.0.1,172.17.0.1").split(",")
-    servers = [ThreadingHTTPServer((b.strip(), port), Handler) for b in binds if b.strip()]
-    log(f"listening on {', '.join(b.strip() for b in binds)}:{port} -> {GATEWAY} ({len(MODELS)} models)")
+    # 绑定地址：默认 127.0.0.1（给本机 desktop-agent 与 Claude shim）。
+    # Linux 上额外试 172.17.0.1（docker0 网桥，供同宿主机容器接入，公网不可路由）；
+    # macOS 没有 docker0，历史默认值把它写死会导致 OSError: [Errno 49] 直接起不来。
+    # ponytail: 探测式绑定——本机没有的地址自动跳过，不因一个可选地址拖死整个 shim；
+    # 想精确控制时显式设 WB_SHIM_BINDS（逗号分隔；无鉴权服务不要写 0.0.0.0）。
+    raw_binds = os.getenv("WB_SHIM_BINDS", default_binds())
+    servers = []
+    bound = []
+    for b in [x.strip() for x in raw_binds.split(",") if x.strip()]:
+        try:
+            servers.append(ThreadingHTTPServer((b, port), Handler))
+            bound.append(b)
+        except OSError as e:
+            log(f"[bind] 跳过 {b}:{port}（{e}）")
+    if not servers:
+        log(f"❌ 所有绑定地址均不可用: {raw_binds}，退出")
+        sys.exit(1)
+    log(f"listening on {', '.join(bound)}:{port} -> {GATEWAY} ({len(MODELS)} models)")
     try:
         # ponytail: 单线程事件循环轮询两个 server，连接吞吐足够（本机+单容器场景）
         import selectors
