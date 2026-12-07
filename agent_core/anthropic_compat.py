@@ -141,15 +141,39 @@ def to_openai(body):
                                  "arguments": json.dumps(b.get("input") or {}, ensure_ascii=False)},
                 })
             elif t == "tool_result":
+                # tool_result 可能含图片块（如 claude Read 读图）：OpenAI 的 role=tool
+                # content 也支持 parts 数组，图片转 image_url 透传，文本压平。
+                rc = b.get("content")
+                rparts = []
+                if isinstance(rc, list):
+                    for rb in rc:
+                        if not isinstance(rb, dict):
+                            continue
+                        if rb.get("type") == "text":
+                            rparts.append({"type": "text", "text": rb.get("text", "")})
+                        elif rb.get("type") == "image":
+                            p = _image_part(rb)
+                            if p:
+                                rparts.append(p)
+                rtext = "".join(p.get("text", "") for p in rparts if p.get("type") == "text")
                 tool_results.append({
                     "role": "tool",
                     "tool_call_id": b.get("tool_use_id"),
-                    "content": _text_of(b.get("content")) or "(empty)",
+                    "content": rparts if any(p.get("type") == "image_url" for p in rparts)
+                               else (rtext or "(empty)"),
                 })
             # thinking / redacted_thinking 等：上游不认，丢弃
 
         if texts or tool_calls:
-            msg = {"role": role, "content": texts if texts and not all(isinstance(x, str) for x in texts) else "".join(texts)}
+            # 含图片时必须是规范的 parts 数组：text 也包成 {"type":"text"}，
+            # 裸字符串混在数组里会被上游 400/11101 拒绝（Parse message failed）。
+            if texts and all(isinstance(x, str) for x in texts):
+                content = "".join(texts)
+            elif texts:
+                content = [{"type": "text", "text": x} if isinstance(x, str) else x for x in texts]
+            else:
+                content = ""
+            msg = {"role": role, "content": content}
             if isinstance(msg["content"], list) and len(msg["content"]) == 1 and msg["content"][0].get("type") == "text":
                 msg["content"] = msg["content"][0]["text"]
             if tool_calls:

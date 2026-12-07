@@ -160,12 +160,49 @@ def _session_agent(uid: str, session_id: str, req_agent: str = "") -> str:
     return (req_agent or sess.get("agent") or "desktop-agent").strip()
 
 
-async def _claude_stream(uid: str, session_id: str, message: str, workdir: str, req_agent: str = ""):
+def _claude_prepare_message(uid: str, req_message: str,
+                            attachments: list[Any]) -> tuple[str, str]:
+    """claude 分支的附件预处理：保存图片/文档，返回 (发给 claude 的消息, 落库展示文本)。
+
+    图片以本地绝对路径注入消息，claude 用 Read 工具读图（原生视觉能力，实测 2.1.337
+    可解析 png 截图）；display_text 与 desktop-agent 分支同构（JSON 含 images 路径），
+    session_store 回放时转 data_url，历史里缩略图可见。
+    """
+    atts = _safe_attachments(attachments)
+    display_text = _display_user_message(uid, req_message, atts)
+    claude_msg = req_message
+    try:
+        parsed = json.loads(display_text)
+        if isinstance(parsed, dict):
+            claude_msg = parsed.get("text") or req_message
+            img_paths = parsed.get("images") or []
+            if img_paths:
+                path_lines = "\n".join(f"- {p}" for p in img_paths)
+                claude_msg += (
+                    f"\n\n[用户上传了图片，已保存在服务器本地，请用 Read 工具读取并解析：]\n{path_lines}"
+                )
+            doc_files = parsed.get("doc_files") or []
+            if doc_files:
+                doc_lines = "\n".join(
+                    f"- {d.get('name', '')} 已保存到 {d.get('path', '')}" for d in doc_files)
+                claude_msg += f"\n\n[用户上传了文档附件，可用 Read 工具查看：]\n{doc_lines}"
+            manifest = parsed.get("zip_manifest")
+            if manifest:
+                claude_msg += f"\n\n{manifest}"
+    except (json.JSONDecodeError, TypeError):
+        pass
+    return claude_msg, display_text
+
+
+async def _claude_stream(uid: str, session_id: str, message: str, workdir: str,
+                         req_agent: str = "", display_text: str = "",
+                         model: str = ""):
     """claude 会话的 SSE 流：跑 claude CLI（stream-json），逐事件映射成现有 SSE 协议。
 
     事件映射：claude text 块→token；thinking 块→thought；tool_use→tool_start；
     tool_result→tool_result；result→done。全部事件落 stream_log，历史回放可见
     工具卡片（与 desktop-agent 分支同款体验）。多轮 id 存 session 的 agent_session_id。
+    display_text：附件预处理后的落库文本（含图片路径 JSON），空则退回 message。
     """
     import claude_agent
 
@@ -180,17 +217,30 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str, 
         # claude 分支此前不落 user 消息：一旦失败/页面刷新，用户刚发的话凭空消失，
         # 观感就是「没有正确响应」。与 desktop-agent 分支对齐：进分支先落 user 消息。
         await _ensure_session(uid, session_id)
-        session_store.add_message(uid, session_id, "user", message)
+        session_store.add_message(uid, session_id, "user", display_text or message)
+        # 问题1修复：--resume 会把 claude 转录全量重放（353 条历史每轮重发）。
+        # 改为每轮全新 CLI 会话 + 只注入最近 N 条桌面历史摘要（HISTORY_LIMIT）。
+        full_session = session_store.get_session(uid, session_id) or {}
+        history_text = claude_agent.build_history_context(full_session.get("messages") or [])
+        wire_message = claude_agent.compose_message(history_text, message)
+        # 问题2修复：按模型归属路由上游——workbuddy 白名单走 shim，其他 provider
+        # （如 lightvela 原生 Anthropic）直连，模型名不再被 shim 白名单兜底成 hy4-flash。
+        base_url, api_key, _m = claude_agent.resolve_endpoint(model)
         message_id = str(uuid.uuid4())
         stream_log.mark_running(uid, session_id, message_id)
-        logger.info("[claude] stream start uid=%s sid=%s resume=%s msg_len=%d", uid, session_id, bool(native_id), len(message))
+        logger.info(
+            "[claude] stream start uid=%s sid=%s resume=%s history=%d direct=%s model=%s msg_len=%d",
+            uid, session_id, bool(native_id), len(history_text.splitlines()),
+            bool(base_url), model or "(shim默认)", len(message))
         tool_started_at = {}  # step -> monotonic 起点，算 tool_result 耗时
         tool_args = {}        # step -> tool_start 的 args，tool_result 回填给前端标签
         text_blocks = []      # 过程性 text 块，result 为空时兜底拼接
         try:
             final_text = ""
             new_native_id = native_id  # init 事件会刷新；失败时至少保住上一轮的 id
-            async for ev in claude_agent.run_stream(message, native_id, workdir):
+            async for ev in claude_agent.run_stream(
+                    wire_message, native_id, workdir, model=model,
+                    resume=False, base_url=base_url, api_key=api_key):
                 kind = ev["kind"]
                 payload = None
                 if kind == "init":
@@ -272,9 +322,17 @@ async def run_agent(req: RunRequest, request: Request):
         native_id = sess.get("agent_session_id", "")
         # 与流式分支对齐：先落 user 消息，失败/刷新时用户的话不消失
         await _ensure_session(uid, session_id)
-        session_store.add_message(uid, session_id, "user", req.message)
+        claude_msg, _display = _claude_prepare_message(uid, req.message, req.attachments)
+        session_store.add_message(uid, session_id, "user", _display or claude_msg)
+        # 与流式分支对齐：历史注入（替代 --resume 全量重放）+ 按模型归属路由上游
+        full_session = session_store.get_session(uid, session_id) or {}
+        history_text = claude_agent.build_history_context(full_session.get("messages") or [])
+        wire_msg = claude_agent.compose_message(history_text, claude_msg)
+        base_url, api_key, _m = claude_agent.resolve_endpoint(req.model)
         try:
-            text, new_native_id = await claude_agent.run(req.message, native_id, sess.get("workspace", ""))
+            text, new_native_id = await claude_agent.run(
+                wire_msg, native_id, sess.get("workspace", ""), model=req.model,
+                resume=False, base_url=base_url, api_key=api_key)
         except Exception as e:
             # ponytail: 与 _save_assistant_result 守卫一致，❌ 纯错误文本不落 assistant
             raise HTTPException(500, f"claude 调用失败: {e}")
@@ -401,7 +459,8 @@ async def run_agent_stream(req: RunRequest, request: Request):
         # 请求级选择写回会话绑定：刷新/重开页面后选择器能恢复 claude（否则丢回 desktop-agent）
         if req.agent == "claude":
             session_store.set_agent(uid, session_id, "claude")
-        return await _claude_stream(uid, session_id, req.message, _resolve_workdir(uid, session_id), req.agent)
+        claude_msg, _display = _claude_prepare_message(uid, req.message, req.attachments)
+        return await _claude_stream(uid, session_id, claude_msg, _resolve_workdir(uid, session_id), req.agent, display_text=_display, model=req.model)
     if not agent:
         init_agent(caller="route.agent.stream")
     if not agent:

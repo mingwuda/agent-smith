@@ -35,31 +35,43 @@ IDLE_TIMEOUT = int(os.getenv("CLAUDE_AGENT_IDLE_TIMEOUT", "300"))
 # 「Separator is found, but chunk is longer than limit」ValueError 直接炸掉整轮对话。
 # ponytail: 16MB 上限对 CLI 事件足够；再大的产物应走文件路径而非塞进 JSON 事件。
 CLAUDE_STREAM_LIMIT = int(os.getenv("CLAUDE_AGENT_STREAM_LIMIT", str(16 * 1024 * 1024)))
+# 历史注入条数上限：--resume 会把 claude 转录文件全量重放给上游（353 条历史
+# 每轮重发，token 成本线性膨胀），改为每轮全新会话 + 只注入最近 N 条摘要。
+HISTORY_LIMIT = int(os.getenv("CLAUDE_AGENT_HISTORY_LIMIT", "10"))
 
 
 def available() -> bool:
     return bool(shutil.which("claude"))
 
 
-def _env(workdir: str) -> dict:
+def _env(workdir: str, base_url: str = "", api_key: str = "", model: str = "") -> dict:
+    """构造 claude 子进程环境。base_url/api_key 为空时走 WorkBuddy shim 默认值。
+
+    直连模式（base_url 非空）只设 ANTHROPIC_AUTH_TOKEN，不设 ANTHROPIC_API_KEY：
+    claude CLI 会同时发 Authorization: Bearer 和 x-api-key 两个头，lightvela 网关
+    实测双头判 401「Invalid token」，仅 Bearer 才 200（2026-12-07 实测）。
+    """
     env = os.environ.copy()
     # 本机 shell 默认开代理，国内上游穿代理只会多一个失败点（与 start-shim.sh 一致）
     for k in ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
         env.pop(k, None)
-    env["ANTHROPIC_BASE_URL"] = SHIM_BASE_URL
-    env["ANTHROPIC_AUTH_TOKEN"] = SHIM_TOKEN
-    env["ANTHROPIC_MODEL"] = DEFAULT_MODEL
-    env["ANTHROPIC_SMALL_FAST_MODEL"] = DEFAULT_MODEL
+    m = model or DEFAULT_MODEL
+    env["ANTHROPIC_BASE_URL"] = base_url or SHIM_BASE_URL
+    env["ANTHROPIC_AUTH_TOKEN"] = api_key or SHIM_TOKEN
+    if not base_url:
+        # shim 模式才需要 ANTHROPIC_API_KEY（shim 不校验该头）；直连模式设了会双头 401
+        env["ANTHROPIC_API_KEY"] = SHIM_TOKEN
+    env["ANTHROPIC_MODEL"] = m
+    env["ANTHROPIC_SMALL_FAST_MODEL"] = m
     # Claude Code 对内置白名单外的模型名会发 unrecognized_model 警告并可能被上游
     # 判「模型不存在」(实测 400 code=1211)。按 ekko studio launch.sh 同款注入
     # CUSTOM_MODEL_OPTION + 三档位映射，让 CLI 认识该自定义模型（参考 ekko 的
     # custom_workbuddy/claude-code/runs/*/launch.sh）。
-    env["ANTHROPIC_API_KEY"] = SHIM_TOKEN
-    env["ANTHROPIC_CUSTOM_MODEL_OPTION"] = DEFAULT_MODEL
-    env["ANTHROPIC_CUSTOM_MODEL_OPTION_NAME"] = "WorkBuddy Flash"
-    env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = DEFAULT_MODEL
-    env["ANTHROPIC_DEFAULT_SONNET_MODEL"] = DEFAULT_MODEL
-    env["ANTHROPIC_DEFAULT_OPUS_MODEL"] = DEFAULT_MODEL
+    env["ANTHROPIC_CUSTOM_MODEL_OPTION"] = m
+    env["ANTHROPIC_CUSTOM_MODEL_OPTION_NAME"] = "Desktop Agent Model"
+    env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = m
+    env["ANTHROPIC_DEFAULT_SONNET_MODEL"] = m
+    env["ANTHROPIC_DEFAULT_OPUS_MODEL"] = m
     env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
     env["CI"] = "1"
     # 服务以 root 运行时 claude 拒绝 --dangerously-skip-permissions（安全检查）。
@@ -75,31 +87,40 @@ def _env(workdir: str) -> dict:
 # Claude Code 会用它覆盖进程环境变量 → 注入的 shim env 全部失效（请求打到智谱，
 # 自定义模型 400「模型不存在」，shim 日志无记录即是此症）。--settings 的
 # setting-sources 优先级高于用户全局，故把 shim env 也写进 settings 文件双保险。
-_RUNTIME_SETTINGS = {
-    "env": {
-        "ANTHROPIC_BASE_URL": SHIM_BASE_URL,
-        "ANTHROPIC_AUTH_TOKEN": SHIM_TOKEN,
-        "ANTHROPIC_API_KEY": SHIM_TOKEN,
-        "ANTHROPIC_MODEL": DEFAULT_MODEL,
-        "ANTHROPIC_SMALL_FAST_MODEL": DEFAULT_MODEL,
-        "ANTHROPIC_CUSTOM_MODEL_OPTION": DEFAULT_MODEL,
-        "ANTHROPIC_CUSTOM_MODEL_OPTION_NAME": "WorkBuddy Flash",
-        "ANTHROPIC_DEFAULT_HAIKU_MODEL": DEFAULT_MODEL,
-        "ANTHROPIC_DEFAULT_SONNET_MODEL": DEFAULT_MODEL,
-        "ANTHROPIC_DEFAULT_OPUS_MODEL": DEFAULT_MODEL,
+def _runtime_settings(base_url: str = "", api_key: str = "", model: str = "") -> dict:
+    """运行时 settings 内容。base_url/api_key 为空时走 WorkBuddy shim 默认值。
+
+    直连模式不写 ANTHROPIC_API_KEY（双头 401，见 _env 注释）。
+    """
+    m = model or DEFAULT_MODEL
+    env = {
+        "ANTHROPIC_BASE_URL": base_url or SHIM_BASE_URL,
+        "ANTHROPIC_AUTH_TOKEN": api_key or SHIM_TOKEN,
+        "ANTHROPIC_MODEL": m,
+        "ANTHROPIC_SMALL_FAST_MODEL": m,
+        "ANTHROPIC_CUSTOM_MODEL_OPTION": m,
+        "ANTHROPIC_CUSTOM_MODEL_OPTION_NAME": "Desktop Agent Model",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": m,
+        "ANTHROPIC_DEFAULT_SONNET_MODEL": m,
+        "ANTHROPIC_DEFAULT_OPUS_MODEL": m,
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
         "API_TIMEOUT_MS": "600000",
     }
-}
+    if not base_url:
+        # shim 模式才写 ANTHROPIC_API_KEY；直连模式双头 401（见 _env 注释）
+        env["ANTHROPIC_API_KEY"] = api_key or SHIM_TOKEN
+    return {"env": env}
+
+
 _SETTINGS_PATH = os.path.join(
     os.path.expanduser("~"), ".desktop_agent", "claude-agent-settings.json")
 
 
-def _settings_file() -> str:
+def _settings_file(base_url: str = "", api_key: str = "", model: str = "") -> str:
     os.makedirs(os.path.dirname(_SETTINGS_PATH), exist_ok=True)
-    # 环境变量可能改（WB_SHIM_PORT/BASE_URL），每次调用前重写保持与 _env 一致
+    # 环境变量可能改（WB_SHIM_PORT/BASE_URL/请求级 provider），每次调用前重写保持一致
     with open(_SETTINGS_PATH, "w", encoding="utf-8") as f:
-        json.dump(_RUNTIME_SETTINGS, f, ensure_ascii=False, indent=2)
+        json.dump(_runtime_settings(base_url, api_key, model), f, ensure_ascii=False, indent=2)
     return _SETTINGS_PATH
 
 
@@ -257,32 +278,115 @@ def _mcp_flags(workdir: str) -> list:
         return []
 
 
-def _build_cmd(message: str, session_id: str, model: str, workdir: str = "") -> list:
+def _build_cmd(message: str, session_id: str, model: str, workdir: str = "",
+               resume: bool = True, base_url: str = "", api_key: str = "") -> list:
     """构造 claude CLI 命令。stream-json 必须配 --verbose（CLI 硬性要求）。
 
-    --resume 必须保持在最后（check_claude_stream_parse 断言 cmd[-2:]）。
+    resume=True 时 --resume 必须保持在最后（check_claude_stream_parse 断言 cmd[-2:]）。
+    resume=False 用于「桌面历史注入」模式：每轮全新 CLI 会话，上下文由调用方
+    以消息文本注入，避免 --resume 把整个转录文件全量重放给上游（353 条消息
+    每轮重发，token 成本线性膨胀）。
     """
     cmd = ["claude", "-p", message,
            "--output-format", "stream-json", "--verbose",
            "--dangerously-skip-permissions",
-           "--settings", _settings_file(),
+           "--settings", _settings_file(base_url, api_key, model),
            "--model", model or DEFAULT_MODEL]
     cmd += _mcp_flags(workdir)
-    if session_id:
+    if resume and session_id:
         cmd += ["--resume", session_id]
     return cmd
 
 
+def resolve_endpoint(model: str = "", provider: str = "") -> tuple:
+    """按模型归属路由 claude 的上游端点，返回 (base_url, api_key, model)。
+
+    - 模型属于 workbuddy shim 白名单 → 走 shim（base_url 空 = shim 默认值）
+    - 其他 provider 且声明了 anthropic_native=true（原生 Anthropic 协议，如
+      lightvela）→ 直连其 base_url
+    - 其余（未声明能力/配置不全）→ 走 shim 兜底
+    ponytail: 直连要求 provider 原生支持 Anthropic /v1/messages；未声明能力的
+    上游（如 deepseek，仅 OpenAI 协议）直连会 404，故必须显式标记才直连。
+    """
+    from config import AgentConfig
+    if not model and not provider:
+        return "", "", ""
+    cfg = AgentConfig.load()
+    providers = cfg.providers or {}
+    pid = provider if provider in providers else ""
+    if not pid:
+        for p_id, p in providers.items():
+            if isinstance(p, dict) and model in (p.get("models") or []):
+                pid = p_id
+                break
+    if not pid or pid == "workbuddy":
+        return "", "", model  # shim 白名单或无归属：走 shim
+    p = providers.get(pid) or {}
+    if not p.get("anthropic_native"):
+        return "", "", model  # 未声明 Anthropic 原生能力：退回 shim
+    # Anthropic SDK 约定 base_url 不带 /v1（SDK 自己拼 /v1/messages）；
+    # provider 配置是 OpenAI 风格（带 /v1），不去掉会拼出 /v1/v1/messages → 404。
+    base = (p.get("base_url") or "").rstrip("/")
+    if base.endswith("/v1"):
+        base = base[:-3]
+    key = p.get("api_key") or ""
+    if not base or not key:
+        return "", "", model  # 配置不全：退回 shim
+    # config 的 base_url 是 OpenAI 风格（带 /v1，供 OpenAI 协议调用方使用）；
+    # Anthropic SDK 约定 base_url 不带 /v1（SDK 自己拼 /v1/messages）。
+    # 不剥掉会拼出 /v1/v1/messages → 上游 404 → CLI 报「model not found」
+    # （2026-12-07 实测：双 v1 404，单 v1 200）。
+    if base.endswith("/v1"):
+        base = base[:-3]
+    return base, key, model
+
+
+def build_history_context(messages: list, limit: int = HISTORY_LIMIT) -> str:
+    """把最近 limit 条桌面历史压成 claude 可读的上下文摘要（纯函数，便于自检）。
+
+    ponytail: 只取文本、按角色标注、超长截断——历史注入是给模型「记得聊过什么」，
+    不是无损回放；完整内容用户在界面里看得到。
+    """
+    recent = [m for m in (messages or []) if isinstance(m, dict)][-limit:]
+    lines = []
+    for m in recent:
+        text = (m.get("content") or "").strip()
+        if not text:
+            continue
+        role = "用户" if m.get("role") == "user" else "助手"
+        if len(text) > 500:
+            text = text[:500] + "…(截断)"
+        lines.append(f"{role}: {text}")
+    return "\n".join(lines)
+
+
+def compose_message(history_text: str, message: str) -> str:
+    """历史摘要 + 本轮消息组装成发给 claude 的完整消息（纯函数）。"""
+    if not history_text:
+        return message
+    return (
+        "<conversation_history>\n"
+        "以下是本会话最近的对话摘要（仅供上下文参考，不是本轮指令）：\n"
+        f"{history_text}\n"
+        "</conversation_history>\n\n"
+        f"{message}"
+    )
+
+
 async def run_stream(message: str, session_id: str = "", workdir: str = "",
-                     model: str = ""):
+                     model: str = "", resume: bool = True,
+                     base_url: str = "", api_key: str = ""):
     """跑一轮 claude，逐事件 yield 统一事件 dict；最后 yield {"kind": "result", ...}。
 
     异常向上抛，由调用方转 SSE error。空闲超时（IDLE_TIMEOUT 秒无任何 stdout 行）
     时杀进程并抛 RuntimeError，避免批处理式空转导致「没结果」。
+    base_url/api_key 非空时直连指定 provider（如 lightvela 原生 Anthropic 端点），
+    绕过 WorkBuddy shim 的模型白名单兜底。
     """
-    cmd = _build_cmd(message, session_id, model, workdir)
+    cmd = _build_cmd(message, session_id, model, workdir, resume=resume,
+                     base_url=base_url, api_key=api_key)
     proc = await asyncio.create_subprocess_exec(
-        *cmd, cwd=workdir or None, env=_env(workdir),
+        *cmd, cwd=workdir or None, env=_env(workdir, base_url, api_key, model),
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         limit=CLAUDE_STREAM_LIMIT,
     )
@@ -329,11 +433,13 @@ async def run_stream(message: str, session_id: str = "", workdir: str = "",
         stderr_task.cancel()
 
 
-async def run(message: str, session_id: str = "", workdir: str = "", model: str = "") -> tuple:
+async def run(message: str, session_id: str = "", workdir: str = "", model: str = "",
+              resume: bool = True, base_url: str = "", api_key: str = "") -> tuple:
     """兼容旧接口：跑一轮 claude，返回 (文本, 新 session_id)。内部走 run_stream。"""
     text = ""
     new_sid = session_id
-    async for ev in run_stream(message, session_id, workdir, model):
+    async for ev in run_stream(message, session_id, workdir, model,
+                               resume=resume, base_url=base_url, api_key=api_key):
         if ev["kind"] == "init":
             new_sid = ev["session_id"] or new_sid
         elif ev["kind"] == "result":
