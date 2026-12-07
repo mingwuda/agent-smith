@@ -72,6 +72,11 @@ def main():
 
     # 11. MCP 挂载：无配置时不出现在命令里；有配置时 --resume 仍在最后
     assert "--mcp-config" not in cmd, "无 MCP 配置时不应挂载"
+    # 11b. 技能桥接：仓库根有 .claude-plugin 时挂 --plugin-dir（在 --resume 之前）
+    if ca._PLUGIN_DIR:
+        assert "--plugin-dir" in cmd and "--resume" not in cmd
+        assert ca._build_cmd("hi", "sid-9", "m1")[-2:] == ["--resume", "sid-9"], \
+            "--plugin-dir 不得挤掉 --resume 的末位"
     import tools.mcp_tools as mcp
     orig = mcp.build_effective_config
     mcp.build_effective_config = lambda ws: [{

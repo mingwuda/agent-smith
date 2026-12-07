@@ -1,3 +1,8 @@
+---
+name: database-interaction
+description: "让 Agent 具备与数据库自然语言交互的能力。用户可以用中文描述数据需求，Agent 自动查看表结构、生成 SQL、执行查询并解读结果。"
+---
+
 # Database Interaction Skill
 
 ## Description

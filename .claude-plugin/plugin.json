@@ -1,0 +1,5 @@
+{
+  "name": "desktop-agent-skills",
+  "version": "1.0.0",
+  "description": "Bridge: mount desktop-agent's own skills into claude sessions"
+}

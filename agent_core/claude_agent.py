@@ -39,6 +39,14 @@ CLAUDE_STREAM_LIMIT = int(os.getenv("CLAUDE_AGENT_STREAM_LIMIT", str(16 * 1024 *
 # 每轮重发，token 成本线性膨胀），改为每轮全新会话 + 只注入最近 N 条摘要。
 HISTORY_LIMIT = int(os.getenv("CLAUDE_AGENT_HISTORY_LIMIT", "10"))
 
+# claude 桥接：仓库根自带 .claude-plugin/plugin.json + skills/，--plugin-dir 指向
+# 仓库根即可把 desktop-agent 自己的 19 个技能以 desktop-agent-skills: 前缀挂进
+# claude 会话，与 claude 自带/全局技能共存不冲突（2026-12-07 实测 19/19 注册）。
+# 注意：SKILL.md 必须带 YAML frontmatter（name/description），缺了会被插件加载器
+# 静默丢弃。打包成单文件等无仓库布局的场景自动降级为不挂载。
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_PLUGIN_DIR = os.path.isdir(os.path.join(_REPO_ROOT, ".claude-plugin")) and _REPO_ROOT or ""
+
 
 def available() -> bool:
     return bool(shutil.which("claude"))
@@ -293,6 +301,8 @@ def _build_cmd(message: str, session_id: str, model: str, workdir: str = "",
            "--settings", _settings_file(base_url, api_key, model),
            "--model", model or DEFAULT_MODEL]
     cmd += _mcp_flags(workdir)
+    if _PLUGIN_DIR:
+        cmd += ["--plugin-dir", _PLUGIN_DIR]
     if resume and session_id:
         cmd += ["--resume", session_id]
     return cmd

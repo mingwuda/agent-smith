@@ -1,3 +1,8 @@
+---
+name: agnes-image-generator
+description: "使用 Agnes Image 2.1 Flash API 生成高质量图像，支持文生图和图生图。"
+---
+
 # Agnes Image Generator
 
 ## 描述

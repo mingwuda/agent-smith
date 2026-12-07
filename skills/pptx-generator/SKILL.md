@@ -1,3 +1,8 @@
+---
+name: pptx-generator
+description: "使用 Node.js 和 PptxGenJS 库生成高质量 PowerPoint 演示文稿，支持 6 种内置主题和 5 种幻灯片类型。"
+---
+
 # PPTX Generator
 
 ## 描述
