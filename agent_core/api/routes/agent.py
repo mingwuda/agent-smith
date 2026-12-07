@@ -237,6 +237,7 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str,
         text_blocks = []      # 过程性 text 块，result 为空时兜底拼接
         try:
             final_text = ""
+            saved = False  # 正常路径落库后置 True，finally 兜底跳过（避免重复 insert）
             new_native_id = native_id  # init 事件会刷新；失败时至少保住上一轮的 id
             async for ev in claude_agent.run_stream(
                     wire_message, native_id, workdir, model=model,
@@ -279,6 +280,7 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str,
             if not final_text:
                 raise RuntimeError("claude 无返回内容")
             session_store.add_message(uid, session_id, "assistant", final_text, model="claude")
+            saved = True
             done = {"type": "done", "content": final_text, "model": "claude"}
             stream_log.append_event(uid, session_id, message_id, done)
             yield f"data: {json.dumps(done, ensure_ascii=False)}\n\n"
@@ -294,6 +296,16 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str,
             # 无论成功/失败都保存 session_id：init/result 都可能带新 id，丢了就无法续接
             if new_native_id and new_native_id != native_id:
                 session_store.set_agent_session_id(uid, session_id, new_native_id)
+            # SSE 中途断开（刷新/切走）时 uvicorn 会 cancel 生成器，循环体走不到
+            # add_message——用户亲眼看到的总结只在前端内存里，重开会话凭空消失
+            # （2026-12-07 16:33 那轮 107 步、流文件无 done、sqlite 无 assistant）。
+            # 这里兜底：已产生的回复文本（完整或部分）照样落库 + 补终态事件，回放可见。
+            if not saved and (final_text or text_blocks):
+                partial = (final_text or "\n\n".join(text_blocks)).strip()
+                if partial:
+                    session_store.add_message(uid, session_id, "assistant", partial, model="claude")
+                    stream_log.append_event(uid, session_id, message_id, {
+                        "type": "done", "content": partial, "model": "claude", "interrupted": True})
             stream_log.clear_running(uid, session_id, message_id, finished=True)
         yield "data: [DONE]\n\n"
 

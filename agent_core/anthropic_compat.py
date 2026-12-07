@@ -144,6 +144,10 @@ def to_openai(body):
                 # tool_result 可能含图片块（如 claude Read 读图）：OpenAI 的 role=tool
                 # content 也支持 parts 数组，图片转 image_url 透传，文本压平。
                 rc = b.get("content")
+                # content 可能是纯字符串（Bash 等单结果工具）——2026-12-07 实测：
+                # 只处理 list 会让字符串结果全变 "(empty)"，模型看到工具输出为空。
+                if isinstance(rc, str):
+                    rc = [{"type": "text", "text": rc}]
                 rparts = []
                 if isinstance(rc, list):
                     for rb in rc:

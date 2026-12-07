@@ -401,6 +401,7 @@ async def run_stream(message: str, session_id: str = "", workdir: str = "",
             logger.warning("[claude] stderr: %s", raw.decode("utf-8", "replace")[:2000])
 
     stderr_task = asyncio.create_task(_read_stderr())
+    proc_ref = proc  # finally 里杀进程用（生成器被关闭时也必须清理）
     try:
         while True:
             line_task = asyncio.ensure_future(proc.stdout.readline())
@@ -431,6 +432,11 @@ async def run_stream(message: str, session_id: str = "", workdir: str = "",
             raise RuntimeError(f"claude 退出码 {rc}")
     finally:
         stderr_task.cancel()
+        # 生成器被提前关闭（SSE 客户端断开 → uvicorn cancel gen() → async for 停止）
+        # 时循环体不会走到 proc.kill()，CLI 会变成孤儿进程继续烧上游 token
+        # （2026-12-07 实测：挂起 1 小时、29 次 api-request）。这里兜底强杀。
+        if proc_ref.returncode is None:
+            proc_ref.kill()
 
 
 async def run(message: str, session_id: str = "", workdir: str = "", model: str = "",
