@@ -235,6 +235,7 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str,
         tool_started_at = {}  # step -> monotonic 起点，算 tool_result 耗时
         tool_args = {}        # step -> tool_start 的 args，tool_result 回填给前端标签
         text_blocks = []      # 过程性 text 块，result 为空时兜底拼接
+        collected_steps = []  # 随最终回复落库（JSON payload），刷新后回放才能重建工具卡片
         try:
             final_text = ""
             saved = False  # 正常路径落库后置 True，finally 兜底跳过（避免重复 insert）
@@ -253,15 +254,21 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str,
                     text_blocks.append(ev["text"])
                     payload = {"type": "token", "content": ev["text"]}
                 elif kind == "thought":
+                    collected_steps.append({"type": "thought", "thought": ev["text"]})
                     payload = {"type": "thought", "thought": ev["text"]}
                 elif kind == "tool_start":
                     tool_started_at[ev["step"]] = time.monotonic()
                     tool_args[ev["step"]] = ev.get("args") or {}
+                    collected_steps.append({"type": "tool_start", "step": ev["step"],
+                                            "tool": ev["tool"], "args": ev.get("args") or {}})
                     payload = {"type": "tool_start", "step": ev["step"],
                                "tool": ev["tool"], "args": ev.get("args") or {}}
                 elif kind == "tool_result":
                     started = tool_started_at.get(ev["step"])
                     dur = int((time.monotonic() - started) * 1000) if started else 0
+                    collected_steps.append({"type": "tool_result", "step": ev["step"],
+                                            "tool": ev["tool"], "args": tool_args.get(ev["step"], {}),
+                                            "result": ev["result"], "error": ev["error"], "duration_ms": dur})
                     payload = {"type": "tool_result", "step": ev["step"],
                                "tool": ev["tool"], "args": tool_args.get(ev["step"], {}),
                                "result": ev["result"], "error": ev["error"], "duration_ms": dur}
@@ -279,7 +286,8 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str,
                 final_text = "\n\n".join(text_blocks).strip()
             if not final_text:
                 raise RuntimeError("claude 无返回内容")
-            session_store.add_message(uid, session_id, "assistant", final_text, model="claude")
+            _save_assistant_result(uid, session_id, display_text or message, final_text,
+                                   steps=collected_steps or None, model="claude")
             saved = True
             done = {"type": "done", "content": final_text, "model": "claude"}
             stream_log.append_event(uid, session_id, message_id, done)
@@ -303,7 +311,8 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str,
             if not saved and (final_text or text_blocks):
                 partial = (final_text or "\n\n".join(text_blocks)).strip()
                 if partial:
-                    session_store.add_message(uid, session_id, "assistant", partial, model="claude")
+                    _save_assistant_result(uid, session_id, display_text or message, partial,
+                                           steps=collected_steps or None, model="claude")
                     stream_log.append_event(uid, session_id, message_id, {
                         "type": "done", "content": partial, "model": "claude", "interrupted": True})
             stream_log.clear_running(uid, session_id, message_id, finished=True)
@@ -324,34 +333,9 @@ async def run_agent(req: RunRequest, request: Request):
     uid = _resolve_user(request)
     session_id = req.thread_id
     if _session_agent(uid, session_id, req.agent) == "claude":
-        import claude_agent
-        if not claude_agent.available():
-            raise HTTPException(503, "claude CLI 未安装")
-        # 与流式分支一致：请求级选择写回会话绑定
-        if req.agent == "claude":
-            session_store.set_agent(uid, session_id, "claude")
-        sess = session_store.get_session(uid, session_id) or {}
-        native_id = sess.get("agent_session_id", "")
-        # 与流式分支对齐：先落 user 消息，失败/刷新时用户的话不消失
-        await _ensure_session(uid, session_id)
-        claude_msg, _display = _claude_prepare_message(uid, req.message, req.attachments)
-        session_store.add_message(uid, session_id, "user", _display or claude_msg)
-        # 与流式分支对齐：历史注入（替代 --resume 全量重放）+ 按模型归属路由上游
-        full_session = session_store.get_session(uid, session_id) or {}
-        history_text = claude_agent.build_history_context(full_session.get("messages") or [])
-        wire_msg = claude_agent.compose_message(history_text, claude_msg)
-        base_url, api_key, _m = claude_agent.resolve_endpoint(req.model)
-        try:
-            text, new_native_id = await claude_agent.run(
-                wire_msg, native_id, sess.get("workspace", ""), model=req.model,
-                resume=False, base_url=base_url, api_key=api_key)
-        except Exception as e:
-            # ponytail: 与 _save_assistant_result 守卫一致，❌ 纯错误文本不落 assistant
-            raise HTTPException(500, f"claude 调用失败: {e}")
-        if new_native_id:
-            session_store.set_agent_session_id(uid, session_id, new_native_id)
-        session_store.add_message(uid, session_id, "assistant", text, model="claude")
-        return RunResponse(result=text, steps=[])
+        # claude 只保留流式一条路：steps 落库/断连兜底/事件回放都在 _claude_stream，
+        # 非流式分支（曾丢 steps 导致刷新后轨迹回放不出来）已删除
+        raise HTTPException(400, "claude 会话仅支持流式接口 /run/stream")
     if not agent:
         init_agent(caller="route.agent.run")
     if not agent:

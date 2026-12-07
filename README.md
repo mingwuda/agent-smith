@@ -95,6 +95,7 @@ Moss Agent 是一个本地/私有部署的桌面 AI 工作台。它基于 FastAP
 | 文档附件 | 支持 PDF / Word / Excel（20MB）与图片（8MB）附件，落盘到工作区，由文件工具/视觉模型处理 |
 | 异步任务跟进 | `run_shell` 长任务自动转后台，配合 `get_async_task` / `wait_async_task` / `cancel_async_task` / `list_async_tasks` 跟进（自适应轮询，进程级内存态） |
 | WorkBuddy 网关 | 内置 OpenAI 兼容 shim，把 Agent 接到 WorkBuddy CN 网关；设置页一键同步 Token 并做端到端健康检查，同时提供 Anthropic 兼容入口供 Claude Code 接入 |
+| Claude Agent | 会话可绑定 Claude（CLI `stream-json` 驱动），仅支持流式 `/run/stream`：思考/工具调用/图片附件实时透出，工具轨迹随回复落库，刷新后可回放 |
 
 ---
 
@@ -1553,8 +1554,8 @@ http://127.0.0.1:8899/docs
 | `/auth/login` | POST | 登录 |
 | `/auth/logout` | POST | 退出 |
 | `/auth/token-login` | GET | 短期 Token 登录 |
-| `/run` | POST | 非流式执行 |
-| `/run/stream` | POST | SSE 流式执行 |
+| `/run` | POST | 非流式执行（仅内置 desktop-agent；claude 会话只走 `/run/stream`） |
+| `/run/stream` | POST | SSE 流式执行（desktop-agent 与 claude 会话统一入口） |
 | `/sessions` | GET/POST | 列出或创建会话 |
 | `/sessions/{id}` | GET/DELETE | 获取或删除会话 |
 | `/sessions/{id}/rename` | PUT | 重命名会话 |

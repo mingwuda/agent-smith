@@ -437,18 +437,3 @@ async def run_stream(message: str, session_id: str = "", workdir: str = "",
         # （2026-12-07 实测：挂起 1 小时、29 次 api-request）。这里兜底强杀。
         if proc_ref.returncode is None:
             proc_ref.kill()
-
-
-async def run(message: str, session_id: str = "", workdir: str = "", model: str = "",
-              resume: bool = True, base_url: str = "", api_key: str = "") -> tuple:
-    """兼容旧接口：跑一轮 claude，返回 (文本, 新 session_id)。内部走 run_stream。"""
-    text = ""
-    new_sid = session_id
-    async for ev in run_stream(message, session_id, workdir, model,
-                               resume=resume, base_url=base_url, api_key=api_key):
-        if ev["kind"] == "init":
-            new_sid = ev["session_id"] or new_sid
-        elif ev["kind"] == "result":
-            text = ev["text"]
-            new_sid = ev["session_id"] or new_sid
-    return text, new_sid

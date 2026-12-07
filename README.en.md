@@ -48,6 +48,7 @@ It works well as a personal or intranet team assistant for reading and writing w
 | Document Attachments | Attach PDF / Word / Excel files to a turn |
 | Async task tracking | Long `run_shell` runs are auto-backgrounded and tracked via `get_async_task` / `wait_async_task` / `cancel_async_task` / `list_async_tasks` (adaptive polling, in-process memory) |
 | WorkBuddy Gateway | Built-in OpenAI-compatible shim connecting the Agent to the WorkBuddy CN gateway; one-click token sync with end-to-end health check in settings, plus an Anthropic-compatible entry point for Claude Code |
+| Claude Agent | Sessions can bind the Claude CLI (`stream-json` driver), streaming-only via `/run/stream`: thinking/tool calls/image attachments stream live, tool traces persist with the reply and replay after refresh |
 
 ---
 
@@ -767,8 +768,8 @@ Main endpoints:
 | `/auth/login` | POST | Login |
 | `/auth/logout` | POST | Logout |
 | `/auth/token-login` | GET | Short-lived token login |
-| `/run` | POST | Non-streaming execution |
-| `/run/stream` | POST | SSE streaming execution |
+| `/run` | POST | Non-streaming execution (built-in desktop-agent only; claude sessions must use `/run/stream`) |
+| `/run/stream` | POST | SSE streaming execution (unified entry for desktop-agent and claude sessions) |
 | `/sessions` | GET/POST | List or create sessions |
 | `/sessions/{id}` | GET/DELETE | Get or delete a session |
 | `/sessions/{id}/rename` | PUT | Rename a session |
