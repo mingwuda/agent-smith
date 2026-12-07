@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from api.deps import _get_current_user
-from services.workspace import _safe_attachments, _display_user_message, _user_image_urls, _append_artifact_links
+from services.workspace import _safe_attachments, _display_user_message, _user_image_urls, _append_artifact_links, _workspace_for_user
 from services.agent_service import (
     _ensure_session,
     _is_skill_inventory_query,
@@ -149,10 +149,21 @@ def _cleanup_finished_hubs() -> None:
 
 # ---------- claude agent 分支（参考 ekko studio 的 coding-agent 路由） ----------
 
-def _resolve_workdir(uid: str, session_id: str) -> str:
-    """claude 的工作目录：用会话已设的工作区，否则空 = 继承服务端 cwd。"""
-    sess = session_store.get_session(uid, session_id) or {}
-    return sess.get("workspace", "") or ""
+def _resolve_workdir(uid: str, session_id: str, project_id: str = "") -> str:
+    """claude 子进程的工作目录，与 desktop-agent 分支同一套解析（方案B）：
+
+    1. 前端实时传入的 project_id 对应项目目录（用户当前选中的项目，立即生效）
+    2. 会话关联项目的 directory_path
+    3. 会话自身 workspace 兜底
+    4. 都没有 → 用户默认工作区（WORKSPACE_BASE/<uid>），而不是空串继承服务端 cwd
+       （否则 claude 会落在 /opt/desktop-agent 这类安装目录里干活）。
+    """
+    ws = ""
+    if project_id:
+        ws = session_store.get_project_workspace(uid, project_id)
+    if not ws:
+        ws = session_store.get_session_workspace(uid, session_id)
+    return ws or str(_workspace_for_user(uid))
 
 def _session_agent(uid: str, session_id: str, req_agent: str = "") -> str:
     """会话绑定的 agent 优先，请求里显式指定时可覆盖。空 = 内置 desktop-agent。"""
@@ -456,7 +467,7 @@ async def run_agent_stream(req: RunRequest, request: Request):
         if req.agent == "claude":
             session_store.set_agent(uid, session_id, "claude")
         claude_msg, _display = _claude_prepare_message(uid, req.message, req.attachments)
-        return await _claude_stream(uid, session_id, claude_msg, _resolve_workdir(uid, session_id), req.agent, display_text=_display, model=req.model)
+        return await _claude_stream(uid, session_id, claude_msg, _resolve_workdir(uid, session_id, req.project_id), req.agent, display_text=_display, model=req.model)
     if not agent:
         init_agent(caller="route.agent.stream")
     if not agent:
