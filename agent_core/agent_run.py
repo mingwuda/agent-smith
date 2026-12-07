@@ -682,7 +682,10 @@ class AgentRunMixin:
                         return
                     except Exception as exc:
                         logger.warning("[stream_events] 事件消费异常: %s", exc, exc_info=True)
-                        yield {"_stream_event_error": str(exc)}
+                        # 必须带上异常类型名：无参 TimeoutError 的 str() 是空串，
+                        # 而下游是按「有没有这个键/消息真不真」判断的，空串会让整条错误
+                        # 被当成未知事件丢弃 → 本轮无输出、前端只看到"没有返回最终回答"。
+                        yield {"_stream_event_error": str(exc) or type(exc).__name__}
                         # 事件流已处于错误态, 重建 task 会立即再次抛同一异常,
                         # 若用 continue 会陷入无限循环(每轮对同一个已失败 task 调 .result() 反复抛异常)。
                         # 改为 return: 仅产出一次错误事件, 让消费端 async for 自然结束。
@@ -914,7 +917,9 @@ class AgentRunMixin:
                                     if _is_rl else self.config.llm_idle_max_retries),
                         })
                     _retry_notif_list.clear()
-                if event.get("_stream_event_error"):
+                # 判「键是否存在」而非真值：异常消息可能是空串（如无参 TimeoutError），
+                # 用 event.get(...) 判真会把这条错误静默丢掉（历史故障：空回复 + 前端"没有返回最终回答"）。
+                if "_stream_event_error" in event:
                     err_msg = str(event["_stream_event_error"])
                     # 区分「模型超时」与一般性事件流异常，给出可读提示（不再伪装成工具错误卡片）
                     is_timeout = ("TimeoutError" in err_msg) or ("timed out" in err_msg.lower())
