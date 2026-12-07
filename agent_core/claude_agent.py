@@ -215,8 +215,32 @@ def _mcp_flags(workdir: str) -> list:
         servers = build_effective_config(workdir or "")
         mcp_servers = {}
         for s in servers or []:
-            name, command = s.get("name"), s.get("command", "")
-            if name and command:
+            name = s.get("name", "")
+            transport = (s.get("transport") or "stdio").lower()
+            if not name:
+                continue
+            if transport in ("http", "https", "streamable",
+                             "streamable_http", "streamable-http"):
+                # HTTP 型（如 WeKnora MCP Server）：claude CLI 原生支持
+                if not s.get("url"):
+                    continue
+                mcp_servers[name] = {
+                    "type": "http", "url": s["url"],
+                    "headers": {str(k): str(v)
+                                for k, v in (s.get("headers") or {}).items()},
+                }
+            elif transport == "sse":
+                if not s.get("url"):
+                    continue
+                mcp_servers[name] = {
+                    "type": "sse", "url": s["url"],
+                    "headers": {str(k): str(v)
+                                for k, v in (s.get("headers") or {}).items()},
+                }
+            else:
+                command = s.get("command", "")
+                if not command:
+                    continue
                 mcp_servers[name] = {
                     "type": "stdio", "command": command,
                     "args": [str(a) for a in (s.get("args") or [])],

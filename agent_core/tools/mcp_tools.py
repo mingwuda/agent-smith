@@ -10,8 +10,9 @@
 - 线程安全：通过 loop.call_soon_threadsafe + Future 桥接同步/异步边界。
 - stdin 写入串行化：同一 session 的写入用 asyncio.Lock 保护，避免字节交错。
 - stderr 后台消费：子进程 stderr 持续读取并打日志，防止管道死锁。
-- 支持 stdio transport；SSE 框架已预留但显式报错，避免静默失败。
-- 不依赖 mcp SDK，兼容 Python 3.9+。
+- 支持 stdio transport；支持 Streamable HTTP / SSE transport（官方 mcp SDK，
+  连接生命周期由常驻 runner task 持有，请求经队列串行执行）。
+- 不依赖自研协议实现，HTTP 传输复用 mcp SDK 的协议协商与重连语义。
 """
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ import sys
 import threading
 from concurrent.futures import Future
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field, create_model
@@ -236,11 +237,128 @@ class _StdioMCPSession:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# 2.5 HTTP 会话（Streamable HTTP / SSE transport，官方 mcp SDK）
+# ─────────────────────────────────────────────────────────────────────────────
+
+class _HttpMCPSession:
+    """Streamable HTTP / SSE transport 的 MCP 会话（官方 mcp SDK 实现）。
+
+    SDK 的 client 上下文（streamablehttp_client / sse_client）必须在**同一个
+    task** 里进入并保持存活——anyio task group 跨 task 退出会崩。因此这里用
+    常驻 runner task 持有连接生命周期，请求经 asyncio.Queue 串行投递执行。
+    所有方法必须在 _bg_loop 线程中调用。
+    """
+
+    def __init__(self, name: str, url: str, transport: str,
+                 headers: Optional[Dict[str, str]] = None,
+                 timeout_s: float = 30.0, sse_read_timeout: float = 300.0):
+        self.name = name
+        self._url = url
+        self._transport = transport  # "http" (streamable) 或 "sse"
+        self._headers = {str(k): str(v) for k, v in (headers or {}).items()}
+        self._timeout_s = timeout_s
+        self._sse_read_timeout = sse_read_timeout
+        self._runner: Optional[asyncio.Task] = None
+        self._closed = False
+        self._session: Optional[Any] = None  # mcp.ClientSession
+        self._ready = asyncio.Event()
+        self._init_error: Optional[BaseException] = None
+        # 请求串行化：HTTP MCP server 通常单会话单请求，避免并发交错
+        self._req_lock = asyncio.Lock()
+
+    async def start(self):
+        self._runner = asyncio.create_task(self._run())
+        await asyncio.wait_for(self._ready.wait(), timeout=self._timeout_s + 10)
+        if self._init_error:
+            raise self._init_error
+
+    async def _run(self):
+        """常驻 runner：持有 SDK client 上下文与 ClientSession 生命周期。"""
+        try:
+            from mcp import ClientSession
+            if self._transport == "sse":
+                from mcp.client.sse import sse_client as client_ctx
+            else:
+                from mcp.client.streamable_http import streamablehttp_client as client_ctx
+
+            if self._transport == "sse":
+                ctx = client_ctx(self._url, headers=self._headers,
+                                 timeout=self._timeout_s,
+                                 sse_read_timeout=self._sse_read_timeout)
+            else:
+                ctx = client_ctx(self._url, headers=self._headers,
+                                 timeout=self._timeout_s,
+                                 sse_read_timeout=self._sse_read_timeout)
+
+            # streamablehttp_client 返回 (read, write, get_session_id)，
+            # sse_client 返回 (read, write)——按位置取前两个，兼容两者
+            async with ctx as streams:
+                read, write = streams[0], streams[1]
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    self._session = session
+                    self._ready.set()
+                    # 保持连接存活，串行处理请求队列
+                    while not self._closed:
+                        await asyncio.sleep(0.5)
+        except asyncio.CancelledError:
+            pass
+        except BaseException as exc:  # anyio task group 内部异常也在这里收口
+            self._init_error = exc
+            self._ready.set()
+
+    async def send_request(self, method: str, params: dict) -> dict:
+        """发送 JSON-RPC 请求（仅支持 tools/list、tools/call、ping）。"""
+        if self._closed or self._session is None:
+            raise RuntimeError(f"HTTP MCP session '{self.name}' 未就绪或已关闭")
+        async with self._req_lock:
+            if method == "tools/list":
+                resp = await asyncio.wait_for(self._session.list_tools(),
+                                              timeout=120)
+                return {"tools": [
+                    {"name": t.name, "description": t.description or "",
+                     "inputSchema": (t.inputSchema.model_dump()
+                                     if hasattr(t.inputSchema, "model_dump")
+                                     else t.inputSchema)}
+                    for t in resp.tools]}
+            if method == "tools/call":
+                import mcp.types as _t
+                resp = await asyncio.wait_for(
+                    self._session.call_tool(params.get("name", ""),
+                                            params.get("arguments") or {}),
+                    timeout=300)
+                content_parts = []
+                for item in (resp.content or []):
+                    if isinstance(item, _t.TextContent):
+                        content_parts.append(item.text)
+                    else:
+                        content_parts.append(
+                            item.model_dump_json(exclude_none=True)
+                            if hasattr(item, "model_dump_json") else str(item))
+                out = {"content": [{"type": "text", "text": p}
+                                   for p in content_parts]}
+                if resp.isError:
+                    out["isError"] = True
+                return out
+            raise ValueError(f"HTTP MCP 不支持的方法: {method}")
+
+    async def close(self):
+        self._closed = True
+        if self._runner and not self._runner.done():
+            self._runner.cancel()
+            try:
+                await self._runner
+            except (asyncio.CancelledError, Exception):
+                pass
+        self._session = None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # 3. MCP Server 连接（跑在后台 loop 上）
 # ─────────────────────────────────────────────────────────────────────────────
 
 class MCPServerConnection:
-    """单个 MCP Server 的长连接会话管理器。
+    """单个 MCP Server 的长连接会话管理器（stdio / streamable-http / sse）。
 
     注意：所有 async 方法都通过 _bg_loop.submit() 在后台 loop 中执行。
     外部调用方拿到的是 concurrent.futures.Future，用 .result() 同步等待。
@@ -249,9 +367,18 @@ class MCPServerConnection:
     def __init__(self, name: str, config: Dict[str, Any]):
         self.name = name
         self.config = config
-        self._session: Optional[_StdioMCPSession] = None
+        self._session: Optional[Union[_StdioMCPSession, _HttpMCPSession]] = None
         # 连接级锁：防止并发首次连接时起多个子进程
         self._connect_lock = asyncio.Lock()
+
+    def _transport(self) -> str:
+        """归一化传输类型：http/https/streamable → http；sse → sse；默认 stdio。"""
+        t = (self.config.get("transport") or "").lower()
+        if t in ("http", "https", "streamable", "streamable_http", "streamable-http"):
+            return "http"
+        if t == "sse":
+            return "sse"
+        return "stdio"
 
     # ── 内部 async 方法（在后台 loop 中运行） ──
 
@@ -263,6 +390,22 @@ class MCPServerConnection:
         async with self._connect_lock:
             # 双重检查：可能在等锁时已被其他调用建立连接
             if self._session is not None and not self._session._closed:
+                return
+
+            transport = self._transport()
+
+            if transport in ("http", "sse"):
+                url = self.config.get("url", "")
+                if not url:
+                    raise ValueError(f"MCP server '{self.name}' 缺少 url 配置")
+                self._session = _HttpMCPSession(
+                    self.name, url, transport,
+                    headers=self.config.get("headers") or {},
+                    timeout_s=float(self.config.get("timeout", 30)),
+                    sse_read_timeout=float(self.config.get("sse_read_timeout", 300)),
+                )
+                await self._session.start()
+                logger.info("[MCP:%s] 已连接 (%s)", self.name, transport)
                 return
 
             command = self.config.get("command", "")
@@ -466,11 +609,11 @@ def create_mcp_tools(server_configs: List[Dict[str, Any]]) -> List[StructuredToo
     Args:
         server_configs: MCP Server 配置列表，每个条目包含：
             - name: server 标识
-            - transport: "stdio" (默认) 或 "sse"
-            - command: stdio 模式下要执行的命令
-            - args: 命令参数列表
-            - env: 环境变量字典
-            - url: SSE 模式下的服务地址
+            - transport: "stdio" (默认) / "http" (Streamable HTTP) / "sse"
+            - command/args/env: stdio 模式参数
+            - url: http/sse 模式的服务地址（如 WeKnora 的 /mcp/<endpoint_id>）
+            - headers: http/sse 模式的请求头（如 {"Authorization": "Bearer <token>"}）
+            - timeout: http/sse 连接超时秒数（默认 30）
 
     Returns:
         LangChain StructuredTool 列表
@@ -491,9 +634,17 @@ def create_mcp_tools(server_configs: List[Dict[str, Any]]) -> List[StructuredToo
             continue
 
         transport = (cfg.get("transport") or "stdio").lower()
-        if transport != "stdio":
-            logger.warning("[MCP] server '%s' 使用 '%s' transport，当前仅支持 stdio，已跳过", name, transport)
+        if transport not in ("stdio", "http", "https", "sse",
+                             "streamable", "streamable_http", "streamable-http"):
+            logger.warning("[MCP] server '%s' 使用未知 transport '%s'，已跳过",
+                           name, transport)
             _set_status(name, "skipped", 0, f"不支持的 transport: {transport}", source)
+            continue
+        if transport in ("http", "https", "sse", "streamable",
+                         "streamable_http", "streamable-http") and not cfg.get("url"):
+            logger.warning("[MCP] server '%s' 是 %s 传输但缺少 url，已跳过",
+                           name, transport)
+            _set_status(name, "skipped", 0, "http/sse 传输缺少 url 配置", source)
             continue
 
         _set_status(name, "connecting", 0, "", source)
