@@ -234,7 +234,7 @@ class Handler(BaseHTTPRequestHandler):
         if not abody.get("stream", True):
             chunks = list(anthropic_compat.sse_lines(upstream))
             upstream.close()
-            text, usage, finish = "", {}, None
+            text, reasoning, usage, finish = "", "", {}, None
             tool_calls = {}
             for line in chunks:
                 s = line.decode("utf-8", "replace").strip()
@@ -252,6 +252,7 @@ class Handler(BaseHTTPRequestHandler):
                 for ch in c.get("choices") or []:
                     delta = ch.get("delta") or {}
                     text += delta.get("content") or ""
+                    reasoning += delta.get("reasoning_content") or ""
                     finish = ch.get("finish_reason") or finish
                     for t in delta.get("tool_calls") or []:
                         cur = tool_calls.setdefault(t.get("index", 0), {"id": t.get("id"), "function": {"name": "", "arguments": ""}})
@@ -260,7 +261,8 @@ class Handler(BaseHTTPRequestHandler):
                             cur["function"]["name"] = fn["name"]
                         cur["function"]["arguments"] += fn.get("arguments") or ""
             msg = anthropic_compat.from_openai(
-                {"choices": [{"message": {"content": text, "tool_calls": list(tool_calls.values())},
+                {"choices": [{"message": {"content": text, "reasoning_content": reasoning,
+                                          "tool_calls": list(tool_calls.values())},
                               "finish_reason": finish}], "usage": usage}, model, msg_id)
             return self._send_json(200, msg)
 

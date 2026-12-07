@@ -4,6 +4,7 @@
 覆盖：init / text / thinking / tool_use→tool_result 配对（step 同号）/ result /
 非 JSON 行容错 / is_error 传递。跑法：python3 tests/check_claude_stream_parse.py
 """
+import json
 import os
 import sys
 
@@ -69,7 +70,29 @@ def main():
     assert "--verbose" in cmd and "--dangerously-skip-permissions" in cmd
     assert ca._build_cmd("hi", "sid-9", "m1")[-2:] == ["--resume", "sid-9"]
 
-    print("ALL PASS (10/10)")
+    # 11. MCP 挂载：无配置时不出现在命令里；有配置时 --resume 仍在最后
+    assert "--mcp-config" not in cmd, "无 MCP 配置时不应挂载"
+    import tools.mcp_tools as mcp
+    orig = mcp.build_effective_config
+    mcp.build_effective_config = lambda ws: [{
+        "name": "demo", "command": "uvx", "args": ["demo-mcp"],
+        "env": {"K": "V"}, "source": "global"}]
+    try:
+        cmd2 = ca._build_cmd("hi", "sid-9", "m1", "/tmp")
+        cfg_i = cmd2.index("--mcp-config")
+        mcp_cfg = json.loads(cmd2[cfg_i + 1])
+        assert mcp_cfg["mcpServers"]["demo"]["command"] == "uvx"
+        assert mcp_cfg["mcpServers"]["demo"]["args"] == ["demo-mcp"]
+        assert mcp_cfg["mcpServers"]["demo"]["env"] == {"K": "V"}
+        assert cmd2[-2:] == ["--resume", "sid-9"], "--resume 必须保持在最后"
+        assert "--strict-mcp-config" in cmd2
+        # 坏配置降级：缺 command 的 server 被跳过，不炸
+        mcp.build_effective_config = lambda ws: [{"name": "bad"}]
+        assert "--mcp-config" not in ca._build_cmd("hi", "", "m1", "/tmp")
+    finally:
+        mcp.build_effective_config = orig
+
+    print("ALL PASS (11/11)")
 
 
 if __name__ == "__main__":

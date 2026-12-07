@@ -5,6 +5,7 @@
 # 失败即退出非零，方便塞进部署脚本。
 set -uo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PORT="${WB_SHIM_PORT:-15721}"
 BASE="http://127.0.0.1:$PORT"
 fail=0
@@ -39,11 +40,21 @@ else
   echo "FAIL: ${an:0:200}"; fail=1
 fi
 
-hdr "4. Claude Code 端到端"
+hdr "4. Claude Code 端到端（应用实际路径 claude_agent.run）"
+# 裸 `claude -p` 会 400「模型不存在」：自定义模型要靠 claude_agent 注入的
+# ANTHROPIC_CUSTOM_MODEL_OPTION + 运行时 settings，直接调它才测到真实路径。
 if command -v claude >/dev/null; then
-  out=$(cd /tmp && env -u http_proxy -u https_proxy -u all_proxy \
-    -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
-    claude -p "只回复两个字：你好" 2>&1 | tail -1)
+  PY="$SCRIPT_DIR/.venv/bin/python"
+  [[ -x "$PY" ]] || PY="$(command -v python3)"
+  out=$(cd /tmp && WB_SHIM_BASE_URL="$BASE" "$PY" -c '
+import asyncio, sys
+sys.path.insert(0, "/opt/desktop-agent/agent_core")
+import claude_agent
+if not claude_agent.available():
+    sys.exit("claude CLI 未找到")
+text, sid = asyncio.run(claude_agent.run("只回复两个字：你好"))
+print(text)
+' 2>&1)
   echo "$out"
   grep -q '你好' <<<"$out" || { echo "FAIL: 没拿到预期回复"; fail=1; }
 else

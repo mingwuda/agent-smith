@@ -172,7 +172,6 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str, 
     async def gen():
         if not claude_agent.available():
             err = "claude CLI 未安装，请在 Agent 管理页安装后再试"
-            session_store.add_message(uid, session_id, "assistant", "❌ " + err, model="claude")
             yield f"data: {json.dumps({'type': 'error', 'content': err}, ensure_ascii=False)}\n\n"
             yield "data: [DONE]\n\n"
             return
@@ -180,6 +179,7 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str, 
         native_id = sess.get("agent_session_id", "")
         # claude 分支此前不落 user 消息：一旦失败/页面刷新，用户刚发的话凭空消失，
         # 观感就是「没有正确响应」。与 desktop-agent 分支对齐：进分支先落 user 消息。
+        await _ensure_session(uid, session_id)
         session_store.add_message(uid, session_id, "user", message)
         message_id = str(uuid.uuid4())
         stream_log.mark_running(uid, session_id, message_id)
@@ -189,10 +189,15 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str, 
         text_blocks = []      # 过程性 text 块，result 为空时兜底拼接
         try:
             final_text = ""
-            new_native_id = ""
+            new_native_id = native_id  # init 事件会刷新；失败时至少保住上一轮的 id
             async for ev in claude_agent.run_stream(message, native_id, workdir):
                 kind = ev["kind"]
                 payload = None
+                if kind == "init":
+                    # init 在 CLI 启动时就带 session_id；失败/超时也要能续接
+                    if ev.get("session_id"):
+                        new_native_id = ev["session_id"]
+                    continue
                 if kind == "text":
                     text_blocks.append(ev["text"])
                     payload = {"type": "token", "content": ev["text"]}
@@ -211,15 +216,14 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str, 
                                "result": ev["result"], "error": ev["error"], "duration_ms": dur}
                 elif kind == "result":
                     final_text = ev["text"]
-                    new_native_id = ev["session_id"]
+                    if ev.get("session_id"):
+                        new_native_id = ev["session_id"]
                     if ev.get("is_error"):
                         raise RuntimeError(final_text or "claude 返回错误")
                     continue
                 if payload:
                     stream_log.append_event(uid, session_id, message_id, payload)
                     yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
-            if new_native_id and new_native_id != native_id:
-                session_store.set_agent_session_id(uid, session_id, new_native_id)
             if not final_text:
                 final_text = "\n\n".join(text_blocks).strip()
             if not final_text:
@@ -231,11 +235,15 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str, 
         except Exception as e:
             logger.exception("[claude] run failed")
             err = f"claude 调用失败: {e}"
-            session_store.add_message(uid, session_id, "assistant", "❌ " + err, model="claude")
+            # ponytail: 与 _save_assistant_result 的守卫一致——❌ 纯错误文本不落 assistant，
+            # 否则下轮回灌 LLM 触发级联 400（2026-10-02 事故）。错误只走 SSE 给用户看。
             err_ev = {"type": "error", "content": err}
             stream_log.append_event(uid, session_id, message_id, err_ev)
             yield f"data: {json.dumps(err_ev, ensure_ascii=False)}\n\n"
         finally:
+            # 无论成功/失败都保存 session_id：init/result 都可能带新 id，丢了就无法续接
+            if new_native_id and new_native_id != native_id:
+                session_store.set_agent_session_id(uid, session_id, new_native_id)
             stream_log.clear_running(uid, session_id, message_id, finished=True)
         yield "data: [DONE]\n\n"
 
@@ -257,10 +265,21 @@ async def run_agent(req: RunRequest, request: Request):
         import claude_agent
         if not claude_agent.available():
             raise HTTPException(503, "claude CLI 未安装")
+        # 与流式分支一致：请求级选择写回会话绑定
+        if req.agent == "claude":
+            session_store.set_agent(uid, session_id, "claude")
         sess = session_store.get_session(uid, session_id) or {}
-        text, native_id = await claude_agent.run(req.message, sess.get("agent_session_id", ""), sess.get("workspace", ""))
-        if native_id:
-            session_store.set_agent_session_id(uid, session_id, native_id)
+        native_id = sess.get("agent_session_id", "")
+        # 与流式分支对齐：先落 user 消息，失败/刷新时用户的话不消失
+        await _ensure_session(uid, session_id)
+        session_store.add_message(uid, session_id, "user", req.message)
+        try:
+            text, new_native_id = await claude_agent.run(req.message, native_id, sess.get("workspace", ""))
+        except Exception as e:
+            # ponytail: 与 _save_assistant_result 守卫一致，❌ 纯错误文本不落 assistant
+            raise HTTPException(500, f"claude 调用失败: {e}")
+        if new_native_id:
+            session_store.set_agent_session_id(uid, session_id, new_native_id)
         session_store.add_message(uid, session_id, "assistant", text, model="claude")
         return RunResponse(result=text, steps=[])
     if not agent:
@@ -379,6 +398,9 @@ async def run_agent_stream(req: RunRequest, request: Request):
     session_id = req.thread_id
     # claude 会话不依赖内置 agent 初始化，先分流（避免无 key 时 503）
     if _session_agent(uid, session_id, req.agent) == "claude":
+        # 请求级选择写回会话绑定：刷新/重开页面后选择器能恢复 claude（否则丢回 desktop-agent）
+        if req.agent == "claude":
+            session_store.set_agent(uid, session_id, "claude")
         return await _claude_stream(uid, session_id, req.message, _resolve_workdir(uid, session_id), req.agent)
     if not agent:
         init_agent(caller="route.agent.stream")

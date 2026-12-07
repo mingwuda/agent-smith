@@ -263,6 +263,20 @@ def add_message(user_id: str, session_id: str, role: str, content: str, model: s
     return get_session(user_id, session_id)
 
 
+def set_agent(user_id: str, session_id: str, agent: str) -> bool:
+    """绑定会话的 agent（desktop-agent/claude）。空值归一为 desktop-agent。
+
+    请求级 agent 只在当次生效；路由层在分支确定后调用本方法写回，
+    刷新/重开页面时前端选择器才能从会话绑定恢复用户的选择。
+    """
+    with _connect(user_id) as conn:
+        cur = conn.execute(
+            "UPDATE sessions SET agent = ? WHERE id = ?",
+            ((agent or "desktop-agent").strip(), session_id),
+        )
+        return cur.rowcount > 0
+
+
 def set_agent_session_id(user_id: str, session_id: str, native_id: str) -> bool:
     """保存 claude 原生会话 id，供下一轮 --resume 续接。"""
     with _connect(user_id) as conn:

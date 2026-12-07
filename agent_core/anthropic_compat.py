@@ -187,6 +187,8 @@ def from_openai(resp, model, msg_id):
     choice = (resp.get("choices") or [{}])[0]
     m = choice.get("message") or {}
     content = []
+    if m.get("reasoning_content"):
+        content.append({"type": "thinking", "thinking": m["reasoning_content"]})
     if m.get("content"):
         content.append({"type": "text", "text": m["content"]})
     for tc in m.get("tool_calls") or []:
@@ -238,9 +240,19 @@ def sse_translate(openai_lines, model, msg_id):
 
     text_open = False          # 当前是否有打开的 text block
     text_idx = 0
+    think_open = False         # 当前是否有打开的 thinking block
+    think_idx = 0
     blocks = 0                 # 已开过的 content_block 序号
     tool_state = {}            # upstream tool_calls index -> anthropic block index
     finish, usage = None, {}
+
+    def _close_thinking():
+        """关闭 thinking block（若开着），返回要发出的事件列表。"""
+        nonlocal think_open
+        if not think_open:
+            return []
+        think_open = False
+        return [ev("content_block_stop", {"type": "content_block_stop", "index": think_idx})]
 
     for raw in openai_lines:
         line = raw.decode("utf-8", "replace").strip() if isinstance(raw, bytes) else raw.strip()
@@ -259,7 +271,18 @@ def sse_translate(openai_lines, model, msg_id):
             d, fr = ch.get("delta") or {}, ch.get("finish_reason")
             if fr:
                 finish = fr
+            # 上游 reasoning_content → Anthropic thinking block（Claude Code 据此展示思考过程）
+            if d.get("reasoning_content"):
+                if not think_open:
+                    think_open, think_idx = True, blocks
+                    blocks += 1
+                    yield ev("content_block_start", {"type": "content_block_start", "index": think_idx,
+                             "content_block": {"type": "thinking", "thinking": ""}})
+                yield ev("content_block_delta", {"type": "content_block_delta", "index": think_idx,
+                         "delta": {"type": "thinking_delta", "thinking": d["reasoning_content"]}})
             if d.get("content"):
+                for e in _close_thinking():
+                    yield e
                 if not text_open:
                     yield ev("content_block_start", {"type": "content_block_start", "index": blocks,
                              "content_block": {"type": "text", "text": ""}})
@@ -268,6 +291,8 @@ def sse_translate(openai_lines, model, msg_id):
                 yield ev("content_block_delta", {"type": "content_block_delta", "index": text_idx,
                          "delta": {"type": "text_delta", "text": d["content"]}})
             for tc in d.get("tool_calls") or []:
+                for e in _close_thinking():
+                    yield e
                 i = tc.get("index", 0)
                 fn = tc.get("function") or {}
                 if i not in tool_state:
@@ -284,6 +309,8 @@ def sse_translate(openai_lines, model, msg_id):
                              "index": tool_state[i],
                              "delta": {"type": "input_json_delta", "partial_json": fn["arguments"]}})
 
+    for e in _close_thinking():
+        yield e
     if text_open:
         yield ev("content_block_stop", {"type": "content_block_stop", "index": text_idx})
     for idx in tool_state.values():

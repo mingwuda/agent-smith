@@ -201,13 +201,49 @@ def _parse_stream_line(line: str, step_counter: list, tool_names: dict) -> list:
     return []  # stream_events / 其他控制事件忽略
 
 
-def _build_cmd(message: str, session_id: str, model: str) -> list:
-    """构造 claude CLI 命令。stream-json 必须配 --verbose（CLI 硬性要求）。"""
+def _mcp_flags(workdir: str) -> list:
+    """把 desktop-agent 的 MCP 配置翻译成 claude 的 --mcp-config 参数。
+
+    复用 tools.mcp_tools.build_effective_config（全局 config.mcp_servers + 项目
+    .mcp.json 合并），与 desktop-agent 分支同一份工具来源；claude 侧用
+    --strict-mcp-config 只认这里给的 server，不加载用户全局 ~/.claude.json 的，
+    保证服务端行为确定。任何失败都降级为不挂载（聊天不因 MCP 配置问题中断）。
+    """
+    try:
+        # ponytail: 惰性导入——langchain_core 较重，纯解析/自检场景不付这笔开销
+        from tools.mcp_tools import build_effective_config
+        servers = build_effective_config(workdir or "")
+        mcp_servers = {}
+        for s in servers or []:
+            name, command = s.get("name"), s.get("command", "")
+            if name and command:
+                mcp_servers[name] = {
+                    "type": "stdio", "command": command,
+                    "args": [str(a) for a in (s.get("args") or [])],
+                    "env": {str(k): str(v) for k, v in (s.get("env") or {}).items()},
+                }
+        if not mcp_servers:
+            return []
+        logger.info("[claude] 挂载 %d 个 MCP server: %s",
+                    len(mcp_servers), ", ".join(mcp_servers))
+        return ["--strict-mcp-config", "--mcp-config",
+                json.dumps({"mcpServers": mcp_servers}, ensure_ascii=False)]
+    except Exception as exc:
+        logger.warning("[claude] MCP 配置加载失败，本次不挂载: %s", exc)
+        return []
+
+
+def _build_cmd(message: str, session_id: str, model: str, workdir: str = "") -> list:
+    """构造 claude CLI 命令。stream-json 必须配 --verbose（CLI 硬性要求）。
+
+    --resume 必须保持在最后（check_claude_stream_parse 断言 cmd[-2:]）。
+    """
     cmd = ["claude", "-p", message,
            "--output-format", "stream-json", "--verbose",
            "--dangerously-skip-permissions",
            "--settings", _settings_file(),
            "--model", model or DEFAULT_MODEL]
+    cmd += _mcp_flags(workdir)
     if session_id:
         cmd += ["--resume", session_id]
     return cmd
@@ -220,7 +256,7 @@ async def run_stream(message: str, session_id: str = "", workdir: str = "",
     异常向上抛，由调用方转 SSE error。空闲超时（IDLE_TIMEOUT 秒无任何 stdout 行）
     时杀进程并抛 RuntimeError，避免批处理式空转导致「没结果」。
     """
-    cmd = _build_cmd(message, session_id, model)
+    cmd = _build_cmd(message, session_id, model, workdir)
     proc = await asyncio.create_subprocess_exec(
         *cmd, cwd=workdir or None, env=_env(workdir),
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
