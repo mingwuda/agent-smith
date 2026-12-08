@@ -84,6 +84,12 @@ setInterval(loadSessions, 60000);
     addMessage('cd agent_core\npython main.py', 'system');
     addMessage(t('refreshAfterStart'), 'system');
   }
-  // ponytail: 默认落在会话中心（ekko 风格），页签在后台已还原好，点卡片/图标即进聊天。
-  if (typeof IconRail !== 'undefined') IconRail.go('center');
+  // 还原上次的主区视图（工作区/聊天/会话中心）；无记录或上次在 Agent 管理页则落在会话中心。
+  // ponytail: Agent 页还原依赖 /agents/status 异步检测，低频场景不值得为它加时序处理。
+  let railView = 'center';
+  try { railView = localStorage.getItem('desktop_rail_view') || 'center'; } catch (e) {}
+  if (!['chat', 'workspace', 'center'].includes(railView)) railView = 'center';
+
+  // 页签在后台已还原好，按上次所在视图原地还原，刷新不再被打回会话中心。
+  if (typeof IconRail !== 'undefined') IconRail.go(railView);
 })();

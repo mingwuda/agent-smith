@@ -28,7 +28,7 @@ function check(name, cond, detail) {
 }
 
 // ---------- A. 空闲超时语义 ----------
-check('A1 空闲超时为 120s', /_frontendIdleTimeoutMs\s*=\s*120000/.test(SRC));
+check('A1 空闲超时为 180s（120s→180s：放宽以容忍长思考间隙）', /_frontendIdleTimeoutMs\s*=\s*180000/.test(SRC));
 
 check('A2 不再有 300s 总时长超时', !/Math\.max\(\s*300000/.test(SRC) && !/_frontendFetchTimeoutMs/.test(SRC));
 
@@ -62,6 +62,6 @@ const SETTINGS = fs.readFileSync(path.join(__dirname, '..', 'desktop', 'js', 'fe
 check('C2 main.js 不再调用已删除的 initFrontendFetchTimeout', !/initFrontendFetchTimeout/.test(MAIN));
 check('C3 settings.js 不再调用已删除的 setFrontendFetchTimeoutMs', !/setFrontendFetchTimeoutMs/.test(SETTINGS));
 
-if (failures === 0) { console.log('\nALL PASS ✔ (空闲超时 120s + 超时先接管)'); process.exit(0); }
+if (failures === 0) { console.log('\nALL PASS ✔ (空闲超时 180s + 超时先接管)'); process.exit(0); }
 console.error('\nFAILURES: ' + failures);
 process.exit(1);

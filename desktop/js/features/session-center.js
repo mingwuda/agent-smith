@@ -27,7 +27,11 @@ const IconRail = (function () {
   // 但面板 DOM 保留（项目内 ⋯ 菜单等旧入口仍可能用到），这里只管项目列表的显隐。
   function _showPanel(name) {
     const pl = document.getElementById('project-list');
-    if (pl) pl.style.display = (name === 'workspace' || name === 'center' || name === 'agent' || !name) ? '' : 'none';
+    // rail 的 4 个视图都需要列表可见：center/agent 时整个 #sidebar 由 base.css
+    // (body:not(.view-chat)) 隐藏，chat/workspace 共用聊天主区、列表必须显示。
+    // 旧白名单漏了 'chat'：会话中心点「当前工作区」卡片进聊天后列表被 display:none，
+    // 且只有再点 rail 图标才恢复（☰/📁/刷新还原不走这里）→ 工作区看不到项目树。
+    if (pl) pl.style.display = '';
   }
 
   // ponytail: 移动端 sidebar 是抽屉（transform:translateX(-100%)，默认屏幕外）。
@@ -37,7 +41,7 @@ const IconRail = (function () {
   function _syncMobileDrawer(view) {
     const sidebar = document.getElementById('sidebar');
     if (!sidebar || window.innerWidth > 768) return;
-    const inDrawer = (view === 'workspace'); // agent 页隐藏整个 sidebar，不开抽屉
+    const inDrawer = (view === 'workspace'); // 会话中心/Agent 页不弹工作区抽屉
     sidebar.classList.toggle('open', inDrawer);
     const rail = document.getElementById('icon-rail');
     if (rail) rail.classList.toggle('open', inDrawer);
@@ -50,6 +54,9 @@ const IconRail = (function () {
     _syncMobileDrawer(view);
 
     if (view === 'settings') { if (typeof openSettings === 'function') openSettings(); return; }
+
+    // 记住主区视图，刷新后 main.js 据此原地还原（settings 是弹窗，不算视图）
+    try { localStorage.setItem('desktop_rail_view', view); } catch (e) {}
 
     if (view === 'center') {
       document.body.classList.remove('view-chat', 'view-agent');

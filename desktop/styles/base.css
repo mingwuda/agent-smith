@@ -398,7 +398,7 @@ body[data-theme="dark"] .chat-tab:hover { background:rgba(255,255,255,.05); }
   .agent-response.collapsed .agent-body { display: none !important; }
   .agent-response.finished .agent-active-line { display: none !important; }
 
-  /* 三段式：每段独立折叠（第一段 工作耗时 / 第二段 工具执行 / 第三段 最终回答） */
+  /* 三段式：每段独立折叠（第一段 执行历史 / 第二段 工具执行 / 第三段 最终回答） */
   .seg { border-bottom: 1px solid #f0f0f0; }
   .agent-response > .seg:last-child { border-bottom: none; }
   /* 第三段「最终回答」：done 前整段隐藏（含标题栏），最终答案最后才出现 */
@@ -416,7 +416,7 @@ body[data-theme="dark"] .chat-tab:hover { background:rgba(255,255,255,.05); }
   .seg.collapsed > .seg-body { display: none; }
   .seg-title { font-size: 13px; font-weight: 500; color: #333; }
   .seg-time-summary { padding: 8px 14px 10px; font-size: 12px; color: #888; }
-  /* 第一段「工作耗时」展开区底部的收起按钮：看完所有 step 后无需翻回顶部，底部一键收起 */
+  /* 第一段「执行历史」展开区底部的收起按钮：看完所有 step 后无需翻回顶部，底部一键收起 */
   .seg-collapse-bar {
     display: flex; justify-content: center; align-items: center;
     padding: 10px 0 14px;
@@ -468,7 +468,7 @@ body[data-theme="dark"] .chat-tab:hover { background:rgba(255,255,255,.05); }
   /* 思考过程面板：思考完成后延时 3s 淡出关闭 */
   .reasoning-block { transition: opacity .5s ease; }
   .reasoning-block.fading { opacity: 0; }
-  /* 反思卡片归档到「工作耗时」历史后：状态文案淡化，明确"已归档"语义 */
+  /* 反思卡片归档到「执行历史」后：状态文案淡化，明确"已归档"语义 */
   .reasoning-block.archived .reasoning-state { font-weight: 400; color: #999; }
 
   /* 第一行：头像 + 耗时 + 折叠箭头 */
@@ -1374,10 +1374,14 @@ body[data-theme="dark"] .chat-tab:hover { background:rgba(255,255,255,.05); }
 /* 会话中心 */
 .session-center, .agent-center { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; background: #f5f5f7; overflow: hidden; }
 /* 主区三视图互斥：默认(无 class)=会话中心；view-chat=聊天；view-agent=Agent 管理 */
-/* Agent 页不展示工作区侧栏（ekko studio 同款：Agent 页主区全宽），移动端抽屉也不开 */
-body.view-agent #sidebar { display: none; }
-/* Agent 页隐藏工作台：workbench-dock 覆盖右半屏会拦截卡片按钮的点击（安装/更新点不动） */
-body.view-agent #workbench-dock { display: none; }
+/* 会话中心/Agent 页不展示工作区侧栏（ekko studio 同款：主区全宽卡片）。
+   仅桌面端隐藏：移动端 ☰ 导航抽屉仍依赖 #sidebar（<769px 抽屉化），
+   隐藏会弄坏会话中心工具栏的 ☰。 */
+@media (min-width: 769px) {
+  body:not(.view-chat) #sidebar { display: none; }
+}
+/* 会话中心/Agent 页隐藏工作台：workbench-dock 是 fixed 覆盖层，压在卡片上会拦截按钮点击 */
+body:not(.view-chat) #workbench-dock { display: none !important; }
 body.view-chat .session-center, body.view-chat .agent-center { display: none; }
 body.view-agent .session-center { display: none; }
 body:not(.view-agent) .agent-center { display: none; }

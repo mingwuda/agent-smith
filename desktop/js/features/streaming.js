@@ -43,7 +43,7 @@ function _cancelFinalRender() {
   if (_finalRenderRaf) { cancelAnimationFrame(_finalRenderRaf); _finalRenderRaf = 0; }
 }
 var _answerBodyEl = null;      // 第三段（最终回答）的 body 容器，token 最终答案挂载于此
-var _historyBodyEl = null;     // 第一段（工作耗时）的「完整历史」容器，承载所有 step
+var _historyBodyEl = null;     // 第一段（执行历史）的「完整历史」容器，承载所有 step
 var _indicatorsEl = null;      // 第二段（当前执行）的固定指示器区（当前动作），永不被提升进历史
 
 // 悬浮「滚动到底部」按钮状态
@@ -644,7 +644,7 @@ function _restoreRoundState(rt) {
 // 两者共用同一套骨架，保证可见区与后台缓冲重建出的画面结构一致。
 //
 // 三段式结构（每段独立折叠）：
-//   第一段 seg-time   工作耗时    —— 默认折叠
+//   第一段 seg-time   执行历史    —— 默认折叠
 //   第二段 seg-tool   工具执行    —— 默认展开，顶部实时显示 LLM 思考过程，下方为当前动作+工具卡片
 //   第三段 seg-answer 最终回答    —— 保持现状
 function beginRoundRender(rt) {
@@ -668,20 +668,20 @@ function beginRoundRender(rt) {
   responseCard.className = 'agent-response';
   responseCard.dataset.roundId = 'r-' + Date.now() + '-' + (rt ? rt.key : 'x');
 
-  // ── 第一段：工作耗时（默认折叠）── 内部承载「完整的全部 step 历史」
+  // ── 第一段：执行历史（默认折叠）── 内部承载「完整的全部 step 历史」
   var segTime = document.createElement('div');
   segTime.className = 'seg seg-time collapsed';
   segTime.innerHTML =
     '<div class="seg-header">' +
       '<span class="seg-arrow">▶</span>' +
       '<div class="agent-avatar">🤖</div>' +
-      '<span class="agent-time"><span class="agent-time-label">工作耗时:</span> <span class="agent-time-val">0s</span></span>' +
+      '<span class="agent-time"><span class="agent-time-label">' + escapeHtml(t('execHistory') || '执行历史') + '</span> <span class="agent-time-val" style="display:none">0s</span></span>' +
     '</div>' +
     '<div class="seg-body">' +
       '<div class="seg-time-summary"></div>' +
       '<div class="seg-history"></div>' +
       '<div class="seg-collapse-bar">' +
-        '<button type="button" class="seg-collapse-btn" title="' + (t('collapseUpTip') || '折叠工作耗时区域') + '">' +
+        '<button type="button" class="seg-collapse-btn" title="' + (t('collapseUpTip') || '折叠执行历史区域') + '">' +
           '<span class="seg-collapse-arrow">▲</span>' +
           '<span class="seg-collapse-text">' + (t('collapseUp') || '向上收起') + '</span>' +
         '</button>' +
@@ -696,7 +696,7 @@ function beginRoundRender(rt) {
       e.stopPropagation();
       if (segTime.classList.contains('collapsed')) return;  // 已折叠则忽略
       segTime.classList.add('collapsed');
-      // 折叠后把「工作耗时」段头滚到滚动容器顶部，让用户立即看到该段已收起。
+      // 折叠后把「执行历史」段头滚到滚动容器顶部，让用户立即看到该段已收起。
       // 用同步 scrollTop 赋值（smooth 异步滚动在长列表容器中不可靠），确保一次到位。
       var segTimeHeader = segTime.querySelector('.seg-header');
       var msgContainer = document.getElementById('messages');
@@ -1111,22 +1111,21 @@ function _finalizeReasoning() {
   }, 5000);
 }
 
-// thought 事件在第二段顶部临时显示的思考面板：标记完成并延时 5s 淡出关闭。
-// 与 reasoning 面板逻辑类似，但 thought 内容还会以 .thought-block 形式保留进历史。
-// immediate=true 时立即开始淡出（用于新 thought 开始时替换旧面板，避免堆叠）。
-function _finalizeThinking(immediate) {
+// thought 顶部面板：一直展示最新一段思考，直到它被新 thought 替换（替换后立即淡出避免堆叠）。
+// 流结束等收尾场景把提示文案改为「已完成」并淡出（答案已开始输出，思考面板让位）。
+// ponytail: 非收尾调用（tool_start / progress / llm_response 等）**不主动移除**面板——
+// 用户要求新 thought 出现前一直可见；面板由下一个 thought 事件替换或会话切换清理带走。
+function _finalizeThinking() {
   if (!_thinkingEl || !_thinkingEl.isConnected) { _thinkingEl = null; return; }
   const el = _thinkingEl;
   const stateEl = el.querySelector('.reasoning-state');
   if (stateEl) stateEl.textContent = '已完成';
   el.classList.add('done');
   _thinkingEl = null;
-  clearTimeout(_thinkingFadeTimer);
-  const fadeDelay = immediate ? 0 : 5000;
   _thinkingFadeTimer = setTimeout(function() {
     el.classList.add('fading');
     setTimeout(function() { if (el.isConnected) el.remove(); }, 550);
-  }, fadeDelay);
+  }, 0);
 }
 
 // ---------- 流式事件处理（巨型 switch） ----------
@@ -1599,7 +1598,7 @@ function handleStreamEvent(data) {
       currentStepsEl.insertBefore(reflDiv, currentStepsEl.firstChild);
       smartScroll(container);
 
-      // 反思卡片默认只展示在执行区几秒，延时淡出后搬入「第一段·工作耗时」历史，
+      // 反思卡片默认只展示在执行区几秒，延时淡出后搬入「第一段·执行历史」历史，
       // 避免执行区被持续刷新堆叠。回放期间不动 DOM，保持视觉一致。
       // ponytail: 反思频率较高（每个 step 都可能触发），若卡在执行区会越积越多；
       // 4s 足够用户扫读，4s 后移入历史（第一段默认折叠），需要时展开即可查阅。
@@ -1667,7 +1666,7 @@ function handleStreamEvent(data) {
         _thinkingEl = thinkBlock;
       }
 
-      // 持久化的思考记录：直接挂到「第一段·工作耗时」历史（默认折叠），不再进执行区。
+      // 持久化的思考记录：直接挂到「第一段·执行历史」（默认折叠），不再进执行区。
       // ponytail: 旧逻辑把 .thought-block append 到 currentStepsEl 底部，等待下一次
       // _promoteCurrentToHistory 提升进历史。这导致执行区同时存在：
       //   - 顶部 thinking-block（临时"AI 正在思考..."面板）
@@ -1965,7 +1964,7 @@ function handleStreamEvent(data) {
             outArea.appendChild(permBtn);
 
             // ── 授权横幅：同步提到第二段「固定指示器区」──
-            // 卡片内的按钮会随卡片被 _promoteCurrentToHistory 提升进第一段「工作耗时」（默认折叠），
+            // 卡片内的按钮会随卡片被 _promoteCurrentToHistory 提升进第一段「执行历史」（默认折叠），
             // 用户必须展开才能点。这里额外在 .seg-tool-indicators（永不被提升）顶部放一个醒目的横幅。
             if (_indicatorsEl) {
               // 去重：同一路径已有横幅则复用（遍历而非选择器，避免路径含特殊字符时抛错）
@@ -2497,7 +2496,7 @@ function handleStreamEvent(data) {
 
       // 复制按钮已在上方（currentBotMsgEl 复用路径 1859 / 新建路径 1865）挂过，此处无需重复
 
-      // 第一段「工作耗时」折叠区填充汇总（共 N 步 · 耗时 X）
+      // 第一段「执行历史」折叠区填充汇总（共 N 步 · 耗时 X）
       if (responseCard) {
         var sumEl = responseCard.querySelector('.seg-time-summary');
         if (sumEl) {
