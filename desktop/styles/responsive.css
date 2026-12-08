@@ -5,6 +5,8 @@
   #sidebar-overlay.show { display:block; }
   #sidebar-toggle { display:none; background:transparent; border:none; font-size:20px; cursor:pointer; padding:4px; color:#333; line-height:1; }
   #sidebar-toggle:hover { color:#007aff; }
+  /* 会话中心/Agent 管理工具栏的 ☰ 导航按钮：桌面端竖条常驻用不到，移动端显示 */
+  .sc-toolbar .nav-toggle { display:none; }
 
   @media (max-width: 768px) {
     #sidebar-toggle { display:block; }
@@ -12,7 +14,20 @@
       position:fixed; left:0; top:0; bottom:0; z-index:1002;
       transform:translateX(-100%); transition:transform .25s ease;
     }
-    #sidebar.open { transform:translateX(0); }
+    /* 左侧竖条(icon-rail)移动端抽屉化：默认滑出屏幕，不再缩窄常驻占宽度。
+       ☰ 同切 #icon-rail.open 与 #sidebar.open（sessions.js toggleSidebar），
+       竖条 56px 在左、项目面板右移让位，组成一个导航抽屉。 */
+    #icon-rail {
+      position:fixed; left:0; top:0; bottom:0; z-index:1002;
+      width:56px; flex-basis:56px;
+      transform:translateX(-100%); transition:transform .25s ease;
+    }
+    #icon-rail.open { transform:translateX(0); }
+    /* 抽屉打开：项目面板右移让位竖条，宽度吃满剩余视口（上限 280px）。
+       ~ 兄弟选择器：只有竖条真滑入时面板才让位（DOM 里 rail 在 sidebar 前）。 */
+    #icon-rail.open ~ #sidebar.open { transform:translateX(56px); }
+    #icon-rail.open ~ #sidebar.open { width:min(calc(100vw - 56px), 280px); }
+    .sc-toolbar .nav-toggle { display:inline-flex; }
     #messages { padding:12px 12px; }
     .msg { max-width:92%; font-size:13px; padding:10px 14px; }
     #header { padding:8px 10px; gap:4px; }
@@ -23,11 +38,18 @@
     #status-dot { width:6px; height:6px; flex-shrink:0; cursor:pointer; }
     #input-area { padding:8px 10px 14px; }
     #composer { padding:4px 6px; border-radius:12px; }
+    /* 发送区窄屏适配：工具栏定宽元素（附件32 + 两个150px下拉 + 发送32 + 间距≈404px）
+       超出手机可用宽度（375px 屏约 341px），行尾的 #send 被挤出视口不可见。
+       隐藏弹性占位；两个下拉框 flex:1 弹性伸缩——窄屏缩下去保发送按钮可见，
+       宽屏长上去吃掉剩余宽度（不设 max-width，否则空间无处吸收，
+       base.css 的 space-between 会把余量摊进间隙造成大空档），间隙恒为 gap 值。 */
+    .toolbar-spacer { display:none; }
+    #composer-toolbar { gap:6px; }
+    #composer-agent-select, #composer-provider-select { flex:1 1 0; width:auto; min-width:56px; }
     .modal { width:95vw; padding:16px; }
     .msg.bot pre { font-size:12px; padding:8px; }
     .steps-container { max-width:98%; }
     /* 会话中心：小屏搜索框伸缩 + 卡片单列，避免溢出 */
-    #icon-rail { width:48px; flex-basis:48px; }
     #icon-rail .ir-btn { width:36px; height:36px; }
     .sc-toolbar { padding:10px 12px; gap:8px; }
     .sc-title { font-size:17px; }

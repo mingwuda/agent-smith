@@ -385,13 +385,18 @@ def compose_message(history_text: str, message: str) -> str:
 
 async def run_stream(message: str, session_id: str = "", workdir: str = "",
                      model: str = "", resume: bool = True,
-                     base_url: str = "", api_key: str = ""):
+                     base_url: str = "", api_key: str = "",
+                     keep_alive_on_close: bool = False):
     """跑一轮 claude，逐事件 yield 统一事件 dict；最后 yield {"kind": "result", ...}。
 
     异常向上抛，由调用方转 SSE error。空闲超时（IDLE_TIMEOUT 秒无任何 stdout 行）
     时杀进程并抛 RuntimeError，避免批处理式空转导致「没结果」。
     base_url/api_key 非空时直连指定 provider（如 lightvela 原生 Anthropic 端点），
     绕过 WorkBuddy shim 的模型白名单兜底。
+
+    keep_alive_on_close：生成器被提前关闭（SSE 客户端断开）时保留 CLI 进程继续跑。
+    仅用于「订阅与执行解耦」的场景（如 claude 分支后台 driver 仍在消费）。
+    默认 False 保持旧行为：关闭即杀，避免孤儿进程烧上游 token。
     """
     cmd = _build_cmd(message, session_id, model, workdir, resume=resume,
                      base_url=base_url, api_key=api_key)
@@ -445,5 +450,12 @@ async def run_stream(message: str, session_id: str = "", workdir: str = "",
         # 生成器被提前关闭（SSE 客户端断开 → uvicorn cancel gen() → async for 停止）
         # 时循环体不会走到 proc.kill()，CLI 会变成孤儿进程继续烧上游 token
         # （2026-12-07 实测：挂起 1 小时、29 次 api-request）。这里兜底强杀。
-        if proc_ref.returncode is None:
+        #
+        # 但 2026-12-08 的新问题：订阅与执行耦合在同一生成器里时，浏览器一次闲时
+        # abort 就会连带杀掉正在跑工具/等上游的 CLI，整轮工作全废且不落 assistant。
+        # 调用方若声明 keep_alive_on_close（执行已挪到后台 driver），这里就不杀：
+        # driver 仍在消费，进程由 driver 自然结束（driver 被显式取消时走 cancel 分支）。
+        if keep_alive_on_close:
+            logger.info("[claude] run_stream closed early, keeping CLI alive (pid=%s)", proc_ref.pid)
+        elif proc_ref.returncode is None:
             proc_ref.kill()

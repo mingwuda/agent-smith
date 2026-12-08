@@ -988,12 +988,16 @@ function toggleSidebarAccordion(id) {
 
 function toggleSidebar() {
   const sidebar = document.getElementById('sidebar');
+  const rail = document.getElementById('icon-rail');
   const overlay = document.getElementById('sidebar-overlay');
   const isMobile = window.innerWidth <= 768;
-  
+
   if (isMobile) {
-    sidebar.classList.toggle('open');
-    overlay.classList.toggle('show');
+    // 导航抽屉 = 竖条 + 项目面板一起开合
+    const open = !sidebar.classList.contains('open');
+    sidebar.classList.toggle('open', open);
+    if (rail) rail.classList.toggle('open', open);
+    overlay.classList.toggle('show', open);
   } else {
     sidebar.classList.toggle('collapsed');
   }
@@ -1002,6 +1006,8 @@ function toggleSidebar() {
 document.getElementById('sidebar-toggle').onclick = toggleSidebar;
 document.getElementById('sidebar-overlay').onclick = function() {
   document.getElementById('sidebar').classList.remove('open');
+  const rail = document.getElementById('icon-rail');
+  if (rail) rail.classList.remove('open');
   this.classList.remove('show');
 };
 
@@ -1011,6 +1017,8 @@ window.addEventListener('resize', function() {
   const overlay = document.getElementById('sidebar-overlay');
   if (window.innerWidth > 768) {
     sidebar.classList.remove('open');
+    const rail = document.getElementById('icon-rail');
+    if (rail) rail.classList.remove('open');
     overlay.classList.remove('show');
   }
 });

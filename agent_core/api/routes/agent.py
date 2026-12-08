@@ -214,14 +214,34 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str,
     tool_result→tool_result；result→done。全部事件落 stream_log，历史回放可见
     工具卡片（与 desktop-agent 分支同款体验）。多轮 id 存 session 的 agent_session_id。
     display_text：附件预处理后的落库文本（含图片路径 JSON），空则退回 message。
+
+    ponytail: 2026-12-08 修正——执行与订阅解耦（与桌面 agent 分支同款 hub 机制）。
+    旧实现把 CLI 的 stdout 消费直接写在 SSE 生成器里，浏览器一次闲时 abort
+    （claude 连续跑工具时后端没有任何字节可发）就会 cancel gen() → async for 停止
+    → run_stream 的 finally 杀掉 CLI，整轮工作全废且因 text_blocks 为空连兜底落库都不走。
+    现在 CLI 消费在后台 driver 里跑，HTTP 连接只是 hub 的一个订阅者。
     """
     import claude_agent
 
-    async def gen():
+    message_id = str(uuid.uuid4())
+    hub = _StreamHub()
+    _live_hubs[message_id] = hub
+
+    async def _drive() -> None:
+        """后台执行：消费 CLI 事件并广播。与 HTTP 连接彻底解耦。"""
+        task_self = asyncio.current_task()
+        run_key = f"{uid}:{session_id}"
+        if task_self is not None:
+            _live_run_tasks[run_key] = task_self
+
+        def emit(payload: dict) -> None:
+            stream_log.append_event(uid, session_id, message_id, payload)
+            hub.publish(f"data: {json.dumps(payload, ensure_ascii=False)}\n\n")
+
         if not claude_agent.available():
-            err = "claude CLI 未安装，请在 Agent 管理页安装后再试"
-            yield f"data: {json.dumps({'type': 'error', 'content': err}, ensure_ascii=False)}\n\n"
-            yield "data: [DONE]\n\n"
+            emit({"type": "error", "content": "claude CLI 未安装，请在 Agent 管理页安装后再试"})
+            hub.publish("data: [DONE]\n\n")
+            hub.finish()
             return
         sess = session_store.get_session(uid, session_id) or {}
         native_id = sess.get("agent_session_id", "")
@@ -237,7 +257,6 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str,
         # 问题2修复：按模型归属路由上游——workbuddy 白名单走 shim，其他 provider
         # （如 lightvela 原生 Anthropic）直连，模型名不再被 shim 白名单兜底成 hy4-flash。
         base_url, api_key, _m = claude_agent.resolve_endpoint(model)
-        message_id = str(uuid.uuid4())
         stream_log.mark_running(uid, session_id, message_id)
         logger.info(
             "[claude] stream start uid=%s sid=%s resume=%s history=%d direct=%s model=%s msg_len=%d",
@@ -247,13 +266,14 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str,
         tool_args = {}        # step -> tool_start 的 args，tool_result 回填给前端标签
         text_blocks = []      # 过程性 text 块，result 为空时兜底拼接
         collected_steps = []  # 随最终回复落库（JSON payload），刷新后回放才能重建工具卡片
+        final_text = ""
+        saved = False  # 正常路径落库后置 True，finally 兜底跳过（避免重复 insert）
+        new_native_id = native_id  # init 事件会刷新；失败时至少保住上一轮的 id
         try:
-            final_text = ""
-            saved = False  # 正常路径落库后置 True，finally 兜底跳过（避免重复 insert）
-            new_native_id = native_id  # init 事件会刷新；失败时至少保住上一轮的 id
             async for ev in claude_agent.run_stream(
                     wire_message, native_id, workdir, model=model,
-                    resume=False, base_url=base_url, api_key=api_key):
+                    resume=False, base_url=base_url, api_key=api_key,
+                    keep_alive_on_close=True):
                 kind = ev["kind"]
                 payload = None
                 if kind == "init":
@@ -291,8 +311,7 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str,
                         raise RuntimeError(final_text or "claude 返回错误")
                     continue
                 if payload:
-                    stream_log.append_event(uid, session_id, message_id, payload)
-                    yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                    emit(payload)
             if not final_text:
                 final_text = "\n\n".join(text_blocks).strip()
             if not final_text:
@@ -300,40 +319,68 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str,
             _save_assistant_result(uid, session_id, display_text or message, final_text,
                                    steps=collected_steps or None, model="claude")
             saved = True
-            done = {"type": "done", "content": final_text, "model": "claude"}
-            stream_log.append_event(uid, session_id, message_id, done)
-            yield f"data: {json.dumps(done, ensure_ascii=False)}\n\n"
+            emit({"type": "done", "content": final_text, "model": "claude"})
+        except asyncio.CancelledError:
+            logger.info("[claude] driver cancelled: uid=%s session=%s message=%s steps=%d text_blocks=%d",
+                        uid, session_id, message_id, len(collected_steps), len(text_blocks))
         except Exception as e:
             logger.exception("[claude] run failed")
             err = f"claude 调用失败: {e}"
             # ponytail: 与 _save_assistant_result 的守卫一致——❌ 纯错误文本不落 assistant，
             # 否则下轮回灌 LLM 触发级联 400（2026-10-02 事故）。错误只走 SSE 给用户看。
-            err_ev = {"type": "error", "content": err}
-            stream_log.append_event(uid, session_id, message_id, err_ev)
-            yield f"data: {json.dumps(err_ev, ensure_ascii=False)}\n\n"
+            emit({"type": "error", "content": err})
         finally:
             # 无论成功/失败都保存 session_id：init/result 都可能带新 id，丢了就无法续接
             if new_native_id and new_native_id != native_id:
                 session_store.set_agent_session_id(uid, session_id, new_native_id)
-            # SSE 中途断开（刷新/切走）时 uvicorn 会 cancel 生成器，循环体走不到
-            # add_message——用户亲眼看到的总结只在前端内存里，重开会话凭空消失
-            # （2026-12-07 16:33 那轮 107 步、流文件无 done、sqlite 无 assistant）。
-            # 这里兜底：已产生的回复文本（完整或部分）照样落库 + 补终态事件，回放可见。
+            # SSE 中途断开（刷新/切走）不再影响这里：driver 独立跑，兜底仍要落库，
+            # 否则用户亲眼看到的进度在重开会话后凭空消失。
             if not saved and (final_text or text_blocks):
                 partial = (final_text or "\n\n".join(text_blocks)).strip()
                 if partial:
                     _save_assistant_result(uid, session_id, display_text or message, partial,
                                            steps=collected_steps or None, model="claude")
-                    stream_log.append_event(uid, session_id, message_id, {
-                        "type": "done", "content": partial, "model": "claude", "interrupted": True})
+                    emit({"type": "done", "content": partial, "model": "claude", "interrupted": True})
+            elif not saved:
+                # 2026-12-08 新增：只跑了工具、一个字都没输出就结束（模型空转 / 中途被杀），
+                # 旧实现什么都不写，用户看到的是彻底空白。补一条说明，至少让回放有据可查。
+                logger.info("[claude] stream closed without text: uid=%s session=%s steps=%d",
+                            uid, session_id, len(collected_steps))
+                emit({"type": "done", "model": "claude", "interrupted": True,
+                      "content": "本轮已结束，但没有生成最终回答（只执行了工具步骤）。可直接重试。"})
             stream_log.clear_running(uid, session_id, message_id, finished=True)
-        yield "data: [DONE]\n\n"
+            hub.publish("data: [DONE]\n\n")
+            hub.finish()
+            if task_self is not None:
+                _live_run_tasks.pop(run_key, None)
+
+    asyncio.create_task(_drive())
+
+    async def gen():
+        q = hub.subscribe()
+        try:
+            start = len(hub.buffer)
+            for s in hub.buffer[:start]:
+                yield s
+            # 竞态兜底：driver 可能在本次订阅之前就已结束（finish 时 subs 为空，
+            # sentinel 未入队）。此时 buffer 已含全部事件，重放完直接收尾。
+            if hub.finished:
+                return
+            while True:
+                item = await q.get()
+                if item == _END_SENTINEL:
+                    break
+                yield item
+        except asyncio.CancelledError:
+            pass
+        finally:
+            # 浏览器断开：只解绑本订阅者，driver 继续跑完并落库。
+            hub.unsubscribe(q)
 
     return StreamingResponse(
         gen(), media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
     )
-
 
 # ---------- 路由 ----------
 

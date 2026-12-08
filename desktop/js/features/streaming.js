@@ -21,7 +21,10 @@ var _thinkingFadeTimer = null; // thought 面板「延时 3s 淡出关闭」的�
 // 前端「连接空闲」超时（ms）：连续这么久没收到**任何**数据才判定连接已死。
 // 注意是空闲而非总时长——只要还在收数据就重置（长回合跑十几分钟也正常）。
 // 后端约每 2s 发心跳/进度，模型卡死由后端看门狗负责报错，不归前端管。
-var _frontendIdleTimeoutMs = 120000;
+// ponytail: 2026-12-08 从 120s 调到 180s。claude 连续跑工具时后端没有心跳包，
+// 实测两轮相邻 api-request 最大间隔 108.7s，120s 的阈值余量太小，会误触发重连。
+// 后端 claude_agent.IDLE_TIMEOUT=300s 仍然兜底真卡死，这里放宽不影响卡死检测。
+var _frontendIdleTimeoutMs = 180000;
 var _finalRenderRaf = 0;       // 最终答案流式渲染的 rAF 句柄（0=无挂起）
 
 // ponytail: token 流若每个 chunk 都 `innerHTML = renderMarkdown(全文)`，第 N 个 chunk 要解析

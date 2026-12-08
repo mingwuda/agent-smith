@@ -400,6 +400,8 @@ function toggleWorkspaceView() {
   if (!sidebar) return;
   if (window.innerWidth <= 768) {
     sidebar.classList.remove('open');
+    const rail = document.getElementById('icon-rail');
+    if (rail) rail.classList.remove('open');
     const ov = document.getElementById('sidebar-overlay');
     if (ov) ov.classList.remove('show');
   } else {

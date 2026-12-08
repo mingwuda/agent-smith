@@ -247,6 +247,7 @@
 <!-- 会话中心（借鉴 ekko studio）：按时间分组的会话卡片列表，点卡片进聊天页签 -->
 <div id="session-center" class="session-center">
   <div class="sc-toolbar">
+    <button class="sc-btn nav-toggle" onclick="toggleSidebar()" title="导航">☰</button>
     <div class="sc-title" data-i18n="scTitle">会话中心</div>
     <div class="sc-tools">
       <input id="sc-search" class="sc-search" type="text" data-i18n-placeholder="scSearch" placeholder="搜索会话..." oninput="SessionCenter.render()" />
@@ -263,6 +264,7 @@
 <!-- Agent 管理（借鉴 ekko studio）：内置/已安装/未安装 agent 卡片网格 -->
 <div id="agent-center" class="agent-center">
   <div class="sc-toolbar">
+    <button class="sc-btn nav-toggle" onclick="toggleSidebar()" title="导航">☰</button>
     <div class="sc-title" data-i18n="acTitle">Agent 管理</div>
     <div class="sc-tools">
       <button class="sc-btn wide" onclick="AgentCenter.refresh()" title="刷新" data-i18n-title="acRefresh">⟳</button>

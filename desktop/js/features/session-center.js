@@ -39,6 +39,8 @@ const IconRail = (function () {
     if (!sidebar || window.innerWidth > 768) return;
     const inDrawer = (view === 'workspace'); // agent 页隐藏整个 sidebar，不开抽屉
     sidebar.classList.toggle('open', inDrawer);
+    const rail = document.getElementById('icon-rail');
+    if (rail) rail.classList.toggle('open', inDrawer);
     const overlay = document.getElementById('sidebar-overlay');
     if (overlay) overlay.classList.toggle('show', inDrawer);
   }

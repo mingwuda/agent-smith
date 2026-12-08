@@ -7,6 +7,8 @@ function resetBlockingOverlays() {
   document.querySelectorAll('.modal-overlay.active').forEach(el => el.classList.remove('active'));
   document.getElementById('sidebar-overlay').classList.remove('show');
   document.getElementById('sidebar').classList.remove('open');
+  const rail = document.getElementById('icon-rail');
+  if (rail) rail.classList.remove('open');
 }
 
 function setSendButtonRunning(running) {
