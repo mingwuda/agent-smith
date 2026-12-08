@@ -94,8 +94,6 @@ async function renderWorkspace() {
           html += '</div>';
         });
       }
-      html += '    <div class="project-new-session" onclick="newSessionInProject(\'' + p.id + '\')">＋ ' +
-        escapeHtml(t('newSessionInProject') || '新建会话') + '</div>';
       html += '  </div>';
     }
     html += '</div>';
@@ -628,6 +626,7 @@ function toggleProjectMenu(btn, projectId) {
   // 菜单自身不冒泡：点到 padding/间隙时不触发 .project-row 的 toggleProject 重渲染
   menu.onclick = (e) => e.stopPropagation();
   const items = [
+    { icon: '＋', label: t('newSessionInProject') || '新建会话', fn: () => newSessionInProject(projectId) },
     { icon: '📝', label: t('viewChanges') || '查看变更清单', fn: () => openFileBrowser(projectId) },
     { icon: '🕘', label: t('viewCommits') || '查看提交清单', fn: () => openCommitsPanel(projectId) },
     { icon: '⬇️', label: t('pullCode') || '拉取代码', fn: () => pullProjectFromMenu(projectId) },
