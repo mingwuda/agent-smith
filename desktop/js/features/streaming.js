@@ -17,6 +17,7 @@ var _subagentToolStep = null;  // 当前子代理对应的工具调用 step，�
 var _reasoningEl = null;       // 当前轮正在实时填充的「思考过程」面板（推理模型专属）
 var _reasoningFadeTimer = null;// 思考完成后「延时 3s 淡出关闭」的定时器
 var _thinkingEl = null;        // thought 事件在第二段顶部临时显示的「AI 正在思考...」面板
+var _narrationEl = null;       // 本轮过程叙述块（narration 事件追加在此，done 时收进历史）
 var _thinkingFadeTimer = null; // thought 面板「延时 3s 淡出关闭」的定时器
 // 前端「连接空闲」超时（ms）：连续这么久没收到**任何**数据才判定连接已死。
 // 注意是空闲而非总时长——只要还在收数据就重置（长回合跑十几分钟也正常）。
@@ -617,6 +618,7 @@ function _saveRoundState(rt) {
   rt._rs._lastToolImageHtml = _lastToolImageHtml;
   rt._rs._reasoningEl = _reasoningEl;
   rt._rs._thinkingEl = _thinkingEl;
+  rt._rs._narrationEl = _narrationEl;
   rt._rs._answerBodyEl = _answerBodyEl;
   rt._rs._historyBodyEl = _historyBodyEl;
 }
@@ -635,6 +637,7 @@ function _restoreRoundState(rt) {
   _lastToolImageHtml = rt._rs._lastToolImageHtml;
   _reasoningEl = rt._rs._reasoningEl;
   _thinkingEl = rt._rs._thinkingEl;
+  _narrationEl = rt._rs._narrationEl;
   _answerBodyEl = rt._rs._answerBodyEl;
   _historyBodyEl = rt._rs._historyBodyEl;
 }
@@ -660,6 +663,7 @@ function beginRoundRender(rt) {
   _lastToolImageHtml = null;  // 清空上一轮残留的工具截图，避免串入本轮最终输出
   _reasoningEl = null;
   _thinkingEl = null;
+  _narrationEl = null;
   _answerBodyEl = null;
 
   const container = document.getElementById('messages');
@@ -1149,13 +1153,16 @@ function handleStreamEvent(data) {
 
   // 把「第二段·当前执行」容器里的步骤块（除思考面板外）全部移入「第一段·完整历史」。
   // 调用时机：每个新 step 开始（thought / tool_start / subagent_start）之前，确保第二段只留最新一个 step。
-  function _promoteCurrentToHistory() {
+  // keepNarration=true：step 间提升时叙述块留在执行区累积；done 收尾时传 false 一并收进历史。
+  function _promoteCurrentToHistory(keepNarration) {
     if (!_historyBodyEl || !currentStepsEl) return;
     const kids = Array.from(currentStepsEl.children);
     for (const kid of kids) {
       if (kid.classList && kid.classList.contains('reasoning-block')) continue;  // 思考面板单独管理，不进历史
       if (kid.classList && kid.classList.contains('thinking-step')) continue;    // 「继续分析」动画只留在当前执行区，不进历史
       if (kid.classList && kid.classList.contains('streaming-final')) continue;  // 正在流式的临时正文由 thought/tool_start/done 归位，不进历史
+      // 叙述块留在执行区累积（每段过程输出一块），done 收尾时随其它 step 一起进历史。
+      if (keepNarration !== false && kid.classList && kid.classList.contains('narration-block')) continue;
       if (kid === _reasoningEl) continue;
       _historyBodyEl.appendChild(kid);
     }
@@ -1620,6 +1627,35 @@ function handleStreamEvent(data) {
           }, 550);  // 与 CSS .reasoning-block .5s 过渡对齐
         }, 4000);
       }
+      break;
+    }
+
+    case 'narration': {
+      // 工具轮之间的过程叙述：每段一个独立块，追加到「第二段·当前执行」末尾，done 时由
+      // _promoteCurrentToHistory 收进执行历史。不进答案区——它是过程，不是最终回答。
+      // CLI 快照会重发同一段并逐段增长：按 id 找已有块整块替换（去重），新 id 才追加。
+      if (_isReplaying && !_isReconstructing) break;
+      _finalizeThinking();   // 叙述出现 → 思考面板结束
+      hideTyping();
+      removeThinkingHint();
+      removeGeneratingBadge();
+      hasToolCalls = true;
+      ensureStepsContainer();
+      var _cardNarr = getResponseCard();
+      if (_cardNarr) {
+        var _segToolNarr = _cardNarr.querySelector('.seg-tool');
+        if (_segToolNarr) _segToolNarr.classList.remove('pending-header');
+      }
+      var _narrId = data.id == null ? null : String(data.id);
+      _narrationEl = (_narrId == null ? null : currentStepsEl.querySelector('.narration-block[data-narr-id="' + _narrId + '"]')) || null;
+      if (!_narrationEl) {
+        _narrationEl = document.createElement('div');
+        _narrationEl.className = 'narration-block';
+        if (_narrId != null) _narrationEl.dataset.narrId = _narrId;
+        currentStepsEl.appendChild(_narrationEl);
+      }
+      _narrationEl.innerHTML = renderMarkdown(data.content || '');
+      smartScroll(container);
       break;
     }
 
@@ -2506,7 +2542,8 @@ function handleStreamEvent(data) {
       }
 
       // 收尾：把「第二段·当前执行」里残留的最后一个 step 提升进「第一段·完整历史」
-      _promoteCurrentToHistory();
+      _narrationEl = null;
+      _promoteCurrentToHistory(false);
 
       // SSE 输出完成后，隐藏整个「工具执行」段
       if (responseCard) {

@@ -210,7 +210,7 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str,
                          model: str = ""):
     """claude 会话的 SSE 流：跑 claude CLI（stream-json），逐事件映射成现有 SSE 协议。
 
-    事件映射：claude text 块→token；thinking 块→thought；tool_use→tool_start；
+    事件映射：claude text 块（过程叙述）→narration；thinking 块→thought；tool_use→tool_start；
     tool_result→tool_result；result→done。全部事件落 stream_log，历史回放可见
     工具卡片（与 desktop-agent 分支同款体验）。多轮 id 存 session 的 agent_session_id。
     display_text：附件预处理后的落库文本（含图片路径 JSON），空则退回 message。
@@ -281,9 +281,15 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str,
                     if ev.get("session_id"):
                         new_native_id = ev["session_id"]
                     continue
-                if kind == "text":
+                # ponytail: claude_agent 把 assistant 的 text 块改名为 narration —— 它们是
+                # 工具轮之间的过程叙述，不是最终回答（最终回答走 result→done）。前端按
+                # narration 渲染在「当前执行」区，done 时收进执行历史；不落 steps，
+                # 历史回放不再复现这些过程文本（内容已在最终回答里）。
+                if kind in ("text", "narration"):
                     text_blocks.append(ev["text"])
-                    payload = {"type": "token", "content": ev["text"]}
+                    payload = {"type": "narration", "content": ev["text"]}
+                    if ev.get("id") is not None:
+                        payload["id"] = ev["id"]
                 elif kind == "thought":
                     collected_steps.append({"type": "thought", "thought": ev["text"]})
                     payload = {"type": "thought", "thought": ev["text"]}

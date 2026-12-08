@@ -97,6 +97,31 @@ def _content_parts(content):
     return parts or ""
 
 
+def _merge_adjacent_assistants(msgs):
+    """把相邻的 assistant 消息并成一条（content 与 tool_calls 分别拼接）。
+
+    Anthropic 官方会合并同角色相邻消息，Claude Code 据此把**并行** tool_use 拆成多条
+    assistant 记录；OpenAI 协议不做这种合并，上游只会看到「assistant(tool_calls) 后面
+    紧跟另一个 assistant」，直接判「tool calls and tool results do not match」
+    （线上 400 code=11148）。这里补上同角色合并，让下游看到 Anthropic 原本的语义。
+    """
+    out = []
+    for m in msgs:
+        prev = out[-1] if out else None
+        if prev is not None and prev.get("role") == "assistant" and m.get("role") == "assistant":
+            a, b = prev.get("content"), m.get("content")
+            if isinstance(a, list) or isinstance(b, list):
+                prev["content"] = (a if isinstance(a, list) else ([{"type": "text", "text": a}] if a else [])) + \
+                                  (b if isinstance(b, list) else ([{"type": "text", "text": b}] if b else []))
+            else:
+                prev["content"] = (a or "") + (b or "")
+            if m.get("tool_calls"):
+                prev["tool_calls"] = (prev.get("tool_calls") or []) + m["tool_calls"]
+            continue
+        out.append(m)
+    return out
+
+
 def to_openai(body):
     """Anthropic Messages 请求体 -> OpenAI chat.completions 请求体。"""
     out = {"model": body.get("model"), "stream": True}
@@ -168,6 +193,12 @@ def to_openai(body):
                 })
             # thinking / redacted_thinking 等：上游不认，丢弃
 
+        # ⚠️ 顺序不能反：role=tool 必须紧跟带 tool_calls 的 assistant 消息。
+        # 同一条 Anthropic user 消息里可能既有 tool_result 又有 text（Claude Code 读图后
+        # 会插入 "[Image: ...]" 占位、或注入 system-reminder），旧实现先 append text 消息
+        # 再 extend(tool_result) → 上游看到「assistant(tool_calls) → user(text) → tool」，
+        # 判 tool 调用与结果配对不匹配（线上 400 code=11148「工具记录不完整」）。
+        msgs.extend(tool_results)
         if texts or tool_calls:
             # 含图片时必须是规范的 parts 数组：text 也包成 {"type":"text"}，
             # 裸字符串混在数组里会被上游 400/11101 拒绝（Parse message failed）。
@@ -185,9 +216,8 @@ def to_openai(body):
                 if not texts:
                     msg["content"] = ""
             msgs.append(msg)
-        msgs.extend(tool_results)
 
-    out["messages"] = msgs
+    out["messages"] = _merge_adjacent_assistants(msgs)
 
     tools = body.get("tools") or []
     if tools:

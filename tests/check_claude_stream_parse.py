@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """claude_agent stream-json 解析器自检：不依赖真实 CLI，喂样例行验证事件流。
 
-覆盖：init / text / thinking / tool_use→tool_result 配对（step 同号）/ result /
+覆盖：init / narration / thinking / tool_use→tool_result 配对（step 同号）/ result /
 非 JSON 行容错 / is_error 传递。跑法：python3 tests/check_claude_stream_parse.py
 """
 import json
@@ -39,7 +39,7 @@ def main():
     kinds = [e["kind"] for e in evs]
 
     # 1. 事件序列完整
-    assert kinds == ["init", "thought", "text", "tool_start", "tool_result",
+    assert kinds == ["init", "thought", "narration", "tool_start", "tool_result",
                      "tool_result", "tool_start", "tool_result", "result"], kinds
     # 2. init 捕获 session_id
     assert evs[0]["session_id"] == "sid-123"
@@ -97,7 +97,24 @@ def main():
     finally:
         mcp.build_effective_config = orig
 
-    print("ALL PASS (11/11)")
+    # 12. 累积快照去重：同一 message 多次出现、thinking 块按 content_index
+    #     原样重发，thought 只应发一次；其它块（tool_use）不受影响、逐条照发
+    counter3, names3, sent3 = [0], {}, set()
+    dup = [
+        '{"type":"assistant","message":{"content":[{"type":"thinking","content_index":0,"thinking":"想一下"}]}}',
+        '{"type":"assistant","message":{"content":[{"type":"thinking","content_index":0,"thinking":"想一下"},'
+        '{"type":"text","content_index":1,"text":"先看看"}]}}',
+    ]
+    dup_evs = []
+    for ln in dup:
+        dup_evs.extend(ca._parse_stream_line(ln, counter3, names3, sent3))
+    assert [e["kind"] for e in dup_evs] == ["thought", "narration"], dup_evs
+    assert dup_evs[1]["text"] == "先看看"
+
+    # 13. narration 带稳定 id（content_index），前端据此区分「同一段增长」和「新一段输出」
+    assert dup_evs[1]["id"] == 1, dup_evs[1]
+
+    print("ALL PASS (13/13)")
 
 
 if __name__ == "__main__":

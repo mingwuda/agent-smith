@@ -134,23 +134,36 @@ def _settings_file(base_url: str = "", api_key: str = "", model: str = "") -> st
 
 # ---------- stream-json 事件解析（纯函数，便于自检） ----------
 
-def _block_events(blocks: list, step_counter: list) -> list:
+def _block_events(blocks: list, step_counter: list, thinking_sent: set = None) -> list:
     """把一个 assistant message 的 content 块数组解析成统一事件流。
 
     step_counter 是单元素列表（模拟可变计数器），跨块递增保证 tool_start/tool_result
     的 step 编号与前端 tool-card 对齐。
+    thinking_sent：已发过 thought 的块签名集合。CLI 的 assistant 事件是累积快照，
+    同一 message 会随生成多次出现（只裁剪了最后一个块），不按块去重会把同一段
+    思考重复发给前端。content_index 严格递增，有它直接去重；旧版本没有则不登记。
     """
     events = []
     for blk in blocks or []:
         btype = blk.get("type")
         if btype == "text":
+            # CLI 每次快照都会重发这条消息「已完成」的 text 块，它们只属于过程输出，
+            # 不是最终回答（最终回答走 result 事件），故 kind 用 narration 而非 text。
             txt = (blk.get("text") or "").strip()
             if txt:
-                events.append({"kind": "text", "text": txt})
+                events.append({"kind": "narration", "text": txt,
+                               "id": blk.get("content_index")})
         elif btype == "thinking":
             txt = (blk.get("thinking") or "").strip()
-            if txt:
-                events.append({"kind": "thought", "text": txt})
+            if not txt:
+                continue
+            ci = blk.get("content_index")
+            if isinstance(ci, int):
+                if thinking_sent is not None and ci in thinking_sent:
+                    continue
+                if thinking_sent is not None:
+                    thinking_sent.add(ci)
+            events.append({"kind": "thought", "text": txt})
         elif btype == "tool_use":
             step = step_counter[0]
             step_counter[0] += 1
@@ -197,7 +210,8 @@ def _tool_result_events(content: list, step_counter: list, tool_names: dict) -> 
     return events
 
 
-def _parse_stream_line(line: str, step_counter: list, tool_names: dict) -> list:
+def _parse_stream_line(line: str, step_counter: list, tool_names: dict,
+                       thinking_sent: set = None) -> list:
     """解析 stream-json 的一行，返回统一事件列表。tool_names 记录 tool_use_id→工具名。"""
     line = line.strip()
     if not line.startswith("{"):
@@ -212,7 +226,7 @@ def _parse_stream_line(line: str, step_counter: list, tool_names: dict) -> list:
         return [{"kind": "init", "session_id": sid}] if sid else []
     if etype == "assistant":
         msg = data.get("message") or {}
-        events = _block_events(msg.get("content") or [], step_counter)
+        events = _block_events(msg.get("content") or [], step_counter, thinking_sent)
         for ev in events:
             if ev["kind"] == "tool_start" and ev.get("tool_use_id"):
                 tool_names[ev["tool_use_id"]] = (ev["step"], ev["tool"])
@@ -407,6 +421,7 @@ async def run_stream(message: str, session_id: str = "", workdir: str = "",
     )
     step_counter = [0]
     tool_names = {}  # tool_use_id -> 工具名（tool_result 事件反查用）
+    thinking_sent = set()  # 已发 thought 的 content_index（累积快照去重）
     native_id = session_id
 
     async def _read_stderr():
@@ -437,7 +452,7 @@ async def run_stream(message: str, session_id: str = "", workdir: str = "",
             if not raw:  # EOF
                 break
             line = raw.decode("utf-8", "replace")
-            for ev in _parse_stream_line(line, step_counter, tool_names):
+            for ev in _parse_stream_line(line, step_counter, tool_names, thinking_sent):
                 if ev["kind"] == "init":
                     native_id = ev["session_id"]
                 yield ev
