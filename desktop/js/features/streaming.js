@@ -1115,10 +1115,10 @@ function _finalizeReasoning() {
   }, 5000);
 }
 
-// thought 顶部面板：一直展示最新一段思考，直到它被新 thought 替换（替换后立即淡出避免堆叠）。
+// thought 顶部面板：展示本轮思考，连续 thought 事件**追加**到同一面板（见 _upsertThinkingPanel）。
 // 流结束等收尾场景把提示文案改为「已完成」并淡出（答案已开始输出，思考面板让位）。
 // ponytail: 非收尾调用（tool_start / progress / llm_response 等）**不主动移除**面板——
-// 用户要求新 thought 出现前一直可见；面板由下一个 thought 事件替换或会话切换清理带走。
+// 面板由这些收尾事件淡出，或由会话切换清理带走；新 thought 不再替换面板而是追加。
 function _finalizeThinking() {
   if (!_thinkingEl || !_thinkingEl.isConnected) { _thinkingEl = null; return; }
   const el = _thinkingEl;
@@ -1130,6 +1130,37 @@ function _finalizeThinking() {
     el.classList.add('fading');
     setTimeout(function() { if (el.isConnected) el.remove(); }, 550);
   }, 0);
+}
+
+// 思考面板实时滚动：每个 thought 事件是一段新思考（桌面 agent 按工具轮整块 flush、
+// claude 按 content_index 分段），不是累积快照，故可直接 append 不会重复。
+// 连续 thought 复用同一个 .thinking-block，新文本追加到 .reasoning-content 并滚到底部，
+// 让用户在长思考过程中随时看到最新一段；面板在下一个 tool_start / done 时由
+// _finalizeThinking() 淡出收走。仅在实时流调用，历史回放不建临时面板。
+function _upsertThinkingPanel(thoughtHtml) {
+  let contentEl = null;
+  if (_thinkingEl && _thinkingEl.isConnected) {
+    contentEl = _thinkingEl.querySelector('.reasoning-content');
+  }
+  if (contentEl) {
+    contentEl.insertAdjacentHTML('beforeend', thoughtHtml);
+    contentEl.scrollTop = contentEl.scrollHeight;   // 追加后自动滚到最新一段
+    return;
+  }
+  // 没有活跃面板：清掉已脱离引用的游离面板（如刚被 finalize 淡出的），再新建
+  if (currentStepsEl) {
+    currentStepsEl.querySelectorAll('.thinking-block').forEach(function(el) { el.remove(); });
+  }
+  const thinkBlock = document.createElement('div');
+  thinkBlock.className = 'reasoning-block thinking-block';
+  thinkBlock.innerHTML =
+    '<div class="reasoning-header"><span class="spin"></span> ' + escapeHtml(t('thinking') || 'AI 正在思考...') +
+    ' <span class="reasoning-state">思考中…</span></div>' +
+    '<div class="reasoning-content">' + thoughtHtml + '</div>';
+  currentStepsEl.insertBefore(thinkBlock, currentStepsEl.firstChild);
+  _thinkingEl = thinkBlock;
+  const fresh = thinkBlock.querySelector('.reasoning-content');
+  if (fresh) fresh.scrollTop = fresh.scrollHeight;
 }
 
 // ---------- 流式事件处理（巨型 switch） ----------
@@ -1661,7 +1692,7 @@ function handleStreamEvent(data) {
 
     case 'thought': {
       _finalizeReasoning();       // 思考阶段结束（本轮为工具轮）
-      _finalizeThinking(true);    // 结束上一个 thought 顶部面板，立即淡出避免堆叠
+      // 连续 thought 不再结束/替换面板——由 _upsertThinkingPanel 追加并滚动，实现实时更新
       _promoteCurrentToHistory();  // 新 step 开始：把上一个 step 提升进完整历史
       hideTyping();
       removeThinkingHint();
@@ -1686,21 +1717,8 @@ function handleStreamEvent(data) {
         thoughtHtml = renderMarkdown(thoughtText);
       }
 
-      // ── 在第二段顶部临时显示「AI 正在思考...」面板（仅实时流；历史回放只保留记录）
-      if (!_isReplaying) {
-        // 兜底：清除已脱离 _thinkingEl 引用的旧顶部面板，防止连续 thought 事件堆叠
-        if (currentStepsEl) {
-          currentStepsEl.querySelectorAll('.thinking-block').forEach(el => el.remove());
-        }
-        const thinkBlock = document.createElement('div');
-        thinkBlock.className = 'reasoning-block thinking-block';
-        thinkBlock.innerHTML =
-          '<div class="reasoning-header"><span class="spin"></span> ' + escapeHtml(t('thinking') || 'AI 正在思考...') +
-          ' <span class="reasoning-state">思考中…</span></div>' +
-          '<div class="reasoning-content">' + thoughtHtml + '</div>';
-        currentStepsEl.insertBefore(thinkBlock, currentStepsEl.firstChild);
-        _thinkingEl = thinkBlock;
-      }
+      // ── 实时流：思考面板持续追加最新一段并自动滚到底部（历史回放只保留折叠记录）
+      if (!_isReplaying) _upsertThinkingPanel(thoughtHtml);
 
       // 持久化的思考记录：直接挂到「第一段·执行历史」（默认折叠），不再进执行区。
       // ponytail: 旧逻辑把 .thought-block append 到 currentStepsEl 底部，等待下一次
