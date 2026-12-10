@@ -690,6 +690,26 @@
           <hr style="margin:16px 0;border:0;border-top:1px solid #333;" />
 
           <div class="form-group">
+            <label for="s-claude-thinking-budget">Claude 思考预算（tokens）</label>
+            <input id="s-claude-thinking-budget" type="number" min="0" max="128000" step="500" />
+            <div class="hint">仅 claude 会话生效。限制模型思考 token 上限：预算越小思考越少、回复越快。0 = 不限制（模型自适应，默认）。实测 glm-5.3-flash：2000 时思考量约减半、耗时 -33%。注意 0 表示「跟随默认」而非禁用思考。</div>
+          </div>
+          <div class="form-group">
+            <label for="s-claude-effort-level">Claude 努力档位</label>
+            <select id="s-claude-effort-level">
+              <option value="">默认（跟随模型）</option>
+              <option value="low">low（最低）</option>
+              <option value="medium">medium</option>
+              <option value="high">high</option>
+              <option value="xhigh">xhigh</option>
+              <option value="max">max（最高）</option>
+            </select>
+            <div class="hint">仅 claude 会话生效。控制模型单轮推理的努力程度（low 最快最省，max 最深最慢），下发 effort 参数给上游。是否实际生效取决于所接模型。</div>
+          </div>
+
+          <hr style="margin:16px 0;border:0;border-top:1px solid #333;" />
+
+          <div class="form-group">
             <label for="s-recursion-limit" data-i18n="recursionLimitLabel">最大推理步数</label>
             <input id="s-recursion-limit" type="number" min="10" max="200" step="1" />
             <div class="hint" data-i18n="recursionLimitHint">复杂任务或多次工具调用可适当调大；过大时循环任务会运行更久。</div>

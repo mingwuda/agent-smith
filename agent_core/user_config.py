@@ -64,6 +64,9 @@ def get_user_effective_config(user_id: str) -> dict[str, Any]:
         "llm_hard_timeout_seconds": global_cfg.llm_hard_timeout_seconds,
         "llm_idle_timeout_seconds": global_cfg.llm_idle_timeout_seconds,
         "api_timeout_seconds": global_cfg.api_timeout_seconds,
+        # claude 桥接调参（全局偏好，非用户级覆盖；设置页参数 tab 展示）
+        "claude_thinking_budget": global_cfg.claude_thinking_budget,
+        "claude_effort_level": global_cfg.claude_effort_level,
     }
     return merged
 

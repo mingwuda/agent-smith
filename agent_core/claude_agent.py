@@ -52,6 +52,35 @@ def available() -> bool:
     return bool(shutil.which("claude"))
 
 
+def _claude_tuning_env(env: dict) -> dict:
+    """注入 claude 调参环境变量（设置页「claude 思考预算 / effort 档位」）。
+
+    - MAX_THINKING_TOKENS：预算>0 时设置。CLI 语义（2.1.337 实测反汇编 + 抓包）：
+      >0 = 思考预算；0 = thinking 键整体从请求体移除（上游按自身默认，非「禁思考」）；
+      不设 = adaptive 自适应思考。2026-12-10 实测 glm-5.3-flash 同题预算 2000：
+      思考字符 4100→2000、耗时 35s→23s。
+    - CLAUDE_CODE_EFFORT_LEVEL：low/medium/high/xhigh/max，下发 output_config.effort；
+      "" = 跟随 CLI 默认。上游是否感知取决于模型。
+    两者都从 AgentConfig.load() 现读——设置保存后无需重启，下一轮 claude 子进程即生效。
+    """
+    try:
+        from config import AgentConfig
+        cfg = AgentConfig.load()
+    except Exception:
+        return env
+    budget = getattr(cfg, "claude_thinking_budget", 0) or 0
+    if budget > 0:
+        env["MAX_THINKING_TOKENS"] = str(budget)
+    else:
+        env.pop("MAX_THINKING_TOKENS", None)
+    effort = (getattr(cfg, "claude_effort_level", "") or "").strip().lower()
+    if effort in ("low", "medium", "high", "xhigh", "max"):
+        env["CLAUDE_CODE_EFFORT_LEVEL"] = effort
+    else:
+        env.pop("CLAUDE_CODE_EFFORT_LEVEL", None)
+    return env
+
+
 def _env(workdir: str, base_url: str = "", api_key: str = "", model: str = "") -> dict:
     """构造 claude 子进程环境。base_url/api_key 为空时走 WorkBuddy shim 默认值。
 
@@ -87,7 +116,7 @@ def _env(workdir: str, base_url: str = "", api_key: str = "", model: str = "") -
     # ekko 不需要它是因为容器内以非 root 跑。批处理模式下权限被拒会空转数分钟
     # （2026-12-06 用户实测「没结果」的根因之一），服务端无人值守必须自动放行。
     env["IS_SANDBOX"] = "1"
-    return env
+    return _claude_tuning_env(env)
 
 
 # 运行时 settings 文件：覆盖用户全局 ~/.claude/settings.json 里的 env。

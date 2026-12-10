@@ -44,6 +44,9 @@ class SettingsRequest(BaseModel):
     context_window_tokens: int = 0
     # 全局压缩触发阈值比例（占窗口比例，0~1）。0 = 自动（回落 per-model 策略 / COMPACTION_RATIO）。
     compaction_ratio: float = 0.0
+    # claude 桥接调参：思考预算（MAX_THINKING_TOKENS，0=不注入/CLI 自适应）+ effort 档位
+    claude_thinking_budget: int = 0
+    claude_effort_level: str = ""
     tavily_search_enabled: bool = False
     tavily_api_key: str = ""
     tavily_search_url: str = "https://api.tavily.com/search"
@@ -260,6 +263,13 @@ def save_settings(req: SettingsRequest, request: Request):
         cfg.compaction_ratio = cr if 0 < cr <= 0.95 else 0.0
     except (ValueError, TypeError):
         cfg.compaction_ratio = 0.0
+    # claude 桥接调参（归一化失败静默回落：load 侧 clamp 是最终防线，这里只挡明显错值）
+    try:
+        cfg.claude_thinking_budget = max(0, int(req.claude_thinking_budget or 0))
+    except (ValueError, TypeError):
+        cfg.claude_thinking_budget = 0
+    effort = (req.claude_effort_level or "").strip().lower()
+    cfg.claude_effort_level = effort if effort in ("low", "medium", "high", "xhigh", "max") else ""
     # 审核模型：仅在显式提交时更新，避免未提交此字段的请求（如 quickSwitch）清空
     if req.review_provider_id is not None:
         cfg.review_provider_id = req.review_provider_id
@@ -316,6 +326,8 @@ def save_settings(req: SettingsRequest, request: Request):
         os.environ["AGENT_COMPACTION_RATIO"] = str(cfg.compaction_ratio)
     else:
         os.environ.pop("AGENT_COMPACTION_RATIO", None)
+    # claude 桥接调参：claude_agent._env 每次起子进程都从 AgentConfig.load() 现读，
+    # 设置保存后下一轮 claude 子进程即生效，无需环境变量中转或重启。
     os.environ["TAVILY_SEARCH_ENABLED"] = "1" if cfg.tavily_search_enabled else "0"
     if cfg.tavily_api_key:
         os.environ["TAVILY_API_KEY"] = cfg.tavily_api_key

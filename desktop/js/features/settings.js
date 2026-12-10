@@ -715,6 +715,8 @@ async function saveSettings() {
         llm_idle_timeout_seconds: Number(document.getElementById('s-llm-idle-timeout').value || 60),
         llm_idle_max_retries: Number(document.getElementById('s-llm-idle-retries').value || 2),
         llm_hard_timeout_seconds: Number(document.getElementById('s-llm-hard-timeout').value || 600),
+        claude_thinking_budget: Number(document.getElementById('s-claude-thinking-budget').value || 0),
+        claude_effort_level: document.getElementById('s-claude-effort-level').value || '',
         provider_order: settingsData?.provider_order || Object.keys(settingsData?.providers || {}),
         model_order: (() => {
           const out = {};
@@ -976,6 +978,12 @@ function renderParamsFields(data) {
   if (idle) idle.value = data.llm_idle_timeout_seconds ?? 60;
   if (retries) retries.value = data.llm_idle_max_retries ?? 2;
   if (hard) hard.value = data.llm_hard_timeout_seconds ?? 600;
+
+  // ── claude 桥接调参 ──
+  const clBudget = document.getElementById('s-claude-thinking-budget');
+  const clEffort = document.getElementById('s-claude-effort-level');
+  if (clBudget) clBudget.value = data.claude_thinking_budget ?? 0;
+  if (clEffort) clEffort.value = data.claude_effort_level || '';
 
   // ── 上下文窗口 & 压缩阈值 ──
   const ctxWin = document.getElementById('s-context-window');

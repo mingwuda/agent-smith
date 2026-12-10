@@ -116,6 +116,15 @@ class AgentConfig:
     # 全局压缩触发阈值比例（占上下文窗口比例）。0 = 自动（回落 context_manager.COMPACTION_RATIO 或 per-model 策略）。
     # per-model 策略（context_manager.MODEL_COMPACTION_POLICIES）优先于该全局值。
     compaction_ratio: float = 0.0
+
+    # claude 桥接（CLI 子进程）调参：仅 claude 会话生效。
+    # claude_thinking_budget：注入 MAX_THINKING_TOKENS。0 = 不注入（CLI 自适应思考）；
+    #   >0 = 限制思考 token 预算（2026-12-10 实测 glm-5.3-flash 同题：4100→2000 思考字符、35s→23s）。
+    # claude_effort_level：注入 CLAUDE_CODE_EFFORT_LEVEL。"" = 跟随 CLI 默认，
+    #   可选 low/medium/high/xhigh/max，下发 output_config.effort（上游是否感知取决于模型）。
+    claude_thinking_budget: int = 0
+    claude_effort_level: str = ""
+
     tavily_search_enabled: bool = False
     tavily_api_key: str = ""
     tavily_search_url: str = "https://api.tavily.com/search"
@@ -221,6 +230,15 @@ class AgentConfig:
             config.compaction_ratio = cr if 0 < cr <= 0.95 else 0.0
         except (ValueError, TypeError):
             config.compaction_ratio = 0.0
+
+        # claude 桥接调参：思考预算非负（负数视为不注入）；effort 档位白名单外回落空（跟随 CLI 默认）
+        try:
+            config.claude_thinking_budget = max(0, int(config.claude_thinking_budget or 0))
+        except (ValueError, TypeError):
+            config.claude_thinking_budget = 0
+        if (config.claude_effort_level or "").strip().lower() not in (
+                "", "low", "medium", "high", "xhigh", "max"):
+            config.claude_effort_level = ""
         
         # 3. 填充默认值
         if not config.skills_dir:
@@ -423,6 +441,8 @@ class AgentConfig:
             "api_host_ips": self.api_host_ips,
             "context_window_tokens": self.context_window_tokens,
             "compaction_ratio": self.compaction_ratio,
+            "claude_thinking_budget": self.claude_thinking_budget,
+            "claude_effort_level": self.claude_effort_level,
             "tavily_search_enabled": self.tavily_search_enabled,
             "tavily_api_key": self.tavily_api_key,
             "tavily_search_url": self.tavily_search_url,
@@ -492,6 +512,8 @@ class AgentConfig:
             "api_host_ips": self.api_host_ips,
             "context_window_tokens": self.context_window_tokens,
             "compaction_ratio": self.compaction_ratio,
+            "claude_thinking_budget": self.claude_thinking_budget,
+            "claude_effort_level": self.claude_effort_level,
             "tavily_search_enabled": bool(self.tavily_search_enabled),
             "tavily_api_key_configured": bool(tavily_key),
             "tavily_api_key_preview": tavily_key[:8] + "..." if len(tavily_key) > 8 else ("已设置" if tavily_key else "未设置"),
