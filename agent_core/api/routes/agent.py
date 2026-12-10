@@ -97,7 +97,36 @@ _END_SENTINEL = object()   # driver 结束标志，广播给所有订阅者
 _live_hubs: dict = {}      # message_id -> _StreamHub（活跃 run 的事件广播器）
 # uid:session_id -> asyncio.Task：活跃 run 的后台 driver 任务，供「彻底终止」端点取消。
 # 前端 abort 只断开 SSE 订阅，driver 与 HTTP 解耦仍会跑完；必须能拿到并 cancel 该 task 才能真正停止。
+# 同会话并发护栏（_reject_if_session_busy）也读它判断「该会话是否有 run 在跑」。
 _live_run_tasks: dict = {}   # "<uid>:<session_id>" -> asyncio.Task
+
+
+def _reject_if_session_busy(uid: str, session_id: str, message: str) -> None:
+    """同会话并发护栏：已有后台 run 在跑时，不再并发开第二轮。
+
+    事故 2026-12-08（会话 b237d636）：任务①跑 OCR/LLM 重试时，任务②「继续」并发打到
+    同一会话，两个 provider 混跑、history 交错、tool 工作区互相踩踏。使用层规避之外的
+    服务端兜底：忙时把新消息转入 inbox turn 桶（落盘），当前回合结束后由 driver 的
+    finally claim 并经 inbox_next_turn 事件发起新一轮——消息不丢，只排队。
+
+    ponytail: 本检查与 driver 真正注册进 _live_run_tasks 之间隔着若干 await（历史加载等），
+    同一秒内的并发双击理论上可双双通过；注册已尽量提前到 create_task 处把窗口压到微秒级。
+    彻底消除需按会话加 asyncio.Lock（升级路径：_live_run_locks 字典 + async with 包住
+    检查到注册段），当前人为操作节奏下不值得。
+    排队语义沿用既有 turn 注入链路（driver finally claim → inbox_next_turn → 前端重发），
+    天花板：前端错过一次投递时消息会在下一轮经 restore() 复活重发（可能重复执行一次），
+    与 /inject mode=turn 现状一致，不在本护栏单独收紧。
+    """
+    task = _live_run_tasks.get(f"{uid}:{session_id}")
+    if task is None or task.done():
+        return
+    from inbox import get_inbox_manager
+    mgr = get_inbox_manager()
+    mgr.get(uid, session_id).append("turn", message)
+    mgr.persist(uid, session_id)
+    logger.warning("[busy-guard] 会话已在执行，消息转入 turn 队列: uid=%s session=%s content=%.80s",
+                   uid, session_id, message)
+    raise HTTPException(409, "该会话已有任务在执行，本条已转入队列，当前任务结束后自动处理")
 
 class _StreamHub:
     """单个 run 的事件广播器：driver 产出 SSE 文本 -> 写 buffer + 推给所有订阅队列。
@@ -405,7 +434,8 @@ async def run_agent(req: RunRequest, request: Request):
     if not agent:
         logger.error("Agent 初始化失败，请检查 API Key 设置")
         raise HTTPException(503, "Agent 初始化失败，请检查 API Key 设置")
-    
+    _reject_if_session_busy(uid, session_id, req.message)
+
     message_id = str(uuid.uuid4())
     set_log_context(session_id=session_id, message_id=message_id)
     _apply_session_workspace(uid, session_id, req.project_id)
@@ -516,6 +546,7 @@ async def run_agent_stream(req: RunRequest, request: Request):
     session_id = req.thread_id
     # claude 会话不依赖内置 agent 初始化，先分流（避免无 key 时 503）
     if _session_agent(uid, session_id, req.agent) == "claude":
+        _reject_if_session_busy(uid, session_id, req.message)
         # 请求级选择写回会话绑定：刷新/重开页面后选择器能恢复 claude（否则丢回 desktop-agent）
         if req.agent == "claude":
             session_store.set_agent(uid, session_id, "claude")
@@ -525,7 +556,7 @@ async def run_agent_stream(req: RunRequest, request: Request):
         init_agent(caller="route.agent.stream")
     if not agent:
         raise HTTPException(503, "Agent 初始化失败")
-    
+    _reject_if_session_busy(uid, session_id, req.message)
     message_id = str(uuid.uuid4())
     set_log_context(session_id=session_id, message_id=message_id)
     _apply_session_workspace(uid, session_id, req.project_id)

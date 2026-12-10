@@ -785,6 +785,15 @@ function syncStreamingActive() {
   setSendButtonRunning(streamingActive);
 }
 
+// busy-guard 409 时撤回乐观渲染的最后一条用户消息气泡（消息已转入服务端队列，
+// done 后随下一轮正常出现；留在画面里会出现「发了但没回」的观感）。
+function removeLastUserMessage() {
+  const container = document.getElementById('messages');
+  if (!container) return;
+  const userMsgs = container.querySelectorAll('.msg.user');
+  if (userMsgs.length) userMsgs[userMsgs.length - 1].remove();
+}
+
 async function send(queuedText) {
   const text = (queuedText || input.value).trim();
   const attachments = pendingAttachments.slice();
@@ -884,7 +893,11 @@ async function send(queuedText) {
         agent: reqAgent,
       }),
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) {
+      const err = new Error(`HTTP ${res.status}`);
+      err.status = res.status;  // busy-guard 409 依赖此标记走「已排队」分支
+      throw err;
+    }
     
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -962,6 +975,13 @@ async function send(queuedText) {
     }
     
   } catch (e) {
+    // 后端同会话并发护栏（busy-guard 409）：消息已转入服务端队列，当前回合结束
+    // 后自动处理。这里要撤掉乐观渲染的用户气泡、还原 UI，只给一条轻提示。
+    if (e && e.status === 409) {
+      removeLastUserMessage();
+      _uiToast('📥 ' + (t('pushQueued') || '已加入队列，当前回复结束后自动发送。'));
+      // 跳过后续错误分支；finally 仍会正常还原按钮/清理 rt
+    } else {
     console.error('[SSE] stream error:', e.name, e.message, 'live:', rt.live, 'streamingActive:', streamingActive, 'gotTerminalEvent:', gotTerminalEvent);
     // 后台会话的异常不应污染「正在看的会话」：仅结束自身（spinner 在 finally 移除），不往可见区注入提示
     if (!rt.live) {
@@ -1007,6 +1027,7 @@ async function send(queuedText) {
         d.className = 'tool-status-dot error';
       });
     }
+    }  // 非 409 错误分支收尾（busy-guard 409 跳过所有错误处理）
   } finally {
     clearTimeout(fetchTimeout);
     closePythonProgress();
