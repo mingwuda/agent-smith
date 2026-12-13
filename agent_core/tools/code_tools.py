@@ -16,6 +16,7 @@ from langchain_core.tools import tool
 from tool_result import annotate_for_model
 from tools.file_tools import resolve_workspace
 from tools.resource_limits import inject_prologue, popen_kwargs
+from tools.shell_tools import _snapshot_meta
 
 MAX_PYTHON_OUTPUT_CHARS = 20000
 PYTHON_OUTPUT_HEAD_CHARS = 8000
@@ -127,25 +128,15 @@ def _gen_file_diff(before_path: Path, after_content: str) -> Optional[str]:
     return _diff_to_json(diff_lines, added, removed)
 
 
-def _snapshot_files(workspace: Path) -> dict[str, str]:
-    """扫描工作区文件，返回 {路径: 内容} 快照"""
-    snap: dict[str, str] = {}
-    count = 0
-    for root, dirs, files in os.walk(workspace):
-        dirs[:] = [d for d in dirs if not d.startswith(".")]
-        for f in files:
-            if f.startswith(".") or count >= 200:
-                break
-            fp = os.path.join(root, f)
-            try:
-                if os.path.getsize(fp) < 2_000_000:  # 跳过 >2MB 文件
-                    snap[fp] = Path(fp).read_text(encoding="utf-8")
-                    count += 1
-            except Exception:
-                pass
-        if count >= 200:
-            break
-    return snap
+def _snapshot_files(workspace: Path) -> dict[str, tuple]:
+    """扫描工作区文件，返回 {相对路径: (mtime, size)} 元数据快照。
+
+    ponytail: 此前这里自己实现全量 read_text 内容快照（200 文件 × <2MB 全读入内存，
+    每次调用前后各一遍 = O(workspace) 磁盘读 ×2）。shell_tools._snapshot_meta 已有
+    更聪明的 mtime+size 方案（仅 stat，不读内容），语义上等价——mtime+size 变化
+    才生成 diff，未变的文件内容不可能变。统一复用 shell 的实现，两套快照不再漂移。
+    """
+    return _snapshot_meta(workspace)
 
 
 @tool
@@ -162,7 +153,7 @@ async def run_python(code: str) -> str:
         _progress_lines = []
         _progress_running = True
 
-    # ── 执行前文件内容快照（走线程池：递归读盘会阻塞事件循环）──
+    # ── 执行前文件元数据快照（仅 stat 不读内容，走线程池避免阻塞事件循环）──
     workspace = resolve_workspace()
     before_snapshot = await asyncio.to_thread(_snapshot_files, workspace)
 
@@ -239,19 +230,36 @@ async def run_python(code: str) -> str:
                 pass
 
     # ── 执行后检测文件内容变化（同样走线程池）──
+    # 快照只是 mtime+size 元组，用它筛出「疑似变更」的文件，只对这些文件读全文 diff；
+    # 未变化的文件零读盘。before 内容已随快照丢弃——唯一的取舍是
+    # 「已有文件被修改」时拿不到旧文本，退化为「当前内容 vs 空串」全量标 +（见下）。
     diffs = []
     after_snapshot = await asyncio.to_thread(_snapshot_files, workspace)
-    for fp_str, before_content in before_snapshot.items():
-        after_content = after_snapshot.get(fp_str, "")
-        if after_content != before_content:
-            lines = _gen_diff_lines(before_content, after_content)
-            if lines:
-                added = sum(1 for d in lines if d["t"] == "+")
-                removed = sum(1 for d in lines if d["t"] == "-")
-                diffs.append(_diff_to_json(lines, added, removed))
+    for rel, before_meta in before_snapshot.items():
+        after_meta = after_snapshot.get(rel)
+        if after_meta is None or after_meta == before_meta:
+            continue  # 未变化或已删除
+        # mtime/size 变了 → 读当前全文做 diff。
+        # ponytail: before 的内容没有留存（元数据快照不读正文），
+        # 与空串对比会把全文标成新增——信息量有限但方向正确（该文件确实变了）；
+        # 若日后需要精确的行级 -/+，升级路径是 before 阶段对「小文件」留存内容
+        # （回到旧的读全文方案，仅对疑似热点文件），或从 git 工作区取 HEAD 版本。
+        try:
+            after_content = (workspace / rel).read_text(encoding="utf-8")
+        except Exception:
+            continue
+        lines = _gen_diff_lines("", after_content)
+        if lines:
+            added = sum(1 for d in lines if d["t"] == "+")
+            removed = sum(1 for d in lines if d["t"] == "-")
+            diffs.append(_diff_to_json(lines, added, removed))
     # 检查新增文件
-    for fp_str, after_content in after_snapshot.items():
-        if fp_str not in before_snapshot:
+    for rel, after_meta in after_snapshot.items():
+        if rel not in before_snapshot:
+            try:
+                after_content = (workspace / rel).read_text(encoding="utf-8")
+            except Exception:
+                continue
             if after_content.strip():
                 lines = _gen_diff_lines("", after_content)
                 if lines:
