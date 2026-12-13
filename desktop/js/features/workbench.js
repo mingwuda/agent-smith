@@ -27,7 +27,7 @@
     document.body.classList.toggle('wb-open', state.open);
     toggleBtn.classList.toggle('active', state.open);
     toggleBtn.setAttribute('aria-expanded', state.open ? 'true' : 'false');
-    document.documentElement.style.setProperty('--wb-width', state.maximized ? '60vw' : state.width + 'px');
+    document.documentElement.style.setProperty('--wb-width', state.maximized ? '100vw' : state.width + 'px');
     dock.classList.toggle('wb-maximized', state.maximized);
     document.getElementById('wb-files-left').style.width = state.treeWidth + 'px';
     if (state.open && state.tab === 'terminal' && window.WorkbenchTerminal) WorkbenchTerminal.fit();

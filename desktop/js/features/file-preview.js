@@ -33,6 +33,7 @@ function fileIcon(name) {
     css: '🎨', scss: '🎨', html: '🌐', xml: '🌐',
     sql: '🗃️', dockerfile: '🐳', makefile: '🔨',
     ini: '⚙️', conf: '⚙️', gitignore: '🔒', txt: '📄',
+    png: '🖼️', jpg: '🖼️', jpeg: '🖼️', gif: '🖼️', webp: '🖼️', bmp: '🖼️', svg: '🖼️',
   };
   return map[ext] || '📄';
 }

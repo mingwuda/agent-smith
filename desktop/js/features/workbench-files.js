@@ -10,7 +10,9 @@
     tabs: [], active: '', filter: '', initialized: false,
   };
   var nodes = [];          // 每次渲染重建：data-i -> {path, isDir}，避免把路径拼进 HTML 属性
-  var previewUrl = null;   // HTML/SVG 预览的 blob URL，切换时回收
+  var previewUrl = null;   // HTML/SVG/图片预览的 blob URL，切换时回收
+  var IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'];
+  function isImage(name) { return IMAGE_EXTS.indexOf(extOf(name)) >= 0; }
 
   function el(id) { return document.getElementById(id); }
   // escapeHtml 不转义双引号，拼进 HTML 属性时补一层
@@ -167,19 +169,27 @@
     var existing = state.tabs.find(function (t) { return t.path === path; });
     if (existing) { activate(path); return; }
     if (state.tabs.length >= MAX_TABS) { toast(t('wbMaxTabs', { n: MAX_TABS })); return; }
+    // 图片走 /files/raw（二进制），文本走 /files/read；图片 tab 默认预览模式
+    var img = isImage(name);
     var qs = new URLSearchParams({ path: path });
     if (state.projectId) qs.set('project_id', state.projectId);
     try {
-      var r = await fetch('/files/read?' + qs.toString());
-      var d = await r.json();
-      if (!r.ok) throw new Error(d.detail || ('HTTP ' + r.status));
+      var r = await fetch('/files/' + (img ? 'raw' : 'read') + '?' + qs.toString());
+      var d = img ? null : await r.json();
+      if (!r.ok) {
+        var detail = img ? ('HTTP ' + r.status) : (d.detail || ('HTTP ' + r.status));
+        throw new Error(detail);
+      }
       state.tabs.push({
         path: path,
-        name: d.name || name,
-        content: d.content || '',
-        meta: (d.path || path) + '  ·  ' + (d.lines || 0) + ' 行  ·  ' +
-              (typeof formatSize === 'function' ? formatSize(d.size || 0) : (d.size || 0) + ' B'),
-        mode: 'source',
+        name: img ? name : (d.name || name),
+        content: img ? '' : (d.content || ''),
+        meta: img
+          ? (path + '  ·  ' + (typeof formatSize === 'function' ? formatSize(r.headers.get('content-length') ? Number(r.headers.get('content-length')) : 0) : ''))
+          : (d.path || path) + '  ·  ' + (d.lines || 0) + ' 行  ·  ' +
+            (typeof formatSize === 'function' ? formatSize(d.size || 0) : (d.size || 0) + ' B'),
+        mode: img ? 'preview' : 'source',
+        image: img,
       });
       state.active = path;
       renderTabs();
@@ -267,6 +277,18 @@
   function renderSource(item) {
     revokePreviewUrl();
     hideViews();
+    if (item.image) {
+      // 图片没有"源码"视图，显示占位说明
+      var md0 = el('fpp-md');
+      if (md0) {
+        md0.style.display = '';
+        md0.style.padding = '';
+        md0.style.height = '';
+        md0.style.position = '';
+        md0.innerHTML = '<div class="wb-preview-empty">' + escapeHtml(t('wbBinaryNoSource')) + '</div>';
+      }
+      return;
+    }
     var wrap = el('fpp-code-wrap');
     if (wrap) wrap.style.display = '';
     var code = el('fpp-code');
@@ -295,6 +317,15 @@
     md.style.padding = '';
     md.style.height = '';
     md.style.position = '';
+
+    // 图片：走 /files/raw 渲染 <img>（svg 也统一走 raw，避免把 svg 文本当 HTML 注入）
+    if (item.image) {
+      var qs = new URLSearchParams({ path: item.path });
+      if (state.projectId) qs.set('project_id', state.projectId);
+      md.style.padding = '0';
+      md.innerHTML = '<div class="fpp-img-preview"><img src="' + attr('/files/raw?' + qs.toString()) + '" alt="' + attr(item.name) + '"></div>';
+      return;
+    }
 
     if (['md', 'markdown', 'mdx'].indexOf(ext) >= 0) {
       md.innerHTML = typeof renderMarkdown === 'function' ? renderMarkdown(item.content) : '<pre>' + escapeHtml(item.content) + '</pre>';

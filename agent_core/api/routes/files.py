@@ -27,6 +27,13 @@ _BROWSABLE_EXTENSIONS = {
 # 最大读取文件大小（2MB）
 _MAX_FILE_SIZE = 2 * 1024 * 1024
 
+# 图片预览：扩展名 → MIME（/files/raw 用，浏览器 <img> 可直接渲染的格式）
+_IMAGE_MIME = {
+    '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+    '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp',
+    '.svg': 'image/svg+xml',
+}
+
 
 def _resolve_base_path(request: Request) -> Path:
     """从请求中解析用户可访问的根目录（项目目录或工作目录）"""
@@ -266,6 +273,40 @@ async def read_file(
         "trailing_newline": trailing_newline,
         "editable": size <= _MAX_EDITABLE_SIZE,
     }
+
+
+@router.get("/files/raw")
+async def read_file_raw(
+    request: Request,
+    path: str = Query(..., description="要读取的文件完整路径"),
+    project_id: str = Query("", description="项目 ID"),
+):
+    """以原始字节返回文件（当前仅图片：png/jpg/jpeg/gif/webp/bmp/svg）。
+
+    供工作台文件 tab / 左侧文件树预览图片用——/files/read 只回文本，
+    二进制图片会 400。权限与 /files/read 同一套 _assert_path_in_scope。
+    ponytail: 白名单只放浏览器 <img> 能直接渲染的格式，不放大文件（2MB 上限同 /files/read）。
+    """
+    target = Path(path).expanduser().resolve()
+    _assert_path_in_scope(request, target, project_id)
+
+    if not target.exists():
+        raise HTTPException(status_code=404, detail=f"文件不存在: {path}")
+    if not target.is_file():
+        raise HTTPException(status_code=400, detail=f"不是文件: {path}")
+
+    size = target.stat().st_size
+    if size > _MAX_FILE_SIZE:
+        raise HTTPException(status_code=413,
+                            detail=f"文件过大 ({size} 字节)，最大支持 {_MAX_FILE_SIZE // 1024 // 1024}MB")
+
+    ext = target.suffix.lower()
+    mime = _IMAGE_MIME.get(ext)
+    if not mime:
+        raise HTTPException(status_code=400, detail=f"不支持的文件类型: {target.suffix}")
+
+    from fastapi.responses import FileResponse
+    return FileResponse(target, media_type=mime)
 
 
 @router.post("/files/write")

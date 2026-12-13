@@ -886,7 +886,7 @@ function renderFileTree(data, projectId) {
   let html = '';
   entries.forEach(e => {
     const isDir = e.type === 'directory';
-    const icon = isDir ? '📁' : (e.previewable ? '📄' : '📦');
+    const icon = isDir ? '📁' : (e.previewable ? '📄' : (/\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(e.name) ? '🖼️' : '📦'));
     html += '<div class="tree-item ' + (isDir ? 'folder' : 'file') + '" ' +
       'data-name="' + escapeHtml(e.name) + '" data-type="' + (isDir ? 'folder' : 'file') + '" ' +
       'data-previewable="' + (e.previewable ? '1' : '0') + '">';
@@ -911,6 +911,9 @@ function onTreeClick(e) {
     browseDirectory(fullPath, projectId);
   } else if (previewable) {
     readFile(fullPath, projectId);
+  } else if (/\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(name) && window.WorkbenchFiles) {
+    // 图片走工作台文件 tab 的 /files/raw 预览
+    WorkbenchFiles.openPath(fullPath, projectId);
   } else if (typeof showToast === 'function') {
     showToast(t('fileNotPreviewable') || '该文件类型不可预览');
   }

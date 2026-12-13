@@ -14,15 +14,20 @@ from pathlib import Path
 
 import pytest
 
-from agent_core.main import app  # noqa: F401  (sys.path 注入)
+from agent_core.main import app  # noqa: F401  (sys.path 注入，裸 tools.* 依赖它)
 
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage
 from langgraph.prebuilt import create_react_agent
 
-from agent_core.tools.code_tools import run_python
-from agent_core.tools.file_tools import set_workspace
-from agent_core.tools.shell_tools import run_shell
+# ponytail: 必须用裸 tools.* 导入——生产代码（main.py / code_tools.py）读的是裸
+# tools.* 模块实例的 ContextVar；agent_core.tools.* 是同一文件的第二份模块实例
+# （sys.path 同时含项目根和 agent_core），两份 ContextVar 互不相通。曾用
+# agent_core.tools.file_tools.set_workspace 导致 run_python 拿默认 workspace
+# 而假绿（错误串里的 ".py" 恰好命中旧断言 "py" in out）。
+from tools import file_tools, shell_tools
+from tools.code_tools import run_python
+from tools.shell_tools import run_shell
 
 warnings.filterwarnings("ignore", module="langgraph")
 
@@ -38,7 +43,8 @@ class _Scripted(FakeMessagesListChatModel):
 
 @pytest.fixture()
 def workspace(tmp_path):
-    set_workspace(tmp_path)
+    file_tools.set_workspace(tmp_path)
+    shell_tools.set_workspace(tmp_path)
     return tmp_path
 
 
@@ -107,7 +113,7 @@ def test_graph_executes_tool_calls_in_parallel(workspace):
 
 def test_shell_output_queues_are_isolated(workspace):
     """实时输出队列按调用隔离：并行时一个不会清掉另一个的输出。"""
-    from agent_core.tools import shell_tools
+    from tools import shell_tools as _st
 
     async def _go():
         return await asyncio.gather(
@@ -121,7 +127,7 @@ def test_shell_output_queues_are_isolated(workspace):
     assert "SECOND" in results[1] and "FIRST" not in results[1], results[1]
     # 调用结束后保留最后一块供 on_tool_end 兜底 drain（实时预览尾部不丢），
     # 但每个调用的队列必须独立——key 各不相同，不会互相覆盖。
-    leftover = shell_tools.drain_all_shell_output()
+    leftover = _st.drain_all_shell_output()
     keys = [k for k, text in leftover if text]
     assert len(keys) == len(set(keys)), f"key 应唯一: {keys}"
     joined = "".join(text for _k, text in leftover)
