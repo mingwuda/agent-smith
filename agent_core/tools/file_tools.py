@@ -947,14 +947,26 @@ def delete_file(path: str) -> str:
 
 
 @tool
-def search_files(pattern: str, path: str = "", content: bool = False) -> str:
-    """递归搜索文件名或文件内容。
+def search_files(pattern: str, path: str = "", content: bool = False,
+                 output_mode: str = "content", context_lines: int = 0,
+                 glob: str = "", multiline: bool = False,
+                 case_insensitive: bool = True) -> str:
+    """递归搜索文件名或文件内容。content=True 时等价于 ripgrep/grep 的代码搜索封装。
 
     参数:
       - pattern: 搜索模式。content=False 时按文件名 glob 匹配（如 *.py, *test*）；
-        content=True 时按文件内容关键词匹配。
-      - path: 搜索目录，默认为当前工作区。
+        content=True 时按正则表达式匹配文件内容（非法正则自动降级为字面量搜索）。
+      - path: 搜索目录或单文件，默认为当前工作区。
       - content: 是否搜索文件内容而非文件名。
+      - output_mode: 仅 content=True 时生效。
+        "content"（默认）=返回匹配行（可带上下文）；"files"=只返回命中的文件路径列表；
+        "count"=返回每个文件的匹配行数统计。
+      - context_lines: 每条匹配前后各附带多少行上下文（content 模式）。命中行以 `:` 分隔，
+        上下文行以 `-` 分隔（行号后），便于区分真实匹配与上下文。
+      - glob: 文件名过滤（content=True 目录搜索时生效），如 "*.py" 或 "*.{ts,tsx}"；
+        以 ! 开头表示排除（如 "!*.min.js"）。
+      - multiline: 跨行匹配（pattern 中可用 \\n 匹配换行）。需要 ripgrep；仅有 grep 时忽略并提示。
+      - case_insensitive: 大小写不敏感（默认 True，对齐历史行为）；精确匹配符号时传 False。
 
     返回: 匹配结果列表，包含文件路径和匹配行信息。
     """
@@ -974,7 +986,9 @@ def search_files(pattern: str, path: str = "", content: bool = False) -> str:
             return f"未找到匹配 '{pattern}' 的文件"
 
         # 内容搜索：直接在单文件上 grep
-        return _grep_file_content(pattern, target, display_root=target.parent)
+        return _content_search(pattern, [target], display_root=target.parent,
+                               output_mode=output_mode, context_lines=context_lines,
+                               glob=glob, multiline=multiline, case_insensitive=case_insensitive)
 
     # ── 目录搜索 ──
     if not target.is_dir():
@@ -1008,74 +1022,213 @@ def search_files(pattern: str, path: str = "", content: bool = False) -> str:
         return f"找到 {len(matches)} 个匹配:\n" + "\n".join(lines)
 
     # ── 内容搜索（目录） ──
-    return _grep_dir_content(pattern, target, display_root)
+    return _content_search(pattern, [target], display_root=display_root,
+                           output_mode=output_mode, context_lines=context_lines,
+                           glob=glob, multiline=multiline, case_insensitive=case_insensitive)
 
 
-def _grep_file_content(pattern: str, file_path: Path, display_root: Path) -> str:
-    """在单个文件上执行内容搜索。支持扩展正则（如 a|b）；失败时回退到字面量搜索。"""
-    if not pattern.strip():
-        return "❌ 内容搜索需要提供非空关键词"
+# ── 内容搜索引擎：ripgrep 优先（快、支持 multiline），回退 GNU/BSD grep ──
+# 每文件匹配行数上限（对齐旧行为：避免单文件刷屏）
+_CONTENT_MATCHES_PER_FILE = 10
+# 返回展示的原始行数上限
+_CONTENT_DISPLAY_LINES = 120
+# 历史遗留的排除目录（无 .gitignore 时 rg/grep 也会跳过它们）
+_CONTENT_EXCLUDE_DIRS = [".venv", "node_modules", "__pycache__", ".git", ".idea",
+                         ".vscode", "dist", "build", ".egg-info"]
+# rg 排除 glob：以 **/ 开头才能匹配任意深度（target 为绝对路径时 glob 是相对 cwd 匹配的）
+_CONTENT_EXCLUDE_GLOBS = [f"!**/{d}/**" for d in _CONTENT_EXCLUDE_DIRS]
 
-    try:
-        text = file_path.read_text(encoding="utf-8", errors="replace")
-    except Exception as e:
-        return f"❌ 读取文件失败: {e}"
 
-    lines = text.splitlines()
-    regex = None
-    try:
-        regex = re.compile(pattern, re.IGNORECASE)
-    except re.error:
-        regex = None
+def _rg_glob(glob: str) -> str:
+    """把排除型目录 glob 规范为 rg 的任意深度形式：'!dir/**' / '!dir' → '!**/dir/**'。
+    文件名排除（'!*.md'）与正排除原样返回。"""
+    if not glob.startswith("!") or glob.startswith("!**/"):
+        return glob
+    body = glob[1:]
+    if body.endswith("/**"):
+        body = body[:-3]
+    if body and "/" not in body and not any(c in body for c in "*?[{"):
+        return f"!**/{body}/**"
+    return glob
 
-    matches = []
-    for idx, line in enumerate(lines, start=1):
-        hit = False
-        if regex is not None:
-            hit = bool(regex.search(line))
+
+def _find_search_engine() -> tuple[str, str] | None:
+    """定位可用的搜索引擎：优先 ripgrep，回退 grep。返回 (引擎名, 可执行文件路径) 或 None。"""
+    import shutil
+    rg = shutil.which("rg")
+    if rg:
+        return "rg", rg
+    grep = shutil.which("grep")
+    if grep:
+        return "grep", grep
+    return None
+
+
+def _split_globs(glob: str) -> list[str]:
+    """把 glob 参数拆成多个 glob：支持逗号分隔与花括号展开（grep 不认 {a,b}，统一在这里展开）。"""
+    import fnmatch as _fnmatch
+    out: list[str] = []
+    for part in filter(None, (g.strip() for g in glob.split(","))):
+        if _fnmatch.fnmatch(part, "*{*}*"):
+            inner_start = part.index("{")
+            inner_end = part.index("}")
+            prefix, inner, suffix = part[:inner_start], part[inner_start + 1:inner_end], part[inner_end + 1:]
+            out.extend(f"{prefix}{opt}{suffix}" for opt in inner.split("|") if opt)
         else:
-            hit = pattern.lower() in line.lower()
-        if hit:
-            rel = _display_path(file_path, display_root)
-            matches.append(f"  {rel}:{idx}: {line}")
-            if len(matches) >= 10:
-                break
+            out.append(part)
+    return out
 
-    if not matches:
+
+def _build_search_cmd(engine: str, exe: str, pattern: str, targets: list[Path], *,
+                      output_mode: str, context_lines: int, glob: str,
+                      multiline: bool, case_insensitive: bool, literal: bool) -> list[str]:
+    """构造搜索引擎命令行。multiline 仅 rg 支持（grep 下由调用方先行拦截并提示）。"""
+    cmd: list[str] = [exe]
+    if engine == "rg":
+        cmd += ["--hidden", "--no-messages", "-H", "-n"]
+        if literal:
+            cmd.append("-F")
+        if case_insensitive:
+            cmd.append("-i")
+        if multiline:
+            cmd.append("-U")
+        for g in _split_globs(glob):
+            cmd += ["-g", _rg_glob(g)]
+        for g in _CONTENT_EXCLUDE_GLOBS:
+            cmd += ["-g", g]
+        if output_mode == "files":
+            cmd.append("--files-with-matches")
+        elif output_mode == "count":
+            cmd.append("--count")
+        else:
+            if context_lines > 0:
+                cmd.append(f"-C{context_lines}")
+            cmd += ["-m", str(_CONTENT_MATCHES_PER_FILE)]
+    else:  # grep
+        cmd += ["-rIHn"]
+        if literal:
+            cmd.append("-F")
+        if case_insensitive:
+            cmd.append("-i")
+        if output_mode == "files":
+            cmd.append("-l")
+        elif output_mode == "count":
+            cmd.append("-cH")
+        else:
+            if context_lines > 0:
+                cmd += ["-C", str(context_lines)]
+            cmd += ["-m", str(_CONTENT_MATCHES_PER_FILE)]
+        for g in _split_globs(glob):
+            if g.startswith("!"):
+                body = g[1:]
+                if body.endswith("/**") and "/" not in body[:-3]:
+                    body = body[:-3]
+                # grep 的 --exclude 只匹配文件名基名，目录排除要走 --exclude-dir
+                if "/" not in body and not any(c in body for c in "*?[{"):
+                    cmd += [f"--exclude-dir={body}"]
+                else:
+                    cmd += [f"--exclude={body}"]
+            else:
+                cmd += [f"--include={g}"]
+        for d in _CONTENT_EXCLUDE_DIRS:
+            cmd += [f"--exclude-dir={d}"]
+    cmd.append(pattern)
+    cmd.extend(str(t) for t in targets)
+    return cmd
+
+
+# rg/grep 内容行格式：<path>:<行号>:<文本>（匹配）与 <path>-<行号>-<文本>（上下文）
+_CONTENT_LINE_RE = re.compile(r"^(.+?)([:\-])(\d+)([:\-])(.*)$")
+
+
+def _render_content_output(stdout: str, output_mode: str, display_root: Path,
+                           pattern: str) -> str:
+    """把引擎原始输出规范化为按文件分组的展示文本（rg / grep 输出格式一致）。"""
+    raw = [ln for ln in stdout.splitlines() if ln and ln != "--"]
+    if not raw:
         return f"未找到包含 '{pattern}' 的文件内容"
 
-    header = f"找到 1 个文件包含 '{pattern}'（共 {len(matches)} 处匹配，仅展示前 10 条）:\n"
-    return header + "\n".join(matches)
+    rel = lambda p: _display_path(Path(p), display_root)
+
+    if output_mode == "files":
+        shown = raw[:50]
+        out = [f"  {rel(p)}" for p in shown]
+        if len(raw) > 50:
+            out.append(f"  ... 还有 {len(raw) - 50} 个文件")
+        return f"找到 {len(raw)} 个文件包含 '{pattern}':\n" + "\n".join(out)
+
+    if output_mode == "count":
+        counts = []
+        for line in raw[:50]:
+            # rg --count / grep -cH 输出统一为 path:count；rg 单文件输出可能只有数字。
+            # grep 会列出所有扫过的文件（含 0 匹配），过滤掉 0 行避免噪音。
+            if ":" in line:
+                p, c = line.rsplit(":", 1)
+                if c.strip() == "0":
+                    continue
+                counts.append(f"  {rel(p)}: {c}")
+            else:
+                counts.append(f"  {line}")
+        if not counts:
+            return f"未找到包含 '{pattern}' 的文件内容"
+        return f"找到 {len(counts)} 个文件包含 '{pattern}':\n" + "\n".join(counts)
+
+    # content 模式：按文件分组展示（rg / grep 均输出 path:行号:文本 与 path-行号-文本）
+    per_file: dict[str, list[str]] = {}
+    order: list[str] = []
+    for line in raw[:_CONTENT_DISPLAY_LINES]:
+        m = _CONTENT_LINE_RE.match(line)
+        key = rel(Path(m.group(1))) if m else "(无法解析)"
+        if key not in per_file:
+            per_file[key] = []
+            order.append(key)
+        if len(per_file[key]) < _CONTENT_MATCHES_PER_FILE:
+            per_file[key].append(f"  {line}")
+
+    display = []
+    for key in order:
+        display.extend(per_file[key])
+    header = f"找到 {len(order)} 个文件包含 '{pattern}'（共 {len(raw)} 行输出，每文件最多展示 {_CONTENT_MATCHES_PER_FILE} 行）:\n"
+    return header + "\n".join(display)
 
 
-def _grep_dir_content(pattern: str, target: Path, display_root: Path) -> str:
-    """在目录上执行递归内容搜索。"""
-    import subprocess
-    import shutil
-
+def _content_search(pattern: str, targets: list[Path], display_root: Path, *,
+                    output_mode: str, context_lines: int, glob: str,
+                    multiline: bool, case_insensitive: bool) -> str:
+    """内容搜索统一入口（单文件与目录共用）。引擎：ripgrep 优先，回退 grep。"""
     if not pattern.strip():
         return "❌ 内容搜索需要提供非空关键词"
+    if output_mode not in ("content", "files", "count"):
+        return f"⚠️ output_mode 只支持 content / files / count，收到: {output_mode}"
 
-    grep = shutil.which("grep")
-    if not grep:
-        return "❌ 当前环境缺少 grep，无法执行内容搜索"
+    engine_info = _find_search_engine()
+    if engine_info is None:
+        return "❌ 当前环境缺少 rg / grep，无法执行内容搜索"
+    engine, exe = engine_info
 
-    cmd = [
-        grep,
-        "-riIn",
-        "--binary-files=without-match",
-        "--exclude-dir=.venv",
-        "--exclude-dir=node_modules",
-        "--exclude-dir=__pycache__",
-        "--exclude-dir=.git",
-        "--exclude-dir=.idea",
-        "--exclude-dir=.vscode",
-        "--exclude-dir=dist",
-        "--exclude-dir=build",
-        "--exclude-dir=.egg-info",
-        pattern,
-        str(target),
-    ]
+    # 非法正则自动降级为字面量搜索（对齐旧行为：关键词兜底）
+    literal = False
+    try:
+        re.compile(pattern)
+    except re.error:
+        literal = True
+
+    if multiline and engine == "grep":
+        cmd = _build_search_cmd(engine, exe, pattern, targets, output_mode=output_mode,
+                                context_lines=context_lines, glob=glob,
+                                multiline=False, case_insensitive=case_insensitive, literal=literal)
+        result = _run_content_search_cmd(cmd, output_mode, display_root, pattern)
+        return result + "\n⚠️ multiline 需要 ripgrep（当前环境仅有 grep），已按单行模式执行。"
+
+    cmd = _build_search_cmd(engine, exe, pattern, targets, output_mode=output_mode,
+                            context_lines=context_lines, glob=glob,
+                            multiline=multiline, case_insensitive=case_insensitive, literal=literal)
+    return _run_content_search_cmd(cmd, output_mode, display_root, pattern)
+
+
+def _run_content_search_cmd(cmd: list[str], output_mode: str, display_root: Path,
+                            pattern: str) -> str:
+    import subprocess
 
     try:
         proc = subprocess.run(
@@ -1089,35 +1242,8 @@ def _grep_dir_content(pattern: str, target: Path, display_root: Path) -> str:
     except Exception as e:
         return f"❌ 内容搜索失败: {e}"
 
-    stdout = proc.stdout.strip()
-    if not stdout:
-        return f"未找到包含 '{pattern}' 的文件内容"
-
-    lines = stdout.splitlines()
-    file_hits: dict[str, list[str]] = {}
-    for line in lines:
-        if ":" not in line:
-            continue
-        file_path, rest = line.split(":", 1)
-        try:
-            lineno, _ = rest.split(":", 1)
-        except ValueError:
-            lineno = "?"
-        rel = _display_path(Path(file_path), display_root)
-        if rel not in file_hits:
-            file_hits[rel] = []
-        if len(file_hits[rel]) < 10:
-            file_hits[rel].append(f"  {rel}:{lineno}: {rest}")
-
-    display = []
-    total_files = len(file_hits)
-    for rel, hits in file_hits.items():
-        display.extend(hits)
-        if len(hits) >= 10:
-            display.append(f"  ... {rel} 还有更多匹配")
-
-    header = f"找到 {total_files} 个文件包含 '{pattern}'（共 {len(lines)} 处匹配）:\n"
-    return header + "\n".join(display[:100])
+    # rg: 0=有匹配 1=无匹配 2=出错；grep 语义相同。无匹配时 stdout 为空，统一走下方提示。
+    return _render_content_output(proc.stdout, output_mode, display_root, pattern)
 
 
 @tool

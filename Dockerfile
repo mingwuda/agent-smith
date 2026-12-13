@@ -15,6 +15,7 @@ RUN sed -i 's/deb.debian.org/mirrors.tuna.tsinghua.edu.cn/g' /etc/apt/sources.li
 #   - curl + ca-certificates: web_search 的 fallback HTTP 客户端
 #   - git: git_tools 版本控制
 #   - xz-utils: 解压 Node.js 二进制包
+#   - ripgrep: search_files 内容搜索引擎（缺 rg 时回退 grep，无 multiline）
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libxml2 \
     libxslt1.1 \
@@ -22,6 +23,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     git \
     xz-utils \
+    ripgrep \
     && rm -rf /var/lib/apt/lists/*
 
 # 安装 Node.js 22.x（使用清华镜像加速）

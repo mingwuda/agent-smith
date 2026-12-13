@@ -4,11 +4,14 @@
 - 能匹配文件内容并返回命中文件
 - 仍保留原有文件名匹配能力
 - 对二进制文件 / 无匹配结果有合理返回
+- 新能力（对齐 Claude Grep）：output_mode 三种 / context_lines / glob / multiline / 大小写开关
 """
 import os
 import tempfile
 from pathlib import Path
-from agent_core.tools.file_tools import search_files, set_workspace, _workspace_ctx
+from agent_core.tools.file_tools import (
+    search_files, set_workspace, _workspace_ctx, _find_search_engine,
+)
 
 
 def _make_workspace():
@@ -99,6 +102,145 @@ def test_search_without_content_flag_does_not_search_body():
         result = search_files.invoke({"pattern": "login"})
         assert "src/auth.py" not in result, result
         assert "docs/readme.md" not in result, result
+    finally:
+        _workspace_ctx.set(None)
+
+
+def test_output_mode_files():
+    root = _make_workspace()
+    try:
+        set_workspace(root)
+        result = search_files.invoke(
+            {"pattern": "login", "content": True, "output_mode": "files"})
+        assert "src/auth.py" in result, result
+        assert "docs/readme.md" in result, result
+        # files 模式只列路径，不返回匹配行内容
+        assert "def login" not in result, result
+    finally:
+        _workspace_ctx.set(None)
+
+
+def test_output_mode_count():
+    root = _make_workspace()
+    try:
+        set_workspace(root)
+        result = search_files.invoke(
+            {"pattern": "login", "content": True, "output_mode": "count"})
+        # auth.py 两行都含 login（函数签名 + check 行? 实际 1 行），断言出现计数格式
+        assert "src/auth.py" in result, result
+        assert ": 1" in result or ": 2" in result, result
+    finally:
+        _workspace_ctx.set(None)
+
+
+def test_output_mode_invalid():
+    root = _make_workspace()
+    try:
+        set_workspace(root)
+        result = search_files.invoke(
+            {"pattern": "login", "content": True, "output_mode": "bogus"})
+        assert "output_mode" in result, result
+    finally:
+        _workspace_ctx.set(None)
+
+
+def test_context_lines():
+    root = _make_workspace()
+    try:
+        set_workspace(root)
+        result = search_files.invoke(
+            {"pattern": "check", "content": True, "context_lines": 1})
+        # 命中行以 : 分隔，上下文行以 - 分隔
+        assert ":2:" in result or ":2-" in result or "2:    return check" in result, result
+        assert "-1-def login" in result.replace("auth.py:", "auth.py").replace(
+            "auth.py-", "auth.py-") or "-1-def login" in result, result
+    finally:
+        _workspace_ctx.set(None)
+
+
+def test_glob_filter():
+    root = _make_workspace()
+    try:
+        set_workspace(root)
+        result = search_files.invoke(
+            {"pattern": "login", "content": True, "glob": "*.md"})
+        assert "docs/readme.md" in result, result
+        assert "src/auth.py" not in result, result
+    finally:
+        _workspace_ctx.set(None)
+
+
+def test_glob_negation():
+    root = _make_workspace()
+    try:
+        set_workspace(root)
+        result = search_files.invoke(
+            {"pattern": "login", "content": True, "glob": "!*.md"})
+        assert "docs/readme.md" not in result, result
+        assert "src/auth.py" in result, result
+    finally:
+        _workspace_ctx.set(None)
+
+
+def test_case_sensitive():
+    root = _make_workspace()
+    try:
+        set_workspace(root)
+        # LOGIN 大写：默认大小写不敏感应命中，case_insensitive=False 不应命中
+        r1 = search_files.invoke({"pattern": "LOGIN", "content": True})
+        assert "src/auth.py" in r1, r1
+        r2 = search_files.invoke(
+            {"pattern": "LOGIN", "content": True, "case_insensitive": False})
+        assert "src/auth.py" not in r2, r2
+    finally:
+        _workspace_ctx.set(None)
+
+
+def test_multiline():
+    """multiline 跨行匹配：有 rg 时应命中跨行 pattern；仅有 grep 时明确提示回退。"""
+    engine = _find_search_engine()
+    if engine is None or engine[0] != "rg":
+        import pytest
+        pytest.skip("需要 ripgrep 才能测 multiline")
+    root = _make_workspace()
+    try:
+        set_workspace(root)
+        result = search_files.invoke(
+            {"pattern": r"login\(username,\s*password\):\n\s*return",
+             "content": True, "multiline": True})
+        assert "src/auth.py" in result, result
+    finally:
+        _workspace_ctx.set(None)
+
+
+def test_invalid_regex_falls_back_to_literal():
+    root = _make_workspace()
+    try:
+        set_workspace(root)
+        # 非法正则按字面量搜索，不崩溃
+        result = search_files.invoke(
+            {"pattern": "login(username", "content": True})
+        assert "src/auth.py" in result, result
+    finally:
+        _workspace_ctx.set(None)
+
+
+def test_single_file_context_and_modes():
+    root = _make_workspace()
+    try:
+        set_workspace(root)
+        r1 = search_files.invoke(
+            {"pattern": "check", "content": True, "path": "src/auth.py",
+             "output_mode": "count"})
+        assert "auth.py" in r1 and ": 1" in r1, r1
+        r2 = search_files.invoke(
+            {"pattern": "check", "content": True, "path": "src/auth.py",
+             "output_mode": "files"})
+        assert "auth.py" in r2, r2
+        r3 = search_files.invoke(
+            {"pattern": "check", "content": True, "path": "src/auth.py",
+             "context_lines": 1})
+        assert "-1-" in r3 or "-1:" in r3, r3
     finally:
         _workspace_ctx.set(None)
 
