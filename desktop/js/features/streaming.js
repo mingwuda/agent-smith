@@ -2750,7 +2750,7 @@ function toggleTodoItem(event, todoId) {
 
 function getToolIcon(toolName) {
   const icons = {
-    'read_file': '📄', 'write_file': '✏️', 'append_to_file': '📝',
+    'read_file': '📄', 'write_file': '✏️',
     'list_files': '📂', 'delete_file': '🗑️', 'search_files': '🔍',
     'get_workspace_path': '📁', 'run_python': '🐍', 'get_system_info': '💻',
     'web_search': '🌐', 'web_fetch': '📄', 'bash': '💻', 'shell': '💻',
@@ -2765,7 +2765,6 @@ var _TARGET_KEYS = {
   // 文件类 → 取 path
   'read_file': ['path', 'file_path'],
   'write_file': ['path', 'file_path'],
-  'append_to_file': ['path', 'file_path'],
   'edit_file': ['path', 'file_path'],
   'delete_file': ['path'],
   'list_files': ['path'],
@@ -2847,7 +2846,6 @@ function toolSummary(toolName, args) {
   var label = {
     'read_file': t('readingFile') || '读取文件内容',
     'write_file': t('writingFile') || '写入文件',
-    'append_to_file': t('appendingFile') || '追加写入',
     'list_files': t('listingFiles') || '列出目录',
     'delete_file': t('deletingFile') || '删除文件',
     'search_files': t('searchingFiles') || '搜索内容',
@@ -2861,8 +2859,6 @@ function toolSummary(toolName, args) {
     'run_shell': t('runningShell') || '运行 Shell 命令',
     'compress_context': t('compressingContext') || '压缩上下文',
     'edit_file': '编辑文件',
-    'insert_lines': '插入行',
-    'replace_lines': '替换行',
     'git_status': 'Git 状态',
     'git_diff': 'Git diff',
     'git_log': 'Git 日志',

@@ -2,8 +2,12 @@
 
 支持：
 - 按行区域读 / 按字节偏移随机读
-- 全量写 / 按行插入 / 按行替换 / 按关键字替换
+- write_file：整体覆写 / 追加（append=True）
+- edit_file：文本（或正则）替换 / 按行区间替换 / 按行插入（start_line 行模式）
 - 所有写入操作自动生成行级 diff
+
+写工具只有 2 个（write_file / edit_file），其余写场景全部由参数模式覆盖：
+单工具哲学——一个工具多种模式，避免同类场景堆一堆近义工具干扰模型选择。
 """
 import difflib
 import functools
@@ -412,8 +416,11 @@ def read_bytes(path: str, offset: int = 0, length: int = 4096) -> str:
 
 @tool
 @_write_locked
-def write_file(path: str, content: str) -> str:
+def write_file(path: str, content: str, append: bool = False) -> str:
     """写入内容到文件（UTF-8）。path 相对于工作区目录。自动创建父目录。
+
+    参数:
+      - append: False（默认）=整体覆写；True=追加到文件末尾（文件不存在则创建）。
 
     工作区外授权协议：若返回以 `__PERMISSION_NEEDED__:` 开头，说明目标文件位于工作区之外，
     需要用户在界面点击「授权写入」按钮后才可写入，且**并未真正写入**。此时必须立即停止对该文件的写操作，
@@ -426,6 +433,19 @@ def write_file(path: str, content: str) -> str:
     except ValueError as exc:
         return _path_error(exc)
     full.parent.mkdir(parents=True, exist_ok=True)
+    if append:
+        old = ""
+        if full.exists() and full.is_file():
+            try:
+                old = full.read_text(encoding="utf-8")
+            except Exception:
+                pass
+        with open(full, "a", encoding="utf-8") as f:
+            f.write(content)
+        _invalidate_line_cache(str(full))
+        diff = _generate_diff(full, old + content, old_content_override=old)
+        return f"✅ 已追加到 {path}（{len(content)} 字符）{diff}"
+
     old_for_diff = None
     if full.exists() and full.is_file():
         try:
@@ -441,39 +461,13 @@ def write_file(path: str, content: str) -> str:
 
 @tool
 @_write_locked
-def append_to_file(path: str, content: str) -> str:
-    """追加内容到文件末尾。path 相对于工作区目录。
+def edit_file(path: str, old_string: str = "", new_string: str = "", replace_all: bool = False,
+              occurrence: int = 0, start_line: Optional[int] = None, end_line: Optional[int] = None) -> str:
+    """编辑文件内容。修改代码/文本时优先使用本工具，不要改用 run_python 执行脚本去改写文件（更慢且不易校验）。
 
-    工作区外授权协议：若返回以 `__PERMISSION_NEEDED__:` 开头，说明目标文件位于工作区之外，
-    需要用户在界面点击「授权写入」按钮后才可写入，且**并未真正写入**。此时必须立即停止对该文件的写操作，
-    在回复中用白话告知用户「该文件在工作区外，请在界面点击『授权写入』按钮」，然后结束本轮、等待用户授权并输入「继续」；
-    用户授权后用**完全相同的工具调用**重试即可（此时已放行）。禁止用 run_python / run_shell 或换路径等方式绕过授权写文件，
-    也不要对同一文件反复重试（会触发循环保护被强制中断）。
-    """
-    try:
-        full = _resolve(path)
-    except ValueError as exc:
-        return _path_error(exc)
-    full.parent.mkdir(parents=True, exist_ok=True)
-    old = ""
-    if full.exists() and full.is_file():
-        try:
-            old = full.read_text(encoding="utf-8")
-        except Exception:
-            pass
-    with open(full, "a", encoding="utf-8") as f:
-        f.write(content)
-    _invalidate_line_cache(str(full))
-    diff = _generate_diff(full, old + content, old_content_override=old)
-    return f"✅ 已追加到 {path}（{len(content)} 字符）{diff}"
+    两种模式二选一：
 
-
-@tool
-@_write_locked
-def edit_file(path: str, old_string: str, new_string: str, replace_all: bool = False, occurrence: int = 0) -> str:
-    """按文本（或正则）替换文件内容。修改代码/文本时优先使用本工具，不要改用 run_python 执行脚本去改写文件（更慢且不易校验）。
-
-    参数:
+    【文本模式】（默认）按文本（或正则）查找替换。
       - old_string: 要查找并替换的旧文本。普通文本按字面匹配；以 re: 开头则按正则表达式匹配。
       - new_string: 替换后的新文本。
       - replace_all: True=替换全部匹配；False=只替换一处（默认）。
@@ -481,6 +475,12 @@ def edit_file(path: str, old_string: str, new_string: str, replace_all: bool = F
                      为 0（默认）时要求 old_string 在文件中唯一：若出现多处会明确报错并提示匹配数量，
                      避免误改到非目标位置。此时可：① 补充上下文让 old_string 唯一；
                      ② 设 replace_all=True 替换全部；③ 设 occurrence=k 指定第 k 处（1–N）。
+
+    【行模式】（传 start_line 时）替换或插入指定行区间，行号从 0 开始。
+      - start_line: 起始行号（包含）。传 -1 表示在文件末尾追加新行（插入模式）。
+      - end_line:   结束行号（不包含）。传 -1 表示替换到文件末尾；插入模式（start_line=-1）
+                    或「在某行前插入」时传 start_line=k、end_line=k，即把新内容插到第 k 行前。
+      - old_string 必须为空。
 
     提示：
       - 让 old_string 足够长且带上唯一上下文（前后各几行），可避免“不唯一”报错。
@@ -497,6 +497,48 @@ def edit_file(path: str, old_string: str, new_string: str, replace_all: bool = F
         full = _resolve(path)
     except ValueError as exc:
         return _path_error(exc)
+
+    # ── 行模式 ──
+    if start_line is not None:
+        if old_string:
+            return "⚠️ 行模式（start_line）下 old_string 必须为空；请二选一：文本模式（只给 old_string/new_string）或行模式（只给 start_line/end_line/new_string）。"
+        if not full.exists():
+            if end_line is not None and int(end_line) not in (-1, 0):
+                return f"❌ 文件不存在: {path}（新建文件请省略 end_line 或传 0）"
+            full.parent.mkdir(parents=True, exist_ok=True)
+            full.write_text(new_content_checked(new_string), encoding="utf-8")
+            _invalidate_line_cache(str(full))
+            return f"✅ 已创建文件并写入 {path}（{len(new_string)} 字符）{_generate_diff(full, new_string)}"
+        try:
+            old_content = full.read_text(encoding="utf-8")
+        except Exception as e:
+            return f"❌ 读取失败: {e}"
+
+        all_lines = old_content.splitlines(keepends=True)
+        total = len(all_lines)
+        s = int(start_line)
+        e = total if (end_line is None or int(end_line) < 0) else min(int(end_line), total)
+        if s < 0:
+            # 插入模式：追加到末尾
+            s = e = total
+        elif s > total:
+            return f"❌ 起始行 {s} 超出文件总行数 {total}"
+        if e < s:
+            return f"❌ 结束行 {e} 小于起始行 {s}"
+
+        new_content = "".join(all_lines[:s]) + new_string + "".join(all_lines[e:])
+        if not new_content.endswith("\n"):
+            new_content += "\n"
+        full.write_text(new_content, encoding="utf-8")
+        _invalidate_line_cache(str(full))
+        if s == e:
+            where = "文件末尾" if s == total else f"第 {s} 行前"
+            return f"✅ 已在 {path} {where}插入 {len(new_string)} 字符 {diff_for(full, new_content, old_content)}"
+        return f"✅ 已替换 {path} 的第 {s}–{e} 行 {diff_for(full, new_content, old_content)}"
+
+    # ── 文本模式 ──
+    if not old_string:
+        return "⚠️ 缺少 old_string：文本模式需要 old_string/new_string；按行替换请传 start_line/end_line；新建文件请直接用 write_file。"
     if not full.exists():
         return f"❌ 文件不存在: {path}"
 
@@ -564,108 +606,14 @@ def edit_file(path: str, old_string: str, new_string: str, replace_all: bool = F
     return f"✅ 已替换 {path}（替换了 {replaced} 处{line_hint}）{diff}"
 
 
-@tool
-@_write_locked
-def insert_lines(path: str, line_number: int, content: str) -> str:
-    """在指定行号前插入内容。行号从 0 开始。
-
-    参数:
-      - line_number: 在此行之前插入（0=文件最开头，-1=追加到末尾）
-      - content: 要插入的文本内容
-
-    工作区外授权协议：若返回以 `__PERMISSION_NEEDED__:` 开头，说明目标文件位于工作区之外，
-    需要用户在界面点击「授权写入」按钮后才可写入，且**并未真正写入**。此时必须立即停止对该文件的写操作，
-    在回复中用白话告知用户「该文件在工作区外，请在界面点击『授权写入』按钮」，然后结束本轮、等待用户授权并输入「继续」；
-    用户授权后用**完全相同的工具调用**重试即可（此时已放行）。禁止用 run_python / run_shell 或换路径等方式绕过授权写文件，
-    也不要对同一文件反复重试（会触发循环保护被强制中断）。
-    """
-    try:
-        full = _resolve(path)
-    except ValueError as exc:
-        return _path_error(exc)
-
-    full.parent.mkdir(parents=True, exist_ok=True)
-
-    old_content = ""
-    if full.exists() and full.is_file():
-        try:
-            old_content = full.read_text(encoding="utf-8")
-        except Exception:
-            pass
-
-    if not old_content and full.exists():
-        return f"❌ 读取失败: {path}"
-
-    if not old_content:
-        # 新建空文件
-        full.write_text(content, encoding="utf-8")
-        _invalidate_line_cache(str(full))
-        return f"✅ 已创建文件并写入 {path}（{len(content)} 字符）{_generate_diff(full, content)}"
-
-    all_lines = old_content.splitlines(keepends=True)
-    total = len(all_lines)
-    ln = int(line_number)
-    if ln < 0 or ln >= total:
-        ln = total  # 追加到末尾
-
-    new_content = "".join(all_lines[:ln]) + content + "".join(all_lines[ln:])
-    if not new_content.endswith("\n"):
-        new_content += "\n"
-
-    full.write_text(new_content, encoding="utf-8")
-    _invalidate_line_cache(str(full))
-    diff = _generate_diff(full, new_content, old_content_override=old_content)
-    return f"✅ 已在第 {line_number} 行前插入 {len(content)} 字符 {diff}"
+def new_content_checked(content: str) -> str:
+    """行模式新建文件时确保内容以换行结尾（与旧 replace_lines 行为一致）。"""
+    return content if not content or content.endswith("\n") else content + "\n"
 
 
-@tool
-@_write_locked
-def replace_lines(path: str, start_line: int, end_line: int, content: str) -> str:
-    """替换指定行区间的全部内容。行号从 0 开始。
-
-    参数:
-      - start_line: 起始行号（包含）
-      - end_line: 结束行号（不包含）。传 -1 表示替换到文件末尾
-      - content: 替换后的新内容
-
-    工作区外授权协议：若返回以 `__PERMISSION_NEEDED__:` 开头，说明目标文件位于工作区之外，
-    需要用户在界面点击「授权写入」按钮后才可写入，且**并未真正写入**。此时必须立即停止对该文件的写操作，
-    在回复中用白话告知用户「该文件在工作区外，请在界面点击『授权写入』按钮」，然后结束本轮、等待用户授权并输入「继续」；
-    用户授权后用**完全相同的工具调用**重试即可（此时已放行）。禁止用 run_python / run_shell 或换路径等方式绕过授权写文件，
-    也不要对同一文件反复重试（会触发循环保护被强制中断）。
-    """
-    try:
-        full = _resolve(path)
-    except ValueError as exc:
-        return _path_error(exc)
-    if not full.exists():
-        return f"❌ 文件不存在: {path}"
-
-    try:
-        old_content = full.read_text(encoding="utf-8")
-    except Exception as e:
-        return f"❌ 读取失败: {e}"
-
-    all_lines = old_content.splitlines(keepends=True)
-    total = len(all_lines)
-    s = max(0, int(start_line))
-    e = total if int(end_line) < 0 else min(int(end_line), total)
-
-    if s >= total:
-        return f"❌ 起始行 {s} 超出文件总行数 {total}"
-    if s >= e:
-        return f"❌ 起始行 {s} 大于等于结束行 {e}"
-
-    before = "".join(all_lines[:s])
-    after = "".join(all_lines[e:])
-    new_content = before + content + after
-    if not new_content.endswith("\n"):
-        new_content += "\n"
-
-    full.write_text(new_content, encoding="utf-8")
-    _invalidate_line_cache(str(full))
-    diff = _generate_diff(full, new_content, old_content_override=old_content)
-    return f"✅ 已替换 {path} 的第 {s}–{e} 行 {diff}"
+def diff_for(full: Path, new_content: str, old_content: str) -> str:
+    """行模式下的 diff 快捷封装。"""
+    return _generate_diff(full, new_content, old_content_override=old_content)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -901,12 +849,9 @@ TOOLS = [
     # 读
     read_file,
     read_bytes,
-    # 写
+    # 写（单工具哲学：write_file 覆写/追加，edit_file 文本替换/行区间替换/插入）
     write_file,
-    append_to_file,
     edit_file,
-    insert_lines,
-    replace_lines,
     # 管理
     list_files,
     delete_file,

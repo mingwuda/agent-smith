@@ -202,8 +202,8 @@ def _memory_recall_block(message: str, user_id: str = "") -> Optional[str]:
 _SCENE_TOOL_WHITELIST: dict[str, set[str]] = {
     "coding": {
         # 文件读写（编程核心）
-        "read_file", "read_bytes", "write_file", "edit_file", "insert_lines",
-        "replace_lines", "delete_file", "list_files", "search_files", "get_workspace_path",
+        "read_file", "read_bytes", "write_file", "edit_file",
+        "delete_file", "list_files", "search_files", "get_workspace_path",
         # shell 与代码执行
         "run_shell", "run_python",
         # 异步任务跟进（run_shell 长任务配套）
@@ -252,9 +252,11 @@ _SCENE_TOOL_WHITELIST: dict[str, set[str]] = {
         # PPT 生成走 Node.js 脚本 → shell + 文件为主
         "run_shell", "run_python",
         "get_async_task", "wait_async_task", "list_async_tasks", "cancel_async_task",
-        "read_file", "read_bytes", "write_file", "edit_file", "insert_lines",
-        "replace_lines", "list_files", "search_files", "get_workspace_path",
+        "read_file", "read_bytes", "write_file", "edit_file", "list_files",
+        "search_files", "get_workspace_path",
         "web_search", "web_fetch",
+        "run_shell", "run_python",
+        "get_async_task", "wait_async_task", "list_async_tasks", "cancel_async_task",
         "manage_todo", "compress_context", "session_history_search",
         "remember", "recall_memory", "list_memories", "forget_memory",
         "get_system_info", "list_loaded_skills",
@@ -262,8 +264,7 @@ _SCENE_TOOL_WHITELIST: dict[str, set[str]] = {
     },
     "article": {
         # 写作：文件 + 联网 + 记忆为主
-        "read_file", "read_bytes", "write_file", "edit_file", "insert_lines",
-        "replace_lines", "list_files", "search_files", "get_workspace_path",
+        "read_file", "read_bytes", "write_file", "edit_file", "list_files",
         "web_search", "web_fetch",
         "run_shell", "run_python",
         "get_async_task", "wait_async_task", "list_async_tasks", "cancel_async_task",

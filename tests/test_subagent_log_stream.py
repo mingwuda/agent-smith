@@ -208,7 +208,7 @@ def test_tool_filter_by_type():
         _fake_tool("delegate_task"), _fake_tool("delegate_tasks_parallel"),
         _fake_tool("git_command"), _fake_tool("get_system_info"), _fake_tool("db_query"),
         _fake_tool("recall_memory"), _fake_tool("remember"), _fake_tool("manage_todo"),
-        _fake_tool("append_to_file"), _fake_tool("delete_file"), _fake_tool("git_push"),
+        _fake_tool("delete_file"), _fake_tool("git_push"),
         _fake_tool("git_diff"), _fake_tool("git_log"), _fake_tool("git_show"),
     ]
 
@@ -233,8 +233,7 @@ def test_tool_filter_by_type():
                       "git_status", "git_diff", "git_log", "git_show", "git_command",
                       "get_system_info", "db_query", "recall_memory"):
         assert read_only in a_names, f"analysis 缺少只读工具 {read_only}"
-    for write_tool in ("write_file", "append_to_file", "edit_file", "insert_lines",
-                       "replace_lines", "delete_file", "git_add", "git_commit",
+    for write_tool in ("write_file", "edit_file", "delete_file", "git_add", "git_commit",
                        "git_commit_all", "git_push", "git_revert", "remember", "forget_memory",
                        "web_search", "web_fetch", "browser_navigate", "browser_click",
                        "delegate_task", "delegate_tasks_parallel", "manage_todo"):

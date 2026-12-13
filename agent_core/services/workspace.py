@@ -68,7 +68,7 @@ def _append_artifact_links(content: str, uid: str, paths: Optional[list[str]] = 
     cleaned_content = _strip_existing_artifact_section(content)
     found: list[str] = []
     seen: set[str] = set()
-    # ponytail: 只信任来自工具调用的显式路径（write_file/append_to_file），
+    # ponytail: 只信任来自工具调用的显式路径（write_file/edit_file），
     # 不再从回复文本里扫描文件名——文本里出现的 README.md、ARCHITECTURE.md
     # 等只是被引用/阅读过的文件，误当成制品会误导用户下载错文件。
     for candidate in (paths or []):

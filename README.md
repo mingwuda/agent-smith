@@ -487,7 +487,7 @@ MOSS_BROWSER_PROFILE_DIR=/path/to/profile       # 可选用指定 profile 目录
 
 ### 文件工具边界
 
-`write_file` / `append_to_file` / `edit_file` 等写操作默认只能修改工作区内的文件。
+`write_file` / `edit_file` 等写操作默认只能修改工作区内的文件。
 如需编辑工作区外的文件，前端工具卡片会显示 **「授权写入」** 按钮：
 
 1. 点击后授权该文件路径（同时自动授权其父目录）
@@ -571,7 +571,7 @@ MOSS_BROWSER_PROFILE_DIR=/path/to/profile       # 可选用指定 profile 目录
 
 ## 文件制品
 
-如果 Agent 使用 `write_file` 或 `append_to_file` 在工作区生成文件，最终回复会自动追加“可下载文件”区域。
+如果 Agent 使用 `write_file` / `edit_file` 在工作区生成文件，最终回复会自动追加“可下载文件”区域。
 
 Markdown 文件会同时提供：
 

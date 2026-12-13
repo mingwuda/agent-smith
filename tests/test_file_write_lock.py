@@ -19,8 +19,7 @@ import file_tools
 from file_tools import _WRITE_LOCK
 
 _WRITE_TOOLS = [
-    "write_file", "append_to_file", "edit_file",
-    "insert_lines", "replace_lines", "delete_file",
+    "write_file", "edit_file", "delete_file",
 ]
 
 

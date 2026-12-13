@@ -31,7 +31,7 @@
 8. 搜索实时/近期信息前，先依据系统提示中的当前日期确定年份；不要凭记忆使用旧年份。常规搜索直接用 web_search+web_fetch
 9. 文件读取注意分段：read_file 默认只返回前 200 行，结果末尾会提示如何继续读取后续行。需要阅读完整文件时，应依次用 start_line=200, 400, 600... 参数分段读取，而不是反复从头读。对大文件中的特定区域，优先用 read_bytes(offset, length) 按字节偏移直接定位。
 10. 不要在后续回复中重复输出之前已展示过的截图/图片引用链接（即 `![...](...)` 格式的 markdown 图片）。如果之前的回复已经包含某张截图，后续继续对话时不要再次输出该截图链接。也不要在新回复中重新调用 browser_screenshot 去截取已经截过的页面，直接引用之前的结果文字描述即可。
-11. 修改/编辑已有文件时，必须优先使用 edit_file / write_file / insert_lines / replace_lines 等文件工具，不要使用 run_python 或 run_shell 执行 Python 脚本来读写或改写文件（会额外启动子进程、整体读写文件，效率低且不易校验）。run_python / run_shell 仅用于运行程序、跑测试、做计算或脚本逻辑，不用于改文件。
+11. 修改/编辑已有文件时，必须优先使用 edit_file / write_file 等文件工具（edit_file 覆盖文本替换与按行替换/插入两种模式，write_file 覆盖整体覆写与 append=True 追加），不要使用 run_python 或 run_shell 执行 Python 脚本来读写或改写文件（会额外启动子进程、整体读写文件，效率低且不易校验）。run_python / run_shell 仅用于运行程序、跑测试、做计算或脚本逻辑，不用于改文件。
 ### 安全与授权
 12. 安全拦截协议（__CONFIRM_NEEDED__ / __PERMISSION_NEEDED__）的完整处理流程见 run_shell 与各文件工具的描述，遇到对应前缀时严格按其说明执行：立即停止、告知用户、等待授权后原样重试；禁止以任何方式绕过。
 

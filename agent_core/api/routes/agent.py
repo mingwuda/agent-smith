@@ -526,7 +526,7 @@ async def run_agent(req: RunRequest, request: Request):
         str(step.get("args", {}).get("path", ""))
         for step in steps
         if step.get("type") == "tool_call"
-        and step.get("tool") in {"write_file", "append_to_file", "edit_file"}
+        and step.get("tool") in {"write_file", "edit_file"}
         and isinstance(step.get("args"), dict)
         and step.get("args", {}).get("path")
     ]
@@ -923,7 +923,7 @@ async def _drive_agent_stream(
                 try:
                     if data.get("type") == "tool_start":
                         args = data.get("args") or {}
-                        if data.get("tool") in {"write_file", "append_to_file", "edit_file"} and args.get("path"):
+                        if data.get("tool") in {"write_file", "edit_file"} and args.get("path"):
                             artifact_paths.append(str(args["path"]))
                         collected_steps.append(data)
                     elif data.get("type") == "tool_result":
