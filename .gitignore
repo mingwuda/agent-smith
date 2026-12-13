@@ -73,3 +73,6 @@ _rl_probe.bin
 
 # 编辑器/重构产生的备份文件
 *.bak
+
+# reports 生成产物（pptx/node_modules 等，2026-12-13 误提交后移除）
+reports/
