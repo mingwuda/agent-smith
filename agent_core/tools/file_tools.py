@@ -2,6 +2,8 @@
 
 支持：
 - 按行区域读 / 按字节偏移随机读
+- 多格式读取（对齐 Claude Read）：PDF / docx / xlsx / ipynb / json / csv / 图片
+  ——图片在视觉模型可用时直接以 image_url 附带进工具结果，纯文本模型自动降级为视觉描述
 - write_file：整体覆写 / 追加（append=True）
 - edit_file：文本（或正则）替换 / 按行区间替换 / 按行插入（start_line 行模式）
 - 所有写入操作自动生成行级 diff
@@ -9,6 +11,7 @@
 写工具只有 2 个（write_file / edit_file），其余写场景全部由参数模式覆盖：
 单工具哲学——一个工具多种模式，避免同类场景堆一堆近义工具干扰模型选择。
 """
+import base64
 import difflib
 import functools
 import json
@@ -62,6 +65,22 @@ FILE_TAIL_CHARS = 8000
 DIFF_MARKER = "__DIFF__:"
 DIFF_MAX_LINES = 500   # 最多展示 500 行 diff（按显示行计算）
 DIFF_CONTEXT_LINES = 3 # 每个改动块前后的上下文行数
+
+# ── 多格式文件读取（对齐 Claude Code Read 的能力）──
+# PDF 每页上限：pdfminer 抽出的文本每页封顶，防止整本 PDF 撑爆返回
+_PDF_MAX_PAGE_CHARS = 6000
+# 结构化/富文本格式整文件抽取的字符上限
+_DOC_MAX_CHARS = 20000
+# Jupyter notebook 整文件转换的字符上限
+_NB_MAX_CHARS = 20000
+# 图片直接进上下文的字节上限（超过则走视觉模型描述而不是塞 data URL）
+_IMAGE_INLINE_MAX_BYTES = 400 * 1024
+
+# 图片后缀 → MIME（与 ocr_tools._MIME_BY_SUFFIX 同表，读工具需要独立判定）
+_IMAGE_MIME = {
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".webp": "image/webp", ".gif": "image/gif", ".bmp": "image/bmp",
+}
 
 # ── 行缓存：避免同一文件反复读取 ──
 _line_cache: dict[str, tuple[list[str], float]] = {}
@@ -278,20 +297,261 @@ def _fmt_size(size: int) -> str:
 #  读操作
 # ═══════════════════════════════════════════════════════════════
 
+def _fmt_page_text(pages: list[tuple[int, str]], start_page: int, total_pages: int, fmt_name: str, rel: str) -> str:
+    """把 [(页码, 文本)] 渲染成带页码标注的统一返回（PDF / docx 共用）。"""
+    if not pages:
+        return (
+            f"📄 {rel}\n"
+            f"❌ 第 {start_page} 页起无可抽取的文本（扫描版 PDF 或纯图片页）。\n"
+            f"可用 ocr_image(\"{rel}\") 调视觉模型识别，或用 run_python + PyMuPDF/pypdf 渲染页面。"
+        )
+    sep = f"\n{'─' * 60}\n"
+    total_chars = sum(len(t) for _, t in pages)
+    body = sep.join(f"---- 第 {p + 1} 页 ----\n{t}" for p, t in pages).rstrip("\n")
+    if len(body) > MAX_FILE_RETURN_CHARS:
+        body = (
+            f"⚠️ 内容过长（共 {total_chars} 字符），仅保留前 {MAX_FILE_RETURN_CHARS} 字符，"
+            f"请缩小页码范围分次读取。"
+        )
+    header = f"📄 {rel}\n{fmt_name}，共 {total_pages} 页\n{'─' * 60}\n"
+    footer = ""
+    if pages[-1][0] + 1 < total_pages:
+        nxt = pages[-1][0] + 1
+        footer = (
+            f"\n{'─' * 60}\n"
+            f"💡 仍有 {total_pages - pages[-1][0] - 1} 页未读，"
+            f"可调用 read_file(\"{rel}\", page={nxt}) 继续"
+        )
+    return header + body + footer
+
+
+def _read_pdf(full: Path, rel: str, start_page: int, max_pages: int) -> str:
+    """PDF：pdfminer 抽文本（已装依赖），按页分段；扫描版无文本时提示走 ocr_image。"""
+    try:
+        from pdfminer.high_level import extract_text
+        from pdfminer.pdfpage import PDFPage
+    except ImportError:
+        return f"❌ pdfminer 未安装，无法读取 PDF: {rel}"
+    try:
+        with open(full, "rb") as f:
+            total_pages = sum(1 for _ in PDFPage.get_pages(f, check_extractable=False))
+    except Exception as e:
+        return f"❌ PDF 页数解析失败: {e}"
+    if total_pages == 0:
+        return f"❌ 空或损坏的 PDF: {rel}"
+    start_page = max(0, min(start_page, total_pages - 1))
+    end = min(start_page + max_pages, total_pages)
+    try:
+        text = extract_text(str(full), page_numbers=range(start_page, end))
+    except Exception as e:
+        return f"❌ PDF 文本抽取失败: {e}"
+    # extract_text 以 \x0c 分页；末页多一个尾 \x0c
+    chunks = text.split("\f")
+    if chunks and chunks[-1] == "":
+        chunks.pop()
+    pages = [(start_page + i, c.strip()) for i, c in enumerate(chunks) if c.strip()]
+    # 单页过长封顶（扫描版 OCR 残留 / 巨表格）
+    pages = [(p, t if len(t) <= _PDF_MAX_PAGE_CHARS else t[:_PDF_MAX_PAGE_CHARS] + f"\n…(第 {p+1} 页超 {_PDF_MAX_PAGE_CHARS} 字符已截断)") for p, t in pages]
+    return _fmt_page_text(pages, start_page, total_pages, "PDF", rel)
+
+
+def _read_docx(full: Path, rel: str, start_page: int, max_pages: int) -> str:
+    """docx：解压 zip 抽 word/document.xml 的 <w:t> 段落（stdlib，无需 python-docx）。"""
+    import zipfile
+    from xml.etree import ElementTree
+    W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    try:
+        with zipfile.ZipFile(full) as z:
+            xml = z.read("word/document.xml")
+    except Exception as e:
+        return f"❌ docx 解析失败（不是合法 .docx？）: {e}"
+    try:
+        root = ElementTree.fromstring(xml)
+    except ElementTree.ParseError as e:
+        return f"❌ docx XML 解析失败: {e}"
+    paras = []
+    for para in root.iter(f"{W}p"):
+        text = "".join(t.text or "" for t in para.iter(f"{W}t"))
+        if text.strip():
+            paras.append(text)
+    if not paras:
+        return f"📄 {rel}\n❌ docx 中没有可抽取的文本段落。"
+    # ponytail: docx 无"页"概念，把段落按每 40 段一"页"分段翻阅，page 语义与 PDF 对齐
+    per_page = 40
+    pages = [paras[i:i + per_page] for i in range(0, len(paras), per_page)]
+    total_pages = len(pages)
+    start_page = max(0, min(start_page, total_pages - 1))
+    end = min(start_page + max_pages, total_pages)
+    sel = [(start_page + i, "\n".join(pg)) for i, pg in enumerate(pages[start_page:end])]
+    return _fmt_page_text(sel, start_page, total_pages, "docx（按段落分页）", rel)
+
+
+def _read_xlsx(full: Path, rel: str) -> str:
+    """xlsx：解压 zip 抽 sharedStrings + 每个 sheet 的单元格（stdlib，无需 openpyxl）。"""
+    import zipfile
+    from xml.etree import ElementTree
+    MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    try:
+        with zipfile.ZipFile(full) as z:
+            shared = []
+            if "xl/sharedStrings.xml" in z.namelist():
+                sroot = ElementTree.fromstring(z.read("xl/sharedStrings.xml"))
+                for si in sroot.iter(f"{MAIN}si"):
+                    shared.append("".join(t.text or "" for t in si.iter(f"{MAIN}t")))
+            sheets = sorted(n for n in z.namelist() if n.startswith("xl/worksheets/sheet"))
+            out = []
+            for si_name, sheet in enumerate(sheets, 1):
+                root = ElementTree.fromstring(z.read(sheet))
+                rows = []
+                for row in root.iter(f"{MAIN}row"):
+                    cells = []
+                    for c in row.iter(f"{MAIN}c"):
+                        # 单元格三种存值方式：shared string (t="s")、内联字符串 (t="inlineStr")、原始值 <v>
+                        if c.get("t") == "inlineStr":
+                            is_el = c.find(f"{MAIN}is")
+                            cells.append("".join(t.text or "" for t in is_el.iter(f"{MAIN}t")) if is_el is not None else "")
+                            continue
+                        v = c.find(f"{MAIN}v")
+                        if v is None or v.text is None:
+                            cells.append("")
+                        elif c.get("t") == "s":
+                            idx = int(v.text)
+                            cells.append(shared[idx] if idx < len(shared) else "")
+                        else:
+                            cells.append(v.text)
+                    if any(cells):
+                        rows.append(" | ".join(cells))
+                name = root.find(f"{MAIN}sheetPr/{MAIN}displayedName")
+                out.append(f"---- Sheet {si_name}（{len(rows)} 行）----\n" + "\n".join(rows[:500]))
+    except Exception as e:
+        return f"❌ xlsx 解析失败（不是合法 .xlsx？）: {e}"
+    body = "\n\n".join(out)
+    if len(body) > _DOC_MAX_CHARS:
+        body = body[:_DOC_MAX_CHARS] + f"\n…(超过 {_DOC_MAX_CHARS} 字符已截断，完整内容可用 run_python + openpyxl 读取)"
+    return f"📄 {rel}\nxlsx\n{'─' * 60}\n{body}"
+
+
+def _read_ipynb(full: Path, rel: str) -> str:
+    """ipynb：转成 markdown-ish 纯文本（stdlib json，无需 nbformat）。"""
+    try:
+        data = json.loads(full.read_text(encoding="utf-8"))
+    except Exception as e:
+        return f"❌ ipynb 解析失败: {e}"
+    out = []
+    for i, cell in enumerate(data.get("cells", []), 1):
+        ctype = cell.get("cell_type", "?")
+        src = "".join(cell.get("source", [])) if isinstance(cell.get("source"), list) else str(cell.get("source", ""))
+        if ctype == "markdown":
+            out.append(f"### cell {i} (markdown)\n{src}")
+        elif ctype == "code":
+            out.append(f"### cell {i} (code)\n{src}")
+            for o in cell.get("outputs", []):
+                if o.get("output_type") == "stream":
+                    out.append(f"--- output(stream) ---\n{''.join(o.get('text', []))}")
+                elif o.get("output_type") == "error":
+                    out.append(f"--- output(error) ---\n{''.join(o.get('traceback', []))}")
+    body = "\n\n".join(out)
+    if len(body) > _NB_MAX_CHARS:
+        body = body[:_NB_MAX_CHARS] + f"\n…(超过 {_NB_MAX_CHARS} 字符已截断)"
+    return f"📄 {rel}\nJupyter notebook\n{'─' * 60}\n{body}"
+
+
+def _read_structured(full: Path, rel: str) -> str:
+    """json / csv：文件小直接读；json 美化打印便于模型定位行号。"""
+    raw = full.read_text(encoding="utf-8", errors="replace")
+    suffix = full.suffix.lower()
+    if suffix == ".json" and len(raw) <= _DOC_MAX_CHARS:
+        try:
+            raw = json.dumps(json.loads(raw), ensure_ascii=False, indent=2)
+        except ValueError:
+            pass  # 非法 JSON 按原文展示
+    if len(raw) > _DOC_MAX_CHARS:
+        lines = raw.splitlines()
+        return (
+            f"📄 {rel}\n{suffix[1:].upper()}，共 {len(lines)} 行\n{'─' * 60}\n"
+            f"⚠️ 超过 {_DOC_MAX_CHARS} 字符已截断；请用 start_line/max_lines 分段读取。\n"
+            f"{raw[:_DOC_MAX_CHARS]}"
+        )
+    return raw
+
+
+def _model_allows_inline_image() -> bool:
+    """当前模型是否支持图片输入（决定 read_file 读图时直传还是降级为文字描述）。
+
+    与 _ensure_no_image_for_non_vision 同源判断（含 400 自适应缓存
+    _model_image_unsupported）。任何异常兜底为 False——宁可多调一次视觉描述，
+    也不让纯文本模型收到 image_url 而 400。
+    """
+    try:
+        from app_state import get_agent_config
+        from agent_helpers import _model_supports_vision
+        cfg = get_agent_config()
+        if cfg is None:
+            return False
+        return _model_supports_vision(cfg)
+    except Exception:
+        return False
+
+
+def _read_image(full: Path, rel: str, suffix: str) -> "str | list":
+    """图片：视觉模型可用时以 image_url 块直接进工具结果；否则降级为视觉模型文字描述。
+
+    返回 content-block 列表时，langchain _format_output 会原样包装进 ToolMessage.content
+    （实测验证），ChatOpenAI / ChatAnthropic 都能把 tool 消息里的 image_url 透传给模型。
+    """
+    size = full.stat().st_size
+    mime = _IMAGE_MIME.get(suffix, "image/png")
+    data_url = "data:" + mime + ";base64," + base64.b64encode(full.read_bytes()).decode("ascii")
+    if _model_allows_inline_image():
+        if size <= _IMAGE_INLINE_MAX_BYTES:
+            note = f"[图片已附带在工具结果中，可直接查看。文件: {rel}，{_fmt_size(size)}]"
+            return [
+                {"type": "text", "text": note},
+                {"type": "image_url", "image_url": {"url": data_url}},
+            ]
+        # 大图：复用 vision_router 的压缩（降分辨率/转 JPEG）后仍直传
+        try:
+            from tools.vision_router import _compress_image_data_url
+            data_url = _compress_image_data_url(data_url)
+            note = f"[大图已压缩后附带在工具结果中。文件: {rel}，原始 {_fmt_size(size)}]"
+            return [
+                {"type": "text", "text": note},
+                {"type": "image_url", "image_url": {"url": data_url}},
+            ]
+        except Exception:
+            pass  # 压缩不可用（缺 Pillow）→ 落到下面的描述降级
+    from tools.vision_router import image_to_text
+    desc = image_to_text(data_url)
+    return f"📄 {rel}（{_fmt_size(size)}）\n视觉模型描述:\n{desc}"
+
+
 @tool
-def read_file(path: str, start_line: int = 0, max_lines: int = 500) -> str:
-    """读取文件内容（支持按行区段）。path 可为工作区相对路径，也可为绝对路径。
+def read_file(path: str, start_line: int = 0, max_lines: int = 500, page: int = 0) -> "str | list":
+    """读取文件。支持文本/代码按行区段读取，以及 PDF、docx、xlsx、ipynb、图片等多格式。
 
     参数:
-      - start_line: 从第几行开始读（默认 0）
-      - max_lines: 一次最多读多少行（默认 200）
+      - path: 文件路径（工作区相对路径或绝对路径）
+      - start_line / max_lines: 文本文件按行读取（start_line 从 0 起；max_lines 上限 5000）
+      - page: PDF / docx 起始页码（从 0 起，仅这两种格式生效）。PDF 每次最多读 10 页。
 
-    一致性：每次都从磁盘真实读取，不与外部修改（git pull、编辑器等）产生缓存不一致。
+    自动按扩展名分派：
+      - .pdf        → 抽取文本按页返回；扫描版无文本会提示改用 ocr_image
+      - .docx       → 抽取全部段落（每 40 段一"页"，用 page 翻阅）
+      - .xlsx       → 抽取各 sheet 单元格
+      - .ipynb      → cell + 输出转纯文本
+      - .json/.csv  → 直接读（json 自动美化便于行号定位）
+      - .png/.jpg/.jpeg/.webp/.gif/.bmp → 图片直接附带进工具结果（视觉模型可看）；
+        当前模型不支持视觉时自动降级为视觉模型生成的文字描述
+      - 其余        → 当作 UTF-8 文本按行读
+
+    一致性：每次都从磁盘真实读取，不缓存，与外部修改（git pull、编辑器等）无缓存不一致。
 
     示例:
-      - read_file("agent.py")          → 读前 200 行
-      - read_file("agent.py", 200)     → 读第 200 行开始的 200 行
-      - read_file("agent.py", 0, 1000) → 读前 1000 行
+      - read_file("app.py")                 → 读前 500 行
+      - read_file("app.py", 200)            → 从第 200 行起读 500 行
+      - read_file("report.pdf")             → 读 PDF 前 10 页
+      - read_file("report.pdf", page=10)    → 读第 10 页起的 10 页
+      - read_file("screenshot.png")         → 图片直接附带，视觉模型可看
     """
     try:
         full = _resolve(path, allow_outside=True)
@@ -303,17 +563,38 @@ def read_file(path: str, start_line: int = 0, max_lines: int = 500) -> str:
         return f"❌ 不是文件: {path}"
 
     rel = _display_path(full)
-    file_size = full.stat().st_size
+    suffix = full.suffix.lower()
 
-    # 读全部行（linecache 缓存）
+    # ── 多格式分派 ──
+    if suffix == ".pdf":
+        return _read_pdf(full, rel, int(page or 0), 10)
+    if suffix == ".docx":
+        return _read_docx(full, rel, int(page or 0), 10)
+    if suffix == ".xlsx":
+        return _read_xlsx(full, rel)
+    if suffix == ".ipynb":
+        return _read_ipynb(full, rel)
+    if suffix in (".json", ".csv"):
+        return _read_structured(full, rel)
+    if suffix in _IMAGE_MIME:
+        return _read_image(full, rel, suffix)
+    if suffix in (".doc", ".xls"):
+        return (
+            f"❌ {rel} 是旧版二进制 Office 格式，无法直接解析。\n"
+            f"可用 run_shell 转换后读取，如: libreoffice --headless --convert-to docx \"{full}\""
+        )
+
+    # ── 纯文本（默认） ──
     try:
         all_lines = _get_lines_cached(full)
+    except UnicodeDecodeError:
+        return f"❌ {rel} 不是 UTF-8 文本（疑似二进制文件）。可用 read_bytes 按字节偏移读取。"
     except Exception as e:
         return f"❌ 读取失败: {e}"
 
     total_lines = len(all_lines)
     start_line = max(0, int(start_line or 0))
-    max_lines = max(1, min(int(max_lines or 200), 5000))
+    max_lines = max(1, min(int(max_lines or 500), 5000))
     end_line = min(start_line + max_lines, total_lines)
 
     if start_line >= total_lines:
@@ -339,7 +620,7 @@ def read_file(path: str, start_line: int = 0, max_lines: int = 500) -> str:
     header = (
         f"📄 {rel}\n"
         f"行范围: {start_line}–{end_line} / {total_lines} 行 | "
-        f"字符数: {total_chars} | 字节数: {file_size}\n"
+        f"字符数: {total_chars} | 字节数: {full.stat().st_size}\n"
         f"{'─' * 60}\n"
     )
 
