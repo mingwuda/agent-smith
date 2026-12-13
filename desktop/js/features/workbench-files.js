@@ -103,12 +103,18 @@
   function nodeHtml(item, depth, chevron, icon) {
     var i = nodes.push(item) - 1;
     var selected = item.path === state.active ? ' selected' : '';
-    return '<div class="wb-node' + selected + '" data-i="' + i + '" style="padding-left:' + (8 + depth * 14) + 'px" title="' + attr(item.path) + '">' +
+    return '<div class="wb-node' + selected + '" data-i="' + i + '" style="padding-left:' + (8 + depth * TREE_INDENT) + 'px" title="' + attr(item.path) + '">' +
       '<span class="wb-chevron' + (chevron === 'open' ? ' open' : '') + '">' + (item.isDir ? '▶' : '') + '</span>' +
       '<span>' + icon + '</span>' +
       '<span class="wb-name">' + escapeHtml(item.name) + '</span>' +
       '<span class="wb-at" data-at="1" title="引用到对话">@</span></div>';
   }
+
+  /* ponytail: 长文件名截断的根因是 240px 树面板太窄 + 每层 14px 缩进。
+     标准解法（VS Code 同款）：加宽面板（workbench.js treeWidth 240→300，仍可拖拽）、
+     收紧缩进、行内省略号截断（title 悬浮看全名）。
+     不做横向滚动——触摸板横滑会把图标列滚出视口且无视觉线索可恢复。 */
+  var TREE_INDENT = 12;
 
   function renderDir(path, depth) {
     var entries = state.dirs[path] || [];

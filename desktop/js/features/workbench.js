@@ -5,7 +5,7 @@
 */
 (function () {
   var KEY = 'moss.workbench.v1';
-  var DEFAULTS = { open: false, width: 720, tab: 'files', treeWidth: 240, maximized: false };
+  var DEFAULTS = { open: false, width: 720, tab: 'files', treeWidth: 300, maximized: false };
   var state = Object.assign({}, DEFAULTS);
   var dock, toggleBtn;
 
@@ -14,6 +14,8 @@
       var raw = localStorage.getItem(KEY);
       if (raw) state = Object.assign({}, DEFAULTS, JSON.parse(raw));
     } catch (e) { /* 存储不可用时用默认值 */ }
+    // 迁移：旧版 240px 树面板太窄导致长文件名截断，统一抬到新默认宽（仍可拖拽调整）
+    if (state.treeWidth < 280) state.treeWidth = 300;
   }
   function save() {
     try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
