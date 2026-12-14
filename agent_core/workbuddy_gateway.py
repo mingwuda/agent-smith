@@ -67,6 +67,54 @@ def normalize_model(name):
     return name if name in MODELS else DEFAULT_MODEL
 
 
+# ── 按 provider 直连上游（不再一律送 Tencent）────────────────────────
+# 历史：所有请求都写死 GATEWAY=copilot.tencent.com，于是 agent 选 ark 的
+# deepseek-v4.1-flash 时也被塞进腾讯网关 → 上游 HTML 401，看起来像「ark 认证失败」。
+# 现在只有 workbuddy 自己的模型走 GATEWAY；其他 provider 走各自的 base_url + key。
+# provider 由调用方用路径前缀 /p/<pid>/v1/messages 指定（Claude Code 只发模型名，
+# 而同一个模型名可能同时挂在 workbuddy 和 ark 上，光看 model 无法消歧）。
+CFG_FILE = os.path.join(HOME, ".desktop_agent", "config.json")
+SHIM_PATH_PREFIX = "/p/"
+
+
+def split_pid(path):
+    """/p/<pid>/v1/messages → (pid, "/v1/messages")；无前缀 → ("", path)。"""
+    if not path.startswith(SHIM_PATH_PREFIX):
+        return "", path
+    pid, _, rest = path[len(SHIM_PATH_PREFIX):].partition("/")
+    return pid, "/" + rest if rest else "/"
+
+
+def provider_route(pid, port):
+    """provider id → (url, headers)；None 表示该走 WorkBuddy GATEWAY。
+
+    返回 None 的两种情况：未指定 provider，或 provider 就指向本 shim 自己
+    （workbuddy 的 base_url 是 http://127.0.0.1:15721/v1，照抄会自己套自己）。
+    """
+    if not pid or pid == "workbuddy":
+        return None
+    try:
+        cfg = json.load(open(CFG_FILE, encoding="utf-8"))
+        p = (cfg.get("providers") or {}).get(pid) or {}
+    except Exception as e:
+        log(f"[route] 读 config 失败: {e!r}")
+        return None
+    base = (p.get("base_url") or "").rstrip("/")
+    key = p.get("api_key") or ""
+    if not base or not key:
+        log(f"[route] provider={pid} 缺 base_url/api_key，回落 GATEWAY")
+        return None
+    # 自指保护：base_url 指回本机同一个端口 → 会无限嵌套
+    if "127.0.0.1" in base or "localhost" in base:
+        if f":{port}" in base:
+            log(f"[route] provider={pid} 指向本 shim，回落 GATEWAY")
+            return None
+    return base + "/chat/completions", {
+        "Authorization": f"Bearer {key}",
+        "Content-Type": "application/json",
+    }
+
+
 def log(msg):
     print(f"[shim] {msg}", flush=True)
 
@@ -209,38 +257,52 @@ class Handler(BaseHTTPRequestHandler):
             })
         self._send_json(404, {"error": {"message": f"no such route: GET {url}"}})
 
-    def _upstream(self, payload, mode):
-        """发一次上游请求；返回 (response, None) 或 (None, (code, raw_bytes))。"""
+    def _upstream(self, payload, route=None):
+        """发一次上游请求；返回 (response, None) 或 (None, (code, raw_bytes))。
+
+        route 为 None → WorkBuddy GATEWAY（需现读 Tencent 凭据 + 设备指纹）；
+        否则走 (url, headers)，即 provider 自己的直连端点（见 provider_route）。
+        """
         payload = inline_local_images(payload)
         try:
-            acct, uid, machine, session = load_ctx()
-            req = urllib.request.Request(GATEWAY, data=payload,
-                                         headers=build_headers(acct, uid, machine, session),
-                                         method="POST")
+            if route:
+                url, headers = route
+                req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
+            else:
+                acct, uid, machine, session = load_ctx()
+                req = urllib.request.Request(GATEWAY, data=payload,
+                                             headers=build_headers(acct, uid, machine, session),
+                                             method="POST")
             return urllib.request.urlopen(req, timeout=TIMEOUT), None
         except urllib.error.HTTPError as e:
             return None, (e.code, e.read())
         except Exception as e:
             return None, (502, json.dumps({"error": {"message": f"upstream error: {e}"}}).encode())
 
-    def handle_anthropic(self, abody):
-        """POST /v1/messages：Anthropic 协议进来，OpenAI 协议出去，事件翻译回来。"""
+    def handle_anthropic(self, abody, route=None):
+        """POST /v1/messages：Anthropic 协议进来，OpenAI 协议出去，事件翻译回来。
+
+        route 非空 → 该 provider 直连（不经过 Tencent）；为空 → WorkBuddy GATEWAY。
+        """
         if os.getenv("WB_DUMP_DIR"):
             d = os.getenv("WB_DUMP_DIR")
             os.makedirs(d, exist_ok=True)
             n = len(os.listdir(d))
             json.dump(abody, open(os.path.join(d, f"{n:03d}-in.json"), "w"), ensure_ascii=False, indent=1)
         oa = anthropic_compat.to_openai(abody)
-        oa["model"] = normalize_model(oa.get("model"))
+        # 直连 provider 时不套 WorkBuddy 白名单（否则 ark 的模型名会被兜底成
+        # hy4flash-free，上游直接「模型不存在」）。白名单只对 Tencent 上游有意义。
+        if not route:
+            oa["model"] = normalize_model(oa.get("model"))
         payload = json.dumps(oa, ensure_ascii=False).encode("utf-8")
         if os.getenv("WB_DUMP_DIR"):
             json.dump(oa, open(os.path.join(d, f"{n:03d}-out.json"), "w"), ensure_ascii=False, indent=1)
         started = time.time()
         model = abody.get("model", "(default)")
-        log(f"[anthropic] -> model={model} msgs={len(oa.get('messages') or [])} tools={len(oa.get('tools') or [])}")
+        log(f"[anthropic] -> model={model} msgs={len(oa.get('messages') or [])} tools={len(oa.get('tools') or [])} via={'direct' if route else 'gateway'}")
         msg_id = "msg_" + uuid.uuid4().hex[:24]
 
-        upstream, err = self._upstream(payload, "anthropic")
+        upstream, err = self._upstream(payload, route)
         if err:
             code, raw = err
             log(f"[anthropic] <- HTTP {code}")
@@ -304,13 +366,15 @@ class Handler(BaseHTTPRequestHandler):
             upstream.close()
 
     def do_POST(self):
-        url = self.path.split("?", 1)[0]
+        # 路径可能是 /p/<pid>/v1/messages（指定直连 provider），先剥前缀再匹配路由。
+        pid, url = split_pid(self.path.split("?", 1)[0])
         if url in ("/v1/chat/completions", "/v1/chat/completions/"):
             mode = "openai"
         elif url in ("/v1/messages", "/v1/messages/"):
             mode = "anthropic"
         else:
-            return self._send_json(404, {"error": {"message": f"no such route: POST {url}"}})
+            return self._send_json(404, {"error": {"message": f"no such route: POST {self.path}"}})
+        route = provider_route(pid, self.server.server_port)
         try:
             length = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(length) or b"{}")
@@ -318,13 +382,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(400, {"error": {"message": "invalid JSON body"}})
 
         if mode == "anthropic":
-            return self.handle_anthropic(body)
+            return self.handle_anthropic(body, route)
 
         # 上游不支持非流式请求（实测 code 11101）→ 强制 stream=true。
         # 客户端要流式就原样透传；要非流式则把 SSE 聚合成一个完整 JSON 再返回
         # （否则调用方拿到的是 SSE 文本，会被当成 JSON 解析失败）。
         client_stream = body.get("stream") is True
-        body["model"] = normalize_model(body.get("model"))
+        if not route:
+            body["model"] = normalize_model(body.get("model"))
         body["stream"] = True
         # Claude Agent SDK（含 ekko studio 里的 claude）会在 system 首段塞入
         # `x-anthropic-billing-header: cc_entrypoint=sdk-cli`，WorkBuddy 上游据此判定
@@ -342,28 +407,20 @@ class Handler(BaseHTTPRequestHandler):
         payload = inline_local_images(payload)
         started = time.time()
         model = body.get("model", "(default)")
-        log(f"-> model={model} msgs={len(body.get('messages') or [])}")
+        log(f"-> model={model} msgs={len(body.get('messages') or [])} via={'direct' if route else 'gateway'}")
 
-        try:
-            acct, uid, machine, session = load_ctx()
-            req = urllib.request.Request(GATEWAY, data=payload,
-                                         headers=build_headers(acct, uid, machine, session),
-                                         method="POST")
-            upstream = urllib.request.urlopen(req, timeout=TIMEOUT)
-        except urllib.error.HTTPError as e:
+        upstream, err = self._upstream(payload, route)
+        if err:
             # 上游返回非 200（通常是 JSON 错误体）：原样回传，便于诊断。
-            raw = e.read()
-            log(f"<- HTTP {e.code} {raw[:200]!r}")
-            self.send_response(e.code)
+            code, raw = err
+            log(f"<- HTTP {code} {raw[:200]!r}")
+            self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
             return
-        except Exception as e:
-            log(f"upstream error: {e!r}")
-            return self._send_json(502, {"error": {"message": f"upstream error: {e}"}})
 
         log(f"<- {upstream.status} ({time.time() - started:.1f}s)")
 

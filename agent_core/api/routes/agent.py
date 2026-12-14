@@ -236,7 +236,7 @@ def _claude_prepare_message(uid: str, req_message: str,
 
 async def _claude_stream(uid: str, session_id: str, message: str, workdir: str,
                          req_agent: str = "", display_text: str = "",
-                         model: str = ""):
+                         model: str = "", provider: str = ""):
     """claude 会话的 SSE 流：跑 claude CLI（stream-json），逐事件映射成现有 SSE 协议。
 
     事件映射：claude text 块（过程叙述）→narration；thinking 块→thought；tool_use→tool_start；
@@ -285,7 +285,7 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str,
         wire_message = claude_agent.compose_message(history_text, message)
         # 问题2修复：按模型归属路由上游——workbuddy 白名单走 shim，其他 provider
         # （如 lightvela 原生 Anthropic）直连，模型名不再被 shim 白名单兜底成 hy4-flash。
-        base_url, api_key, _m = claude_agent.resolve_endpoint(model)
+        base_url, api_key, _m = claude_agent.resolve_endpoint(model, provider)
         stream_log.mark_running(uid, session_id, message_id)
         logger.info(
             "[claude] stream start uid=%s sid=%s resume=%s history=%d direct=%s model=%s msg_len=%d",
@@ -551,7 +551,7 @@ async def run_agent_stream(req: RunRequest, request: Request):
         if req.agent == "claude":
             session_store.set_agent(uid, session_id, "claude")
         claude_msg, _display = _claude_prepare_message(uid, req.message, req.attachments)
-        return await _claude_stream(uid, session_id, claude_msg, _resolve_workdir(uid, session_id, req.project_id), req.agent, display_text=_display, model=req.model)
+        return await _claude_stream(uid, session_id, claude_msg, _resolve_workdir(uid, session_id, req.project_id), req.agent, display_text=_display, model=req.model, provider=req.provider)
     if not agent:
         init_agent(caller="route.agent.stream")
     if not agent:

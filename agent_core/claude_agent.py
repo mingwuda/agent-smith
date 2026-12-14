@@ -111,10 +111,11 @@ def _env(workdir: str, base_url: str = "", api_key: str = "", model: str = "") -
     env["ANTHROPIC_DEFAULT_OPUS_MODEL"] = m
     env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
     env["CI"] = "1"
-    # 服务以 root 运行时 claude 拒绝 --dangerously-skip-permissions（安全检查）。
     # IS_SANDBOX=1 是 CLI 为容器/沙箱场景提供的豁免开关（实测 2.1.337 生效）；
     # ekko 不需要它是因为容器内以非 root 跑。批处理模式下权限被拒会空转数分钟
     # （2026-12-06 用户实测「没结果」的根因之一），服务端无人值守必须自动放行。
+    # P0 更新：已改用 --permission-mode dontAsk + permissions.deny 结构化权限，
+    # 不再需要 --dangerously-skip-permissions，IS_SANDBOX 仅保留为容器环境标记。
     env["IS_SANDBOX"] = "1"
     return _claude_tuning_env(env)
 
@@ -124,10 +125,39 @@ def _env(workdir: str, base_url: str = "", api_key: str = "", model: str = "") -
 # Claude Code 会用它覆盖进程环境变量 → 注入的 shim env 全部失效（请求打到智谱，
 # 自定义模型 400「模型不存在」，shim 日志无记录即是此症）。--settings 的
 # setting-sources 优先级高于用户全局，故把 shim env 也写进 settings 文件双保险。
+
+# ── Claude 链路结构化权限（P0 安全边界）────────────────────────
+# 此前 _build_cmd 用 --dangerously-skip-permissions 全局跳过权限检查，
+# Claude 子代理可以无提示写任意文件/执行任意命令——与主 agent 的
+# file_tools 授权体系完全脱节。
+# 实测（claude 2.1.337 + glm-4.7 网关）验证的替代方案：
+#   --permission-mode dontAsk + settings.permissions.deny
+#   → Write/Edit/Bash 写入类命令全部被拒（无提示直接拒绝，批处理不空转），
+#     Read/Glob/纯 echo 等只读操作正常放行。
+# 分级策略：
+#   - deny 硬禁：Write/Edit 工具、破坏性 Bash（rm/dd/mkfs 等）、WebFetch
+#   - 其余 Bash 命令（含写文件重定向）走 dontAsk 的「无提示即拒」——
+#     比 skip-permissions 严格，比 manual 宽松（不会卡批处理）。
+# 若未来需要「Claude 可写工作区文件」，把 Write/Edit 从 deny 移到 allow
+# 并加路径限定（如 Write(/root/agent_workspace/**)）即可，无需改代码。
+_PERMISSION_DENY_RULES = [
+    "Write",
+    "Edit",
+    "NotebookEdit",
+    # 破坏性 shell 命令（与主 agent shell_tools._HIGH_RISK_PATTERNS 对齐的子集）
+    "Bash(rm:*)", "Bash(rmdir:*)", "Bash(dd:*)", "Bash(mkfs:*)",
+    "Bash(shutdown:*)", "Bash(reboot:*)", "Bash(halt:*)", "Bash(poweroff:*)",
+    "Bash(chmod:*)", "Bash(chown:*)", "Bash(git push:*)",
+    "Bash(git reset:*)", "Bash(git clean:*)",
+    "WebFetch", "WebSearch",
+]
+
+
 def _runtime_settings(base_url: str = "", api_key: str = "", model: str = "") -> dict:
     """运行时 settings 内容。base_url/api_key 为空时走 WorkBuddy shim 默认值。
 
     直连模式不写 ANTHROPIC_API_KEY（双头 401，见 _env 注释）。
+    含 permissions.deny 结构化权限规则（见 _PERMISSION_DENY_RULES 注释）。
     """
     m = model or DEFAULT_MODEL
     env = {
@@ -146,7 +176,10 @@ def _runtime_settings(base_url: str = "", api_key: str = "", model: str = "") ->
     if not base_url:
         # shim 模式才写 ANTHROPIC_API_KEY；直连模式双头 401（见 _env 注释）
         env["ANTHROPIC_API_KEY"] = api_key or SHIM_TOKEN
-    return {"env": env}
+    return {
+        "env": env,
+        "permissions": {"deny": list(_PERMISSION_DENY_RULES)},
+    }
 
 
 _SETTINGS_PATH = os.path.join(
@@ -340,7 +373,11 @@ def _build_cmd(message: str, session_id: str, model: str, workdir: str = "",
     """
     cmd = ["claude", "-p", message,
            "--output-format", "stream-json", "--verbose",
-           "--dangerously-skip-permissions",
+           # P0 安全边界：不再全局跳过权限检查。dontAsk 模式下，命中
+           # settings.permissions.deny 的操作（Write/Edit/破坏性 Bash）无提示
+           # 直接拒绝，批处理不会空转等确认；只读操作正常放行。
+           # 实测 2.1.337：deny 规则生效、Read/echo 放行、批处理不卡。
+           "--permission-mode", "dontAsk",
            "--settings", _settings_file(base_url, api_key, model),
            "--model", model or DEFAULT_MODEL]
     cmd += _mcp_flags(workdir)
@@ -354,12 +391,16 @@ def _build_cmd(message: str, session_id: str, model: str, workdir: str = "",
 def resolve_endpoint(model: str = "", provider: str = "") -> tuple:
     """按模型归属路由 claude 的上游端点，返回 (base_url, api_key, model)。
 
-    - 模型属于 workbuddy shim 白名单 → 走 shim（base_url 空 = shim 默认值）
-    - 其他 provider 且声明了 anthropic_native=true（原生 Anthropic 协议，如
-      lightvela）→ 直连其 base_url
-    - 其余（未声明能力/配置不全）→ 走 shim 兜底
-    ponytail: 直连要求 provider 原生支持 Anthropic /v1/messages；未声明能力的
-    上游（如 deepseek，仅 OpenAI 协议）直连会 404，故必须显式标记才直连。
+    - workbuddy 自己的模型 → 走 shim（base_url 空 = shim 默认 GATEWAY）
+    - provider 声明了 anthropic_native=true（原生 Anthropic 协议，如 lightvela）
+      → 直连其 base_url
+    - 其余 provider（仅 OpenAI 协议，如 ark）→ 走 shim 的 /p/<pid> 前缀，
+      由 shim 拿该 provider 自己的 base_url + key 转发（不经过 Tencent GATEWAY）
+    - 缺 base_url/api_key → 走 shim 默认
+
+    ponytail: 只有 anthropic_native 才能真直连；OpenAI-only 上游需要协议翻译，
+    但翻译层长在 shim 里，所以「直连」指的是 shim 转发到该 provider，不经过腾讯。
+    这样也避免把一条到上游的直连路径与 shim 的流式/工具翻译各维护一份。
     """
     from config import AgentConfig
     if not model and not provider:
@@ -368,30 +409,29 @@ def resolve_endpoint(model: str = "", provider: str = "") -> tuple:
     providers = cfg.providers or {}
     pid = provider if provider in providers else ""
     if not pid:
-        for p_id, p in providers.items():
-            if isinstance(p, dict) and model in (p.get("models") or []):
-                pid = p_id
-                break
+        # 只传 model 时反查归属。多个 provider 都挂同一模型时（如 deepseek-v4.1-flash
+        # 同时在 workbuddy 与 ark）优先 workbuddy——那是本机默认链路，与旧行为一致。
+        owners = [p_id for p_id, p in providers.items()
+                  if isinstance(p, dict) and model in (p.get("models") or [])]
+        pid = "workbuddy" if "workbuddy" in owners else (owners[0] if owners else "")
     if not pid or pid == "workbuddy":
-        return "", "", model  # shim 白名单或无归属：走 shim
+        return "", "", model  # shim 默认 GATEWAY
     p = providers.get(pid) or {}
-    if not p.get("anthropic_native"):
-        return "", "", model  # 未声明 Anthropic 原生能力：退回 shim
-    # Anthropic SDK 约定 base_url 不带 /v1（SDK 自己拼 /v1/messages）；
-    # provider 配置是 OpenAI 风格（带 /v1），不去掉会拼出 /v1/v1/messages → 404。
     base = (p.get("base_url") or "").rstrip("/")
-    if base.endswith("/v1"):
-        base = base[:-3]
     key = p.get("api_key") or ""
     if not base or not key:
-        return "", "", model  # 配置不全：退回 shim
-    # config 的 base_url 是 OpenAI 风格（带 /v1，供 OpenAI 协议调用方使用）；
-    # Anthropic SDK 约定 base_url 不带 /v1（SDK 自己拼 /v1/messages）。
-    # 不剥掉会拼出 /v1/v1/messages → 上游 404 → CLI 报「model not found」
-    # （2026-12-07 实测：双 v1 404，单 v1 200）。
-    if base.endswith("/v1"):
-        base = base[:-3]
-    return base, key, model
+        return "", "", model  # 配置不全：退回 shim 默认
+    if p.get("anthropic_native"):
+        # Anthropic SDK 约定 base_url 不带 /v1（SDK 自己拼 /v1/messages）；
+        # provider 配置是 OpenAI 风格（带 /v1），不去掉会拼出 /v1/v1/messages → 404
+        # （2026-12-07 实测：双 v1 404，单 v1 200）。
+        if base.endswith("/v1"):
+            base = base[:-3]
+        return base, key, model
+    # OpenAI-only provider：交给 shim 转发。api_key 留空 → 用 shim 自己的 token，
+    # shim 不校验该头；真正的 provider key 由 shim 现读 config（provider_route）。
+    return f"{SHIM_BASE_URL}/p/{pid}", "", model
+
 
 
 def build_history_context(messages: list, limit: int = HISTORY_LIMIT) -> str:

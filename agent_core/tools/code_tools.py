@@ -14,13 +14,102 @@ from typing import Optional
 from langchain_core.tools import tool
 
 from tool_result import annotate_for_model
-from tools.file_tools import resolve_workspace
+from tools.file_tools import resolve_workspace, check_write_permission
 from tools.resource_limits import inject_prologue, popen_kwargs
 from tools.shell_tools import _snapshot_meta
 
 MAX_PYTHON_OUTPUT_CHARS = 20000
 PYTHON_OUTPUT_HEAD_CHARS = 8000
 PYTHON_OUTPUT_TAIL_CHARS = 8000
+
+# ── run_python 写权限静态检查（P0 安全边界）────────────────────
+# run_python 子进程可写任意路径，此前完全绕过 file_tools 的授权体系。
+# 这里用 AST 静态提取脚本里的「写目标路径」字面量，交给统一的
+# check_write_permission 判定；命中未授权路径 → 返回 __PERMISSION_NEEDED__，
+# 与 write_file/edit_file 同一条授权流（前端弹「授权写入」按钮）。
+# ponytail: 声明式检查的天花板——只看 AST 字面量，不看运行时行为；
+# open(w) 用变量拼路径、os.system 二次执行等间接写拦不住。
+# 升级路径：OS 沙箱（bwrap/容器）或子进程内 hook open() 强制校验。
+import ast as _ast
+
+
+def _extract_write_targets(code: str) -> list[str]:
+    """从 Python 代码静态提取疑似写目标的路径字面量。
+
+    覆盖：open(path, "w"/"a"/"x"/"r+")、Path.write_text/write_bytes、
+    Path.open("w")、shutil.copy/copyfile/move、os.replace/rename/makedirs。
+    只取字符串常量与 / 字面量拼接（BinOp(Str / Str)），变量路径无法静态判定。
+    """
+    targets: list[str] = []
+
+    def _lit(node) -> Optional[str]:
+        if isinstance(node, _ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if (isinstance(node, _ast.BinOp) and isinstance(node.op, _ast.Div)
+                and isinstance(node.left, _ast.Constant) and isinstance(node.left.value, str)):
+            right = node.right
+            if isinstance(right, _ast.Constant) and isinstance(right.value, str):
+                return node.left.value + "/" + right.value
+        # Path("...") 构造调用：提取其字符串参数
+        if (isinstance(node, _ast.Call) and isinstance(node.func, _ast.Name)
+                and node.func.id == "Path" and node.args
+                and isinstance(node.args[0], _ast.Constant) and isinstance(node.args[0].value, str)):
+            return node.args[0].value
+        return None
+
+    try:
+        tree = _ast.parse(code)
+    except SyntaxError:
+        return targets
+
+    _WRITE_MODES = {"w", "a", "x", "r+", "w+", "a+"}
+    for n in _ast.walk(tree):
+        if isinstance(n, _ast.Call):
+            f = n.func
+            fname = f.id if isinstance(f, _ast.Name) else (f.attr if isinstance(f, _ast.Attribute) else "")
+            if fname == "open" and n.args:
+                mode = None
+                if len(n.args) >= 2 and isinstance(n.args[1], _ast.Constant) and isinstance(n.args[1].value, str):
+                    mode = n.args[1].value
+                else:
+                    for kw in n.keywords:
+                        if kw.arg == "mode" and isinstance(kw.value, _ast.Constant) and isinstance(kw.value.value, str):
+                            mode = kw.value.value
+                if mode and any(m in mode for m in _WRITE_MODES):
+                    p = _lit(n.args[0])
+                    if p:
+                        targets.append(p)
+            elif fname in ("write_text", "write_bytes"):
+                # Path("...").write_text("y")：路径在 func.value（Attribute 的宿主）上
+                p = _lit(f.value) if isinstance(f, _ast.Attribute) else None
+                if p:
+                    targets.append(p)
+            elif fname in ("copy", "copyfile", "copy2", "move") and len(n.args) >= 2:
+                p = _lit(n.args[1])
+                if p:
+                    targets.append(p)
+            elif fname in ("replace", "rename", "makedirs", "mkdir") and n.args:
+                p = _lit(n.args[0])
+                if p:
+                    targets.append(p)
+    return targets
+
+
+def _check_python_write_permissions(code: str) -> Optional[str]:
+    """检查脚本中的写目标是否都在允许范围内。返回 None=放行；str=拒绝信息。"""
+    ws = resolve_workspace()
+    for raw in _extract_write_targets(code):
+        p = Path(raw)
+        target = p if p.is_absolute() else ws / p
+        denial = check_write_permission(target)
+        if denial:
+            return (
+                f"{denial}\n"
+                f"（run_python 检测到脚本将写入工作区外路径: {raw}）\n"
+                "请改用 write_file/edit_file 工具走授权流程，或让用户在界面授权该路径后重试。"
+                "不要用 run_python/run_shell 绕过文件写授权。"
+            )
+    return None
 
 DIFF_MARKER = "__DIFF__:"
 DIFF_MAX_LINES = 500
@@ -145,8 +234,19 @@ async def run_python(code: str) -> str:
 
     资源限制由 resource_limits 统一控制（见 README「子进程资源限制」），
     超限时进程被操作系统终止，表现为 MemoryError / 非零退出码 / ⌛ 超时。
+
+    写权限协议：本工具与 write_file/edit_file 共用同一套工作区写权限策略。
+    若脚本静态检测到将写入工作区外路径且未获授权，会返回以
+    `__PERMISSION_NEEDED__:` 开头的拦截信息且**不会执行**——此时必须停止，
+    改用 write_file/edit_file 走授权流程，或请用户在界面授权该路径。
+    不要用 run_python/run_shell 绕过文件写授权。
     """
     global _progress_running, _progress_lines
+
+    # ── 写权限检查（P0：与 file tools 同一策略层）──
+    denial = _check_python_write_permissions(code)
+    if denial:
+        return denial
 
     # ── 重置进度记录 ──
     with _progress_lock:

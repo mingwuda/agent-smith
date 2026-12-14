@@ -118,6 +118,57 @@ def is_path_permitted(target: Path) -> bool:
 PERMISSION_PREFIX = "__PERMISSION_NEEDED__"  # 前端据此识别"需要授权"
 
 
+# ── 统一写权限策略层（P0 安全边界）─────────────────────────────
+# 背景：此前只有 write_file/edit_file 走 _resolve 校验工作区边界，
+# run_python / run_shell 子进程可以写任意路径（README「不做文件系统隔离」），
+# 授权约定只写在 file tool 的 docstring 里，靠模型自觉。
+# 现在把「路径是否允许写」抽成唯一策略函数，供所有写入路径共用：
+#   - file_tools 的 write/edit（原有行为不变）
+#   - code_tools.run_python：脚本执行前声明"将写工作区外路径"则拦截
+#   - shell_tools.run_shell：命令含工作区外写目标且未授权则拦截
+# 注意边界：这是**声明式**检查（静态分析代码/命令文本），不是 OS 级沙箱；
+# 混淆/间接写（如 python 里再 exec 字符串）理论上可绕过——彻底隔离需
+# bwrap/容器，见 README「不做文件系统隔离」一节。升级路径：接入
+# resource_limits 的沙箱模式或容器化执行。
+def check_write_permission(target: Path) -> Optional[str]:
+    """统一写权限策略：返回 None=允许写；返回 str=拒绝原因（含 __PERMISSION_NEEDED__ 前缀）。
+
+    判定顺序与 _resolve 一致：工作区内 → 允许；skills/samples 白名单 → 允许；
+    用户已授权前缀 → 允许；否则拒绝。
+    """
+    _ws = _workspace_ctx.get()
+    workspace = (_ws or Path.home() / "agent_workspace").expanduser().resolve()
+    t = target.expanduser().resolve()
+    try:
+        t.relative_to(workspace)
+        return None
+    except ValueError:
+        pass
+    # 与 _resolve 相同的内置白名单
+    allowed_prefixes = []
+    if _ws:
+        project_root = _ws.parent
+        if (project_root / "skills").is_dir():
+            allowed_prefixes.append(project_root / "skills")
+        if (project_root / "agent_core" / "samples").is_dir():
+            allowed_prefixes.append(project_root / "agent_core" / "samples")
+    if Path("/app/skills").is_dir():
+        allowed_prefixes.append(Path("/app/skills"))
+    if Path("/app/agent_core/samples").is_dir():
+        allowed_prefixes.append(Path("/app/agent_core/samples"))
+    for prefix in allowed_prefixes:
+        try:
+            t.relative_to(prefix)
+            return None
+        except ValueError:
+            continue
+    if is_path_permitted(t):
+        return None
+    return (
+        f"{PERMISSION_PREFIX}:{t} 路径超出工作区，需要用户授权。当前工作区: {workspace}"
+    )
+
+
 def _invalidate_line_cache(path: str):
     # 保留为空实现、兼容旧调用方；read_file 已改为每次真实读盘，无需清缓存
     _line_cache.pop(str(path), None)

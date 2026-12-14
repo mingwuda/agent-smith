@@ -25,6 +25,7 @@ from .async_tasks import (  # ponytail: 同包内相对导入；stdlib 'async' �
     AsyncTask, register_task, get_task, list_tasks, cancel_task,
 )
 from .resource_limits import popen_kwargs, ulimit_prefix
+from .file_tools import check_write_permission
 
 # ponytail: 本模块此前直接使用 logger 却没导入（超时/熔断分支一旦命中就 NameError）。
 # 与同目录其它 tools 保持一致，用模块级 stdlib logger。
@@ -373,6 +374,57 @@ def _is_command_approved(uid: str, command: str) -> bool:
     return _normalize_cmd(command) in _approved_commands.get(uid, set())
 
 
+# ── 工作区外写入检查（P0 安全边界）────────────────────────────
+# run_shell 此前只有 forbidden/高危确认/Jev 三层，但普通写入命令
+# （echo > /etc/xxx、cp 到工作区外、tee 覆盖系统文件）不在任何清单里，
+# 可以静默绕过 file_tools 的授权体系。这里静态提取命令中的写目标路径，
+# 交给统一的 check_write_permission 判定；命中未授权路径 → 返回
+# __PERMISSION_NEEDED__，与 write_file/edit_file 同一条授权流。
+# ponytail: 声明式检查的天花板——正则只覆盖常见写形态（重定向/tee/cp/mv/
+# dd/tee/sed -i/ln -sf），变量拼接、base64 混淆、间接执行拦不住；
+# 升级路径：OS 沙箱（bwrap/容器）或 strace 级监控。
+_SHELL_WRITE_TARGET_RE = re.compile(
+    r"""
+    (?:>>?\s*|tee\s+(?:-a\s+)?|cp\s+\S+\s+|mv\s+\S+\s+|dd\s+[^|;]*\bof=|   # 重定向/tee/cp/mv/dd
+       ln\s+-[a-zA-Z]*f[a-zA-Z]*\s+\S+\s+|rsync\s+\S+\s+)                 # ln -sf / rsync
+    (?P<target>[^\s;&|><]+)
+    """,
+    re.VERBOSE,
+)
+
+
+def _extract_shell_write_targets(command: str) -> list[str]:
+    """从 shell 命令静态提取疑似写目标路径（去引号、去 dd 的 of= 前缀）。"""
+    targets: list[str] = []
+    for m in _SHELL_WRITE_TARGET_RE.finditer(command):
+        t = m.group("target").strip("'\"")
+        if t.startswith("of="):
+            t = t[3:]
+        # 跳过明显不是路径的（纯 flag、/dev/null 这类黑洞设备放行）
+        if not t or t.startswith("-") or t == "/dev/null":
+            continue
+        targets.append(t)
+    return targets
+
+
+def _check_shell_write_permissions(command: str) -> Optional[str]:
+    """检查命令的写目标是否都在允许范围内。返回 None=放行；str=拒绝信息。"""
+    from .file_tools import resolve_workspace as _rws
+    ws = _rws()
+    for raw in _extract_shell_write_targets(command):
+        p = Path(raw)
+        target = p if p.is_absolute() else (ws / p) if ws else p
+        denial = check_write_permission(target)
+        if denial:
+            return (
+                f"{denial}\n"
+                f"（run_shell 检测到命令将写入工作区外路径: {raw}）\n"
+                "请改用 write_file/edit_file 工具走授权流程，或让用户在界面授权该路径后重试。"
+                "不要用 run_python/run_shell 绕过文件写授权。"
+            )
+    return None
+
+
 # ── Jev 语义风险门控辅助 ──────────────────────────────────────
 def _jev_risk_gate_enabled() -> bool:
     """Jev 风险门控是否开启。默认开启，可用环境变量 JEV_RISK_GATE=0 关闭。"""
@@ -484,6 +536,12 @@ async def run_shell(command: str, timeout: int = _DEFAULT_TIMEOUT, description: 
     超限时进程被操作系统终止，表现为非零退出码。
     注意：非零退出码不一定是失败——grep 无匹配、git diff 有改动都是 1。
 
+    写权限协议：本工具与 write_file/edit_file 共用同一套工作区写权限策略。
+    若命令静态检测到将写入工作区外路径（重定向/tee/cp/mv/dd 等）且未获授权，
+    会返回以 `__PERMISSION_NEEDED__:` 开头的拦截信息且**不会执行**——此时必须
+    停止，改用 write_file/edit_file 走授权流程，或请用户在界面授权该路径。
+    不要用 run_python/run_shell 绕过文件写授权。
+
     安全确认协议：若返回以 `__CONFIRM_NEEDED__::` 开头，说明本命令被判定为高危操作
     （如 rm -rf、taskkill、git reset --hard、git push --force 等），已被拦截且**并未真正执行**。
     此时必须立即停止，在回复中向用户明确说明该命令的风险并请其确认，不要自行改写或绕过。
@@ -499,6 +557,13 @@ async def run_shell(command: str, timeout: int = _DEFAULT_TIMEOUT, description: 
     forbidden, reason = _is_command_forbidden(cmd)
     if forbidden:
         return f"❌ {reason}。请使用更安全的命令重试。"
+
+    # ── 工作区外写入检查（P0：与 file tools 同一策略层）──
+    # 普通写入（echo > /etc/xxx、cp 到工作区外）此前不在任何拦截清单，
+    # 可静默绕过授权体系；现在统一走 check_write_permission。
+    write_denial = _check_shell_write_permissions(cmd)
+    if write_denial:
+        return write_denial
 
     # ── 高危命令确认闸 ──
     # 命中高危模式且未获当前用户确认时，绝不执行，仅返回确认标记；
