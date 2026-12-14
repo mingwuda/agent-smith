@@ -6,9 +6,18 @@
 2. 两个并发请求各自 set 不同 workspace，工具执行互不串目录 / 不串用户。
 
 用 asyncio.run 包裹，避免引入 pytest-asyncio 依赖。
+
+ponytail: 必须 `from agent_core.main import app` 触发 sys.path 注入——本文件只
+import agent_core.tools.*，而 agent_core/tools/shell_tools.py 顶部有扁平导入
+`from tool_result import ...`（tool_result.py 在 agent_core/ 目录下）。不注入
+sys.path 时单独跑本文件必挂 ModuleNotFoundError；跟其他先导入 agent_core.main
+的文件一起跑才碰巧通过（隐式顺序依赖，2026-12 排查 test_tool_parallelism 假绿
+问题时发现）。
 """
 import asyncio
 from pathlib import Path
+
+from agent_core.main import app  # noqa: F401  (sys.path 注入，见文件头说明)
 
 
 def _ws_of(uid: str) -> Path:
