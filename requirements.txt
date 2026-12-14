@@ -34,3 +34,4 @@ playwright>=1.40.0
 Pillow>=10.0.0
 mcp>=1.27,<2  # 官方 MCP SDK(stdio/SSE/HTTP 传输,支持协议版本协商)
 tiktoken>=0.8.0  # 精确 token 计数（压缩预算 / should_compact 判定）；缺失时自动回退启发式估算
+pdfminer.six>=20240706  # read_file 的 PDF 文本抽取（b85f418 引入时漏声明，干净环境跑 PDF 测试必挂）
