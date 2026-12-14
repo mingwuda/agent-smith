@@ -39,11 +39,11 @@ from agent_helpers import _make_inbox_pre_hook, _make_todo_guard_post_hook  # im
 logger = get_logger(__name__)
 
 def _dynamic_datetime_block(now: datetime) -> str:
-    """生成「当前日期与时间」块。
+    """生成「当前日期与时间」块（每次 LLM 调用时由 _volatile_prompt_block 现算现注入）。
 
-    这块内容必须每轮反映真实时间：system prompt 会被缓存的 graph 长期持有
-    （按 (user_id, scene) 分键），若直接固化进 prompt，跨天后模型仍看到旧日期。
-    所以这里做成独立函数，并配合 _get_graph 的按天缓存失效使用。
+    这块内容必须每轮反映真实时间。P0-1：日期不再固化进 system prompt——
+    固化会让图缓存键带上日期，跨天即整图重建并使 provider prefix cache 全失效。
+    改为每次 LLM 调用边界动态生成，图与静态提示保持字节稳定。
     """
     return (
         "## 当前日期与时间\n"
@@ -52,6 +52,43 @@ def _dynamic_datetime_block(now: datetime) -> str:
         + "- 遇到\u201c今天/昨日/今年/最新/current/latest/recent\u201d等相对时间时，必须以这里的日期为准。\n"
     )
 
+
+
+def _make_volatile_prompt(agent: "AgentInitMixin"):
+    """构造 create_react_agent 的 prompt callable（P0-1 提示词缓存拆分的核心）。
+
+    旧实现把「当前日期 + 学习经验/踩坑/Case」拼进静态 system prompt，且
+    create_react_agent(prompt=str) 只在建图时求值一次 → 图缓存键被迫带上
+    (today, mem_version)：每写一条记忆或跨天，整图重建，provider 的
+    prefix cache（system prompt + 历史消息前缀）全部失效。
+
+    拆分后：
+    - 静态部分（_build_system_prompt，字节稳定）仍作为图内常量，是缓存前缀；
+    - 易变部分（日期、经验）每次 LLM 调用边界现算，作为第二个 SystemMessage
+      拼在静态块之后。Anthropic 路径相邻 SystemMessage 会被 langchain 合并成
+      一个 system（静态文本块在前）——前缀命中不受影响；OpenAI 路径原生支持
+      多条 system。
+    - 图缓存键退回 (user_id, scene)：记忆写入不再触发重建，新经验随下一次
+      LLM 调用即生效（比旧机制更快且零成本）。
+
+    callable 签名 (state)：langgraph 的 prompt runnable 每次进 LLM 节点都会
+    以当前 state 调用它（返回 [SystemMessage...] + state.messages）。
+    """
+    def _prompt(state):
+        try:
+            now = datetime.now().astimezone()
+            volatile = agent._volatile_prompt_block(now)
+        except Exception:
+            volatile = ""  # 易变块失败不阻塞主流程，静态提示兜底
+        msgs = state["messages"] if isinstance(state, dict) else state.messages
+        if volatile:
+            return [
+                SystemMessage(content=agent._static_prompt),
+                SystemMessage(content=volatile),
+            ] + msgs
+        return [SystemMessage(content=agent._static_prompt)] + msgs
+
+    return _prompt
 
 
 class AgentInitMixin:
@@ -234,6 +271,9 @@ class AgentInitMixin:
 
     def _create_graph(self, model_override: str = "", provider_override: str = "", scene: str = ""):
         llm = self._build_llm(model_override, provider_override)
+        # P0-1：静态提示建图时求值一次并固化为字节稳定常量；日期/经验改由
+        # _make_volatile_prompt 的 prompt callable 在每次 LLM 调用边界现算注入。
+        self._static_prompt = self._build_system_prompt()
         # 包裹「首 token 空闲看门狗 + 仅重发 LLM 调用」的健壮层：
         # 模型卡住时快速失败并重试，不动已执行的工具，也不重跑整轮。
         llm = RetryableLLM(
@@ -273,7 +313,7 @@ class AgentInitMixin:
         return create_react_agent(
             llm,
             graph_tools,
-            prompt=self._build_system_prompt(),
+            prompt=_make_volatile_prompt(self),
             checkpointer=self.memory,
             pre_model_hook=pre_hook,
             post_model_hook=post_hook,
@@ -281,7 +321,9 @@ class AgentInitMixin:
 
 
     def _build_system_prompt(self) -> str:
-        now = datetime.now().astimezone()
+        # P0-1：这是「静态提示」——建图时求值一次、图存活期间字节不变，作为
+        # provider prefix cache 的锚点。日期块与学习经验（易变内容）已移出，
+        # 由 _make_volatile_prompt 的 prompt callable 在每次 LLM 调用时注入。
         # 动态修正系统提示中的工作区路径：用当前实际工作目录替换硬编码的
         # ~/agent_workspace（否则 LLM 始终认为工作区在固定目录，可能跑错目录）
         ws = self._current_workspace or self.config.workspace
@@ -291,8 +333,6 @@ class AgentInitMixin:
         prompt = (
             prompt_base
             + "\n\n"
-            + _dynamic_datetime_block(now)
-            + "\n"
             + "## 推理策略\n"
             + "- 复杂任务先分解为可验证的子任务，再列出执行计划（用 manage_todo 工具维护）。\n"
             # 「每步检查结果」已在 system.md 工作规范·任务执行第 3 条，此处不重复。
@@ -332,15 +372,25 @@ class AgentInitMixin:
         if skill_block:
             prompt += skill_block
 
-        # ── 注入长期记忆中积累的进化模式 ──
-        try:
-            patterns = self._load_learned_patterns()
-            if patterns:
-                prompt += "\n\n" + patterns
-        except Exception:
-            pass
-
         return prompt
+
+
+    def _volatile_prompt_block(self, now: datetime) -> str:
+        """易变提示块：每次 LLM 调用边界由 prompt callable 现算（P0-1）。
+
+        内容 = 日期时间块 + 学习经验/踩坑/Case。它们以前固化在 system prompt，
+        迫使图缓存键带 (today, mem_version)；现在每次调用现读现拼，图与静态
+        提示保持稳定，provider prefix cache 不会因记忆写入或跨天而失效。
+
+        ponytail: 每次 LLM 调用做一次记忆读（list_items 为内存缓存，微秒级）
+        + Case 扫描（同样内存缓存），远小于一次 LLM 调用本身的耗时；若未来
+        记忆量级暴涨，升级路径是加 5s TTL 的 memoize。
+        """
+        block = _dynamic_datetime_block(now)
+        patterns = self._load_learned_patterns()
+        if patterns:
+            block += "\n\n" + patterns
+        return block
 
 
     def _load_learned_patterns(self, prune: bool = True) -> str:

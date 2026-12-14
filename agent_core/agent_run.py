@@ -6,7 +6,6 @@ import os
 import re
 import socket
 import time
-from datetime import datetime
 from pathlib import Path
 from typing import Any, AsyncGenerator, Callable, Optional
 from urllib.parse import urlparse
@@ -436,29 +435,22 @@ class AgentRunMixin:
         把 A 用户的经验注入给 B 用户、并让实时干预静默失效（见 agent_init 注释）。
         - model_override / provider_override 给定时总是重新编译（按请求切换模型/provider），不缓存。
         - 否则按 (当前 user_id, scene) 取缓存；set_tools/set_workspace 时全量失效。
-        - 缓存键带日期（user_id, scene, today）：system prompt 固化了「当前日期」，
-          跨天后必须重建，否则模型一直认为「今天是昨天」。
-        - 缓存键带记忆版本号（today 后第 4 位）：system prompt 注入了从长期记忆
-          读取的经验/踩坑/Case，记忆写入（反思落盘、用户纠正等）会 bump 版本号，
-          版本变化时当天内也重建，让新经验立即生效而非隔天才注入。
+        - P0-1：缓存键不再带日期/记忆版本号。日期与学习经验已从 system prompt
+          移到 prompt callable 按次注入（见 agent_init._make_volatile_prompt），
+          图保持字节稳定——记忆写入、跨天都不再重建图，provider prefix cache
+          不失效；新经验在下一次 LLM 调用即生效，比旧的「重建图」更快。
         """
         if model_override or provider_override:
             return self._create_graph(model_override, provider_override, scene=scene)
-        today = datetime.now().astimezone().date().isoformat()
-        try:
-            from memory.local_memory import get_memory
-            mem_version = get_memory(self._user_id).version
-        except Exception:
-            mem_version = 0  # 记忆不可用时退化为仅按天缓存
-        key = (self._user_id, scene, today, mem_version)
+        key = (self._user_id, scene)
+        # 顺手清掉同用户/场景的旧键残留（P0-1 前的四元组键），避免缓存 dict 无限增长；
+        # 每次调用都扫（而非仅 miss 时），进程热升级后旧键才会被真正清掉
+        stale = [k for k in self._graphs
+                 if isinstance(k, tuple) and len(k) > 2 and k[:2] == (self._user_id, scene)]
+        for k in stale:
+            self._graphs.pop(k, None)
         g = self._graphs.get(key)
         if g is None:
-            # 顺手清掉同用户/场景的其他过期图（旧日期或旧记忆版本），避免缓存 dict 无限增长
-            stale = [k for k in self._graphs
-                     if len(k) == 4 and k[:2] == (self._user_id, scene)
-                     and (k[2] != today or k[3] != mem_version)]
-            for k in stale:
-                self._graphs.pop(k, None)
             g = self._create_graph(scene=scene)
             self._graphs[key] = g
         return g
