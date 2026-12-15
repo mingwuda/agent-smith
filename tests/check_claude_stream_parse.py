@@ -64,16 +64,23 @@ def main():
     evs2 = _feed(['{"type":"result","result":"boom","is_error":true,"session_id":"s"}'])
     assert evs2[0]["is_error"] is True and evs2[0]["text"] == "boom"
 
-    # 10. 命令构造：stream-json + verbose + skip-permissions；resume 追加
+    # 10. 命令构造：stream-json + verbose + dontAsk 结构化权限；resume 追加
     cmd = ca._build_cmd("hi", "", "m1")
     assert "--output-format" in cmd and "stream-json" in cmd
-    assert "--verbose" in cmd and "--dangerously-skip-permissions" in cmd
+    assert "--verbose" in cmd
+    # P0 安全边界：不再全局跳过权限检查（2026-12-14）
+    assert "--dangerously-skip-permissions" not in cmd
+    assert cmd[cmd.index("--permission-mode") + 1] == "dontAsk"
     assert ca._build_cmd("hi", "sid-9", "m1")[-2:] == ["--resume", "sid-9"]
 
     # 11. MCP 挂载：无配置时不出现在命令里；有配置时 --resume 仍在最后
     assert "--mcp-config" not in cmd, "无 MCP 配置时不应挂载"
     # 11b. 技能桥接：仓库根有 .claude-plugin 时挂 --plugin-dir（在 --resume 之前）
     if ca._PLUGIN_DIR:
+        # --plugin-dir 指向仓库根会把宿主工作目录整个挂成插件树，dontAsk 下仓库内
+        # 的 Edit/Write/Bash 重定向全被拒（2026-12-15 实测）。必须是镜像目录。
+        assert os.path.realpath(ca._PLUGIN_DIR) != os.path.realpath(ca._REPO_ROOT), \
+            "--plugin-dir 不得指向仓库根（仓库内写操作会被 dontAsk 拒绝）"
         assert "--plugin-dir" in cmd and "--resume" not in cmd
         assert ca._build_cmd("hi", "sid-9", "m1")[-2:] == ["--resume", "sid-9"], \
             "--plugin-dir 不得挤掉 --resume 的末位"

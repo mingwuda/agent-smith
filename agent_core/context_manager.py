@@ -35,6 +35,7 @@ RECENT_BUDGET_RATIO = 0.5        # P1：最近轮 verbatim 预算 = 阈值的 50
 MEDIUM_BUDGET_RATIO = 0.3        # P2：中段摘要预算 = 阈值的 30%（超出部分归入 old 段）
 RECENT_MAX_MESSAGES = 24         # 最近轮 verbatim 上限（约等于「最近 8-12 轮」）
 SUMMARY_MAX_CHARS = 6000         # 摘要文本安全上限（分层后实际远小于此）
+HARD_MESSAGE_LIMIT = 50          # 消息条数硬上限：token 未超阈值但条数过多时也要压缩
 
 
 def _global_compaction_ratio() -> float:
@@ -486,7 +487,12 @@ def compact_messages_report(messages: list[BaseMessage], model: str, configured_
     dialogue = [m for m in messages if not isinstance(m, SystemMessage)]
     threshold = compaction_threshold_tokens(model, configured_window)
     before_tok = estimate_messages_tokens(messages, model)
-    if before_tok < threshold:
+    # P1 修复（2026-12-14）：调用方在「消息数 > HARD_MESSAGE_LIMIT」时也会要求压缩，
+    # 但此处曾只按 token 判阈值并直接早退，导致日志出现「压缩 71 -> 71」空转——
+    # 压缩一场空，上下文永远停在高位并逐轮叠加（越压越大 → 单轮输出暴涨）。
+    # 现在让条数硬上限也真正进入压缩流程，与调用方口径一致。
+    over_hard_limit = len(messages) > HARD_MESSAGE_LIMIT
+    if before_tok < threshold and not over_hard_limit:
         return messages, None
 
     groups = _group_messages(dialogue)

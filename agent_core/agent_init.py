@@ -215,6 +215,11 @@ class AgentInitMixin:
         pid, model, api_key, base_url, is_anthropic = self._resolve_provider_config(
             model_override, provider_override
         )
+        # P2 修复（2026-12-14）：单轮输出上限。ChatOpenAI 的 max_tokens 默认是 None（无上限），
+        # 实测长上下文下模型会「无限输出」（单轮 6204 tok / chunk 破万、单轮 300s+），
+        # 且 400 秒看门狗看不到空闲永不触发，用户侧表现为「卡住」。
+        # 这里显式下发上限，由上游 finish_reason=length 正常收尾（不会丢数据，只是截断点更早）。
+        max_out = int(getattr(self.config, "llm_max_output_tokens", 0) or 0)
         kwargs = {
             "model": model,
             "api_key": api_key,
@@ -222,20 +227,25 @@ class AgentInitMixin:
             "max_retries": self.config.api_max_retries,
             "timeout": self.config.api_timeout_seconds,
         }
+        if max_out > 0:
+            kwargs["max_tokens"] = max_out
         if base_url:
             kwargs["base_url"] = base_url
             host = urlparse(base_url).hostname
             if host:
                 configure_host_resolution(host, self.config.api_host_ips)
         if is_anthropic:
-            return ChatAnthropic(
-                model=model,
-                api_key=api_key,
-                base_url=base_url or None,
-                temperature=kwargs["temperature"],
-                max_retries=kwargs["max_retries"],
-                timeout=kwargs["timeout"],
-            )
+            anthropic_kwargs = {
+                "model": model,
+                "api_key": api_key,
+                "base_url": base_url or None,
+                "temperature": kwargs["temperature"],
+                "max_retries": kwargs["max_retries"],
+                "timeout": kwargs["timeout"],
+            }
+            if max_out > 0:
+                anthropic_kwargs["max_tokens"] = max_out
+            return ChatAnthropic(**anthropic_kwargs)
         return ChatOpenAI(**kwargs)
 
 

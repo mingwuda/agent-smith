@@ -22,6 +22,7 @@ from langgraph.checkpoint.memory import MemorySaver
 
 from config import AgentConfig
 from context_manager import (
+    HARD_MESSAGE_LIMIT,
     checkpoint_replacement,
     compact_messages,
     compaction_threshold_tokens,
@@ -1298,7 +1299,10 @@ def _ensure_no_image_for_non_vision(messages: list, config: AgentConfig, provide
 
 
 def compact_history_messages(messages: list, config: AgentConfig, memory=None) -> list:
-    if should_compact(messages, config.model, config.context_window_tokens):
+    # 与 agent_run 的硬上限口径一致：token 超阈值 或 条数超过硬上限都压缩，
+    # 否则这条兜底路径会跟主路径给出不一致的历史长度（P1 修复）。
+    if (should_compact(messages, config.model, config.context_window_tokens)
+            or len(messages) > HARD_MESSAGE_LIMIT):
         return compact_messages(messages, config.model, config.context_window_tokens, memory,
                                 use_jev_compaction=getattr(config, "jev_compaction_enabled", False))
     return messages

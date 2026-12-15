@@ -113,6 +113,9 @@ class AgentConfig:
     llm_rate_limit_max_retries: int = 3
     api_host_ips: str = ""
     context_window_tokens: int = 0
+    # 单轮模型输出 token 上限（0 = 不限，沿用各 SDK 默认）。实测长上下文下模型会无限输出，
+    # 单轮 chunk 破万、耗时 300s+，而超时看门狗因「一直有数据」永不触发，用户侧表现为卡死。
+    llm_max_output_tokens: int = 8192
     # 全局压缩触发阈值比例（占上下文窗口比例）。0 = 自动（回落 context_manager.COMPACTION_RATIO 或 per-model 策略）。
     # per-model 策略（context_manager.MODEL_COMPACTION_POLICIES）优先于该全局值。
     compaction_ratio: float = 0.0
@@ -197,6 +200,7 @@ class AgentConfig:
             "AGENT_LLM_RATE_LIMIT_MAX_RETRIES": ("llm_rate_limit_max_retries", int),
             "AGENT_API_HOST_IPS": ("api_host_ips", str),
             "AGENT_CONTEXT_WINDOW_TOKENS": ("context_window_tokens", int),
+            "AGENT_LLM_MAX_OUTPUT_TOKENS": ("llm_max_output_tokens", int),
             "AGENT_COMPACTION_RATIO": ("compaction_ratio", float),
             "TAVILY_SEARCH_ENABLED": ("tavily_search_enabled", _env_bool),
             "TAVILY_API_KEY": ("tavily_api_key", str),
@@ -440,6 +444,7 @@ class AgentConfig:
             "llm_rate_limit_max_retries": self.llm_rate_limit_max_retries,
             "api_host_ips": self.api_host_ips,
             "context_window_tokens": self.context_window_tokens,
+            "llm_max_output_tokens": self.llm_max_output_tokens,
             "compaction_ratio": self.compaction_ratio,
             "claude_thinking_budget": self.claude_thinking_budget,
             "claude_effort_level": self.claude_effort_level,
@@ -511,6 +516,7 @@ class AgentConfig:
             "llm_rate_limit_max_retries": self.llm_rate_limit_max_retries,
             "api_host_ips": self.api_host_ips,
             "context_window_tokens": self.context_window_tokens,
+            "llm_max_output_tokens": self.llm_max_output_tokens,
             "compaction_ratio": self.compaction_ratio,
             "claude_thinking_budget": self.claude_thinking_budget,
             "claude_effort_level": self.claude_effort_level,

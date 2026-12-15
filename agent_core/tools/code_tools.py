@@ -67,16 +67,24 @@ def _extract_write_targets(code: str) -> list[str]:
         if isinstance(n, _ast.Call):
             f = n.func
             fname = f.id if isinstance(f, _ast.Name) else (f.attr if isinstance(f, _ast.Attribute) else "")
-            if fname == "open" and n.args:
-                mode = None
-                if len(n.args) >= 2 and isinstance(n.args[1], _ast.Constant) and isinstance(n.args[1].value, str):
-                    mode = n.args[1].value
+            if fname == "open":
+                # 两种形态：内建 open(path, mode) 与 Path 实例的 p.open(mode)。
+                # 后者路径在 func.value、mode 在 args[0]；此前按内建形态解析，
+                # 结果 p.open("w") 被整条漏掉（mode 被误当成路径，docstring 名不副实）。
+                if isinstance(f, _ast.Attribute):
+                    path_node = f.value
+                    mode_arg = n.args[0] if n.args else None
                 else:
-                    for kw in n.keywords:
-                        if kw.arg == "mode" and isinstance(kw.value, _ast.Constant) and isinstance(kw.value.value, str):
-                            mode = kw.value.value
-                if mode and any(m in mode for m in _WRITE_MODES):
-                    p = _lit(n.args[0])
+                    path_node = n.args[0] if n.args else None
+                    mode_arg = n.args[1] if len(n.args) > 1 else None
+                mode = None
+                if isinstance(mode_arg, _ast.Constant) and isinstance(mode_arg.value, str):
+                    mode = mode_arg.value
+                for kw in n.keywords:
+                    if kw.arg == "mode" and isinstance(kw.value, _ast.Constant) and isinstance(kw.value.value, str):
+                        mode = kw.value.value
+                if mode and path_node is not None and any(m in mode for m in _WRITE_MODES):
+                    p = _lit(path_node)
                     if p:
                         targets.append(p)
             elif fname in ("write_text", "write_bytes"):
@@ -88,7 +96,13 @@ def _extract_write_targets(code: str) -> list[str]:
                 p = _lit(n.args[1])
                 if p:
                     targets.append(p)
-            elif fname in ("replace", "rename", "makedirs", "mkdir") and n.args:
+            elif fname in ("replace", "rename") and len(n.args) >= 2:
+                # os.replace/rename(src, dst)：目标是第二个参数，此前取 args[0]
+                # 只检查了源路径，重命名到工作区外不会被拦。
+                p = _lit(n.args[1])
+                if p:
+                    targets.append(p)
+            elif fname in ("makedirs", "mkdir") and n.args:
                 p = _lit(n.args[0])
                 if p:
                     targets.append(p)
@@ -100,7 +114,9 @@ def _check_python_write_permissions(code: str) -> Optional[str]:
     ws = resolve_workspace()
     for raw in _extract_write_targets(code):
         p = Path(raw)
-        target = p if p.is_absolute() else ws / p
+        # Windows 下 "C:/x" 的 is_absolute() 为 True，但盘符相对路径（"C:x"）为
+        # False 且有 anchor；只看 is_absolute() 会把它拼到工作区下造成误放行。
+        target = p if (p.is_absolute() or p.anchor) else (ws / p if ws else p)
         denial = check_write_permission(target)
         if denial:
             return (

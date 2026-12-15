@@ -39,13 +39,41 @@ CLAUDE_STREAM_LIMIT = int(os.getenv("CLAUDE_AGENT_STREAM_LIMIT", str(16 * 1024 *
 # 每轮重发，token 成本线性膨胀），改为每轮全新会话 + 只注入最近 N 条摘要。
 HISTORY_LIMIT = int(os.getenv("CLAUDE_AGENT_HISTORY_LIMIT", "10"))
 
-# claude 桥接：仓库根自带 .claude-plugin/plugin.json + skills/，--plugin-dir 指向
-# 仓库根即可把 desktop-agent 自己的 19 个技能以 desktop-agent-skills: 前缀挂进
-# claude 会话，与 claude 自带/全局技能共存不冲突（2026-12-07 实测 19/19 注册）。
-# 注意：SKILL.md 必须带 YAML frontmatter（name/description），缺了会被插件加载器
-# 静默丢弃。打包成单文件等无仓库布局的场景自动降级为不挂载。
+# claude 桥接：desktop-agent 的 19 个技能以 desktop-agent-skills: 前缀挂进 claude
+# 会话（2026-12-07 实测 19/19 注册）。SKILL.md 必须带 YAML frontmatter
+# （name/description），缺了会被插件加载器静默丢弃；无仓库布局（打包单文件）时
+# 自动降级为不挂载。
+#
+# 不能把 --plugin-dir 直接指向仓库根（2026-12-15 实测回归）：claude 把插件树里的
+# 文件一律当「须用户批准才能改」，而 dontAsk 把 ask 升级成无提示拒绝——于是
+# Edit/Write/Bash 重定向改仓库内任何文件全被拒（实测连 Edit(//repo/**) allow 规则
+# 也不生效），在仓库里开发只能靠临时脚本打补丁。改挂只含 plugin.json 的镜像目录，
+# skills 用符号链接引回仓库，插件树里就不再包含工作文件。
+# ponytail: 镜像用符号链接；若插件加载器哪天拒绝符号链接下的技能，升级路径是
+#   把 skills 复制进镜像并随仓库版本更新。
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_PLUGIN_DIR = os.path.isdir(os.path.join(_REPO_ROOT, ".claude-plugin")) and _REPO_ROOT or ""
+_PLUGIN_MIRROR = os.path.join(os.path.expanduser("~"), ".desktop_agent", "claude-plugin")
+
+
+def _plugin_dir() -> str:
+    """仓库有 .claude-plugin 时返回技能插件镜像目录，否则空串（不挂载）。"""
+    src = os.path.join(_REPO_ROOT, ".claude-plugin", "plugin.json")
+    if not os.path.isfile(src):
+        return ""
+    try:
+        cfg_dir = os.path.join(_PLUGIN_MIRROR, ".claude-plugin")
+        os.makedirs(cfg_dir, exist_ok=True)
+        shutil.copyfile(src, os.path.join(cfg_dir, "plugin.json"))
+        link = os.path.join(_PLUGIN_MIRROR, "skills")
+        if not (os.path.islink(link) or os.path.exists(link)):
+            os.symlink(os.path.join(_REPO_ROOT, "skills"), link)
+        return _PLUGIN_MIRROR
+    except OSError as exc:
+        logger.warning("[claude] 技能插件镜像不可用，本次不挂载: %s", exc)
+        return ""
+
+
+_PLUGIN_DIR = _plugin_dir()
 
 
 def available() -> bool:
@@ -78,6 +106,15 @@ def _claude_tuning_env(env: dict) -> dict:
         env["CLAUDE_CODE_EFFORT_LEVEL"] = effort
     else:
         env.pop("CLAUDE_CODE_EFFORT_LEVEL", None)
+    # P2 单轮输出上限（2026-12-14）：claude 通道此前完全没有上限，长上下文下模型
+    # 单轮输出失控（实测 chunk 10258 / 310s，且上游一直在发数据导致空闲看门狗永不触发）。
+    # CLI 2.1.337 二进制中确认存在 CLAUDE_CODE_MAX_OUTPUT_TOKENS 支持，与 langchain
+    # 通道共用同一个配置项，两个通道口径一致。
+    max_out = int(getattr(cfg, "llm_max_output_tokens", 0) or 0)
+    if max_out > 0:
+        env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = str(max_out)
+    else:
+        env.pop("CLAUDE_CODE_MAX_OUTPUT_TOKENS", None)
     return env
 
 
@@ -130,26 +167,34 @@ def _env(workdir: str, base_url: str = "", api_key: str = "", model: str = "") -
 # 此前 _build_cmd 用 --dangerously-skip-permissions 全局跳过权限检查，
 # Claude 子代理可以无提示写任意文件/执行任意命令——与主 agent 的
 # file_tools 授权体系完全脱节。
-# 实测（claude 2.1.337 + glm-4.7 网关）验证的替代方案：
-#   --permission-mode dontAsk + settings.permissions.deny
-#   → Write/Edit/Bash 写入类命令全部被拒（无提示直接拒绝，批处理不空转），
-#     Read/Glob/纯 echo 等只读操作正常放行。
-# 分级策略：
-#   - deny 硬禁：Write/Edit 工具、破坏性 Bash（rm/dd/mkfs 等）、WebFetch
-#   - 其余 Bash 命令（含写文件重定向）走 dontAsk 的「无提示即拒」——
-#     比 skip-permissions 严格，比 manual 宽松（不会卡批处理）。
-# 若未来需要「Claude 可写工作区文件」，把 Write/Edit 从 deny 移到 allow
-# 并加路径限定（如 Write(/root/agent_workspace/**)）即可，无需改代码。
+#
+# 2026-12-14 回归修复：上一版把 Write/Edit/NotebookEdit 也放进 deny，并配合
+# --permission-mode dontAsk，导致 **所有写操作被静默拒绝**——会话退化为纯只读
+# （实测用户反馈：「阻塞：当前会话是只读模式」，touch/printf>/cp/sed -i/python3
+# 全部被自动拒绝）。而 deny 规则优先级高于 --allowedTools：实测同一命令下
+# settings 里留着 "Write" 时，即便加 --allowedTools Write 仍 BLOCKED；
+# 去掉后立即 DONE 并真实落盘。故 Write/Edit 必须移出 deny，改由 allow 放行。
+#
+# 分级策略（与主 agent shell_tools._HIGH_RISK_PATTERNS 对齐）：
+#   - deny 硬禁：仅破坏性/不可逆操作（rm/dd/mkfs/关机/权限变更/强推/重置）+ 高危工具
+#   - allow 放行：Read/Write/Edit/Glob/Grep 等常规开发操作（claude 作为编码子代理
+#     的正当能力，不应被阉割）
+# ponytail: 这里不做路径级白名单——claude CLI 的 Write(...) 规则只按路径前缀匹配，
+#   而主 agent 的工作区授权由 file_tools 的 __PERMISSION_NEEDED__ 流程负责；
+#   若在此再叠一层路径判定，两套授权语义会打架，升级路径见 file_tools 统一入口。
 _PERMISSION_DENY_RULES = [
-    "Write",
-    "Edit",
-    "NotebookEdit",
-    # 破坏性 shell 命令（与主 agent shell_tools._HIGH_RISK_PATTERNS 对齐的子集）
+    # 破坏性/不可逆 shell 命令（与主 agent shell_tools._HIGH_RISK_PATTERNS 对齐的子集）
     "Bash(rm:*)", "Bash(rmdir:*)", "Bash(dd:*)", "Bash(mkfs:*)",
     "Bash(shutdown:*)", "Bash(reboot:*)", "Bash(halt:*)", "Bash(poweroff:*)",
     "Bash(chmod:*)", "Bash(chown:*)", "Bash(git push:*)",
     "Bash(git reset:*)", "Bash(git clean:*)",
-    "WebFetch", "WebSearch",
+]
+
+# 显式放行的工具（不写进 allow 时，dontAsk 模式下会被无提示拒绝 → 只读退化）。
+_PERMISSION_ALLOW_RULES = [
+    "Read", "Write", "Edit", "NotebookEdit",
+    "Glob", "Grep", "WebFetch", "WebSearch",
+    "Bash",  # 常规 shell；破坏性命令已被上面的 deny 规则先拦下
 ]
 
 
@@ -178,7 +223,10 @@ def _runtime_settings(base_url: str = "", api_key: str = "", model: str = "") ->
         env["ANTHROPIC_API_KEY"] = api_key or SHIM_TOKEN
     return {
         "env": env,
-        "permissions": {"deny": list(_PERMISSION_DENY_RULES)},
+        "permissions": {
+            "deny": list(_PERMISSION_DENY_RULES),
+            "allow": list(_PERMISSION_ALLOW_RULES),
+        },
     }
 
 
@@ -373,11 +421,12 @@ def _build_cmd(message: str, session_id: str, model: str, workdir: str = "",
     """
     cmd = ["claude", "-p", message,
            "--output-format", "stream-json", "--verbose",
-           # P0 安全边界：不再全局跳过权限检查。dontAsk 模式下，命中
-           # settings.permissions.deny 的操作（Write/Edit/破坏性 Bash）无提示
-           # 直接拒绝，批处理不会空转等确认；只读操作正常放行。
-           # 实测 2.1.337：deny 规则生效、Read/echo 放行、批处理不卡。
+           # dontAsk 模式：命中 settings.permissions.deny 的破坏性操作无提示直接拒绝
+           # （批处理不会空转等确认）；其余工具由 allow 白名单放行。
+           # 注意：deny 优先级高于 --allowedTools，故写类工具必须从 deny 移出并加入 allow，
+           # 否则整条链路退化为纯只读（2026-12-14 回归）。
            "--permission-mode", "dontAsk",
+           "--allowedTools", *_PERMISSION_ALLOW_RULES,
            "--settings", _settings_file(base_url, api_key, model),
            "--model", model or DEFAULT_MODEL]
     cmd += _mcp_flags(workdir)

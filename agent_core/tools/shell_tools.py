@@ -380,30 +380,150 @@ def _is_command_approved(uid: str, command: str) -> bool:
 # 可以静默绕过 file_tools 的授权体系。这里静态提取命令中的写目标路径，
 # 交给统一的 check_write_permission 判定；命中未授权路径 → 返回
 # __PERMISSION_NEEDED__，与 write_file/edit_file 同一条授权流。
-# ponytail: 声明式检查的天花板——正则只覆盖常见写形态（重定向/tee/cp/mv/
-# dd/tee/sed -i/ln -sf），变量拼接、base64 混淆、间接执行拦不住；
+#
+# 解析改为「按命令段」：先用 shlex 切成 token（保留 > >> | ; && 等符号），
+# 再按控制符分段，每段按命令语义取写目标——
+#   重定向 >/>>/>|/&> 后的路径、tee/mkdir/touch 的全部非 flag 参数、
+#   cp/mv/install/ln/rsync 的最后一个非 flag 参数（-t/--target-directory 例外）、
+#   dd 的 of=、sed 仅在 -i/--in-place 时把脚本参数之后的文件当目标。
+# 旧版整条命令跑一个正则，`cp -r backup /etc/evil` 会把源 `backup` 当目标、
+# 真正的目的地漏检（带 flag 的 cp/mv/rsync 全部中招）。
+# ponytail: 声明式检查的天花板——变量拼接、base64 混淆、间接执行拦不住；
+# shlex 解析失败（不闭合引号）时回退旧正则，只保底常见形态。
 # 升级路径：OS 沙箱（bwrap/容器）或 strace 级监控。
 _SHELL_WRITE_TARGET_RE = re.compile(
     r"""
-    (?:>>?\s*|tee\s+(?:-a\s+)?|cp\s+\S+\s+|mv\s+\S+\s+|dd\s+[^|;]*\bof=|   # 重定向/tee/cp/mv/dd
-       ln\s+-[a-zA-Z]*f[a-zA-Z]*\s+\S+\s+|rsync\s+\S+\s+)                 # ln -sf / rsync
+    (?:>>?\s*|tee\s+(?:-a\s+)?|cp\s+\S+\s+|mv\s+\S+\s+|dd\s+[^|;]*\bof=|   # 旧版兜底
+       ln\s+-[a-zA-Z]*f[a-zA-Z]*\s+\S+\s+|rsync\s+\S+\s+)
     (?P<target>[^\s;&|><]+)
     """,
     re.VERBOSE,
 )
 
+_REDIRECT_OPS = {">", ">>", ">|", "&>", "&>>", ">&"}
+_SEGMENT_OPS = {";", "&&", "||", "|", "&", "(", ")"}
+_WRAPPER_CMDS = {"env", "command", "exec", "nohup", "time", "nice", "stdbuf", "xargs"}
+# 写目标是「全部非 flag 参数」的命令
+_WRITE_ALL_ARGS = {"tee", "mkdir", "touch", "truncate"}
+# 写目标是「最后一个非 flag 参数」的命令（cp a b c dir → 目标 dir）
+_WRITE_LAST_ARG = {"cp", "mv", "install", "ln", "rsync"}
+
+
+def _shell_tokenize(command: str) -> list[str]:
+    lex = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    return list(lex)
+
+
+def _split_command_segments(tokens: list[str]) -> list[list[str]]:
+    segments, cur = [], []
+    for t in tokens:
+        if t in _SEGMENT_OPS:
+            if cur:
+                segments.append(cur)
+            cur = []
+        else:
+            cur.append(t)
+    if cur:
+        segments.append(cur)
+    return segments
+
+
+def _non_flag_args(args: list[str], skip_after: set = frozenset()) -> list[str]:
+    """取非 flag 参数。skip_after 里的选项带独立值（如 sed -e 'script'），其值也跳过；
+    其余 flag 一律单独丢弃，无法穷举的带值长选项（--exclude x）会多留一个值，
+    最多造成一次误判（值不像路径时由 is_absolute/anchor 兜底），不会漏检真目标。"""
+    out, i = [], 0
+    while i < len(args):
+        a = args[i]
+        if a.startswith("-"):
+            if a in skip_after:
+                i += 2
+                continue
+            i += 1
+            continue
+        out.append(a)
+        i += 1
+    return out
+
+
+def _segment_write_targets(seg: list[str]) -> list[str]:
+    targets: list[str] = []
+
+    # 1) 重定向目标：> / >> / >| / &> / &>> / >& 后的下一个 token
+    for i, tok in enumerate(seg):
+        if tok in _REDIRECT_OPS and i + 1 < len(seg):
+            nxt = seg[i + 1]
+            if nxt in _REDIRECT_OPS or (tok == ">&" and nxt.isdigit()):
+                continue  # 2>&1 这类 fd 复制，不是文件
+            targets.append(nxt)
+
+    # 2) 命令语义：跳过 VAR=x / 包装命令后的第一个词即命令名
+    idx = 0
+    while idx < len(seg) and (("=" in seg[idx] and not seg[idx].startswith("-"))
+                             or seg[idx] in _WRAPPER_CMDS):
+        idx += 1
+    if idx >= len(seg):
+        return targets
+    cmd = os.path.basename(seg[idx]).lower()
+    args = seg[idx + 1:]
+
+    if cmd in ("sh", "bash", "zsh", "dash"):
+        # sh -c '...'：把内层命令串再解析一遍（递归深度=引号层数，有限）
+        for i, a in enumerate(args[:-1]):
+            if a in ("-c", "-lc", "-ic"):
+                targets.extend(_extract_shell_write_targets(args[i + 1]))
+                break
+        return targets
+    if cmd == "dd":
+        for a in args:
+            if a.startswith("of=") and len(a) > 3:
+                targets.append(a[3:])
+        return targets
+    if cmd == "sed":
+        in_place = any(a.startswith("-i") or a == "--in-place" for a in args)
+        if not in_place:
+            return targets
+        script_via_flag = any(a in ("-e", "--expression", "-f", "--file") for a in args)
+        rest = _non_flag_args(args, skip_after={"-e", "--expression", "-f", "--file"})
+        files = rest if script_via_flag else rest[1:]  # 无 -e/-f 时第一个非 flag 是脚本
+        targets.extend(files)
+        return targets
+    if cmd in _WRITE_ALL_ARGS:
+        targets.extend(_non_flag_args(args))
+        return targets
+    if cmd in _WRITE_LAST_ARG:
+        # -t DIR / --target-directory[=]DIR：目标目录在选项里而非末位
+        tdir = None
+        for i, a in enumerate(args):
+            if a in ("-t", "--target-directory") and i + 1 < len(args):
+                tdir = args[i + 1]
+            elif a.startswith("--target-directory="):
+                tdir = a.split("=", 1)[1]
+        if tdir:
+            targets.append(tdir)
+            return targets
+        rest = _non_flag_args(args, skip_after={"-m", "-o", "-g", "-S", "--suffix", "-e", "--exclude"})
+        if len(rest) >= 2:
+            targets.append(rest[-1])
+        return targets
+    return targets
+
 
 def _extract_shell_write_targets(command: str) -> list[str]:
-    """从 shell 命令静态提取疑似写目标路径（去引号、去 dd 的 of= 前缀）。"""
+    """从 shell 命令静态提取疑似写目标路径（按命令段解析，失败时回退旧正则）。"""
+    try:
+        raw = [t for seg in _split_command_segments(_shell_tokenize(command))
+               for t in _segment_write_targets(seg)]
+    except ValueError:  # 不闭合引号等，无法可靠分词 → 回退旧正则
+        raw = [m.group("target") for m in _SHELL_WRITE_TARGET_RE.finditer(command)]
     targets: list[str] = []
-    for m in _SHELL_WRITE_TARGET_RE.finditer(command):
-        t = m.group("target").strip("'\"")
+    for t in raw:
+        t = t.strip("'\"")
         if t.startswith("of="):
             t = t[3:]
-        # 跳过明显不是路径的（纯 flag、/dev/null 这类黑洞设备放行）
-        if not t or t.startswith("-") or t == "/dev/null":
-            continue
-        targets.append(t)
+        if t and t != "/dev/null":
+            targets.append(t)
     return targets
 
 
@@ -413,7 +533,9 @@ def _check_shell_write_permissions(command: str) -> Optional[str]:
     ws = _rws()
     for raw in _extract_shell_write_targets(command):
         p = Path(raw)
-        target = p if p.is_absolute() else (ws / p) if ws else p
+        # Windows 盘符相对路径（"C:x"）is_absolute() 为 False 但有 anchor，
+        # 只看 is_absolute() 会把它拼进工作区造成误放行。
+        target = p if (p.is_absolute() or p.anchor) else (ws / p if ws else p)
         denial = check_write_permission(target)
         if denial:
             return (

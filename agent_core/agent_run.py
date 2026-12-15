@@ -19,6 +19,7 @@ from langgraph.checkpoint.memory import MemorySaver
 
 from config import AgentConfig
 from context_manager import (
+    HARD_MESSAGE_LIMIT,
     checkpoint_replacement,
     compact_messages_report,
     compaction_threshold_tokens,
@@ -238,10 +239,10 @@ class AgentRunMixin:
         messages = list(values.get("messages") or [])
         if not messages:
             return None
-        # 硬上限：消息数超过 50 时强制压缩，避免长会话无限制膨胀
+        # 硬上限：消息数超过 HARD_MESSAGE_LIMIT 时强制压缩，避免长会话无限制膨胀
         if not should_compact(messages, self.config.model, self.config.context_window_tokens):
-            if len(messages) > 50:
-                logger.info("[压缩] 消息数=%d 超过硬上限 50，强制压缩", len(messages))
+            if len(messages) > HARD_MESSAGE_LIMIT:
+                logger.info("[压缩] 消息数=%d 超过硬上限 %d，强制压缩", len(messages), HARD_MESSAGE_LIMIT)
             else:
                 return None
         compacted, report = compact_messages_report(
@@ -309,9 +310,9 @@ class AgentRunMixin:
         head, tail = _split_inflight_tail(messages)
         if not head:
             return None
-        # 硬上限同 LLM 前压缩：token 超阈值 或 消息数 > 50 才真正压缩
+        # 硬上限同 LLM 前压缩：token 超阈值 或 消息数 > HARD_MESSAGE_LIMIT 才真正压缩
         if not should_compact(head, self.config.model, self.config.context_window_tokens):
-            if len(head) <= 50:
+            if len(head) <= HARD_MESSAGE_LIMIT:
                 return None
         compacted, report = compact_messages_report(
             head, self.config.model, self.config.context_window_tokens,

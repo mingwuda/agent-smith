@@ -63,14 +63,25 @@ open("/etc/c.txt", mode="w+")
     assert "/etc/read_only.txt" not in targets
 
 
+def test_python_extract_covers_callsite_forms():
+    """评审漏检的三种形态：Path.open("w")、os.rename/os.replace 的目标参数。"""
+    code = '''
+from pathlib import Path
+import os
+Path("/etc/path_open.txt").open("w").write("x")
+os.rename("src.txt", "/etc/renamed.txt")
+os.replace("src2.txt", "/etc/replaced.txt")
+import shutil
+shutil.copy("a", "/etc/copied.txt")
+'''
+    targets = code_tools._extract_write_targets(code)
+    for want in ("/etc/path_open.txt", "/etc/renamed.txt",
+                 "/etc/replaced.txt", "/etc/copied.txt"):
+        assert want in targets, f"漏检写目标: {want}"
+    assert "src.txt" not in targets and "src2.txt" not in targets, "源路径不应算写目标"
+
+
 def test_python_blocks_outside_write(ws):
-    out = code_tools.run_python.fn.__wrapped__ if hasattr(code_tools.run_python, "fn") else None
-    # langchain @tool: 直接调 coroutine
-    import asyncio
-    result = asyncio.get_event_loop().run_until_complete(
-        code_tools.run_python.ainvoke({"code": 'open("/etc/pwned.txt","w").write("x")'})
-    ) if False else None
-    # 用 asyncio.run 更稳
     import asyncio as _aio
     result = _aio.run(code_tools.run_python.ainvoke(
         {"code": 'open("/etc/pwned.txt","w").write("x")'}))
@@ -100,12 +111,41 @@ def test_shell_extract_write_targets():
     assert "/dev/null" not in targets
 
 
+def test_shell_extract_command_semantics():
+    """评审必修项：旧正则把 cp 的源当目标、漏掉带 flag 的目的地，sed -i 无分支。"""
+    cases = {
+        "cp -r backup /etc/evil": ["/etc/evil"],
+        "cp -t /etc/dir a b": ["/etc/dir"],
+        "ln -sf src /etc/link": ["/etc/link"],
+        "rsync -av src/ /etc/dst/": ["/etc/dst/"],
+        "sed -i 's/a/b/' f1.txt /etc/f2.txt": ["f1.txt", "/etc/f2.txt"],
+        "sed -n 's/a/b/p' /etc/readonly.txt": [],
+        "bash -c 'echo pwn > /etc/nested.txt'": ["/etc/nested.txt"],
+        "echo x 2>&1 >/etc/order.txt": ["/etc/order.txt"],
+        "mkdir -p /etc/newdir": ["/etc/newdir"],
+        # 不闭合引号 → shlex 失败，回退旧正则仍要兜住
+        "echo 'unclosed > /etc/x": ["/etc/x"],
+    }
+    for cmd, want in cases.items():
+        assert shell_tools._extract_shell_write_targets(cmd) == want, f"解析不符: {cmd}"
+
+
 def test_shell_blocks_outside_write(ws):
     import asyncio as _aio
     result = _aio.run(shell_tools.run_shell.ainvoke(
         {"command": "echo pwned > /etc/shell_pwned.txt"}))
     assert result.startswith("__PERMISSION_NEEDED__")
     assert not Path("/etc/shell_pwned.txt").exists()
+
+
+def test_shell_blocks_cp_flag_bypass(ws):
+    """评审必修项的端到端回归：cp 带 flag 时旧实现把源当目标，目的地被放行。"""
+    import asyncio as _aio
+    (ws / "backup").mkdir()
+    result = _aio.run(shell_tools.run_shell.ainvoke(
+        {"command": "cp -r backup /etc/evil"}))
+    assert result.startswith("__PERMISSION_NEEDED__")
+    assert not Path("/etc/evil").exists()
 
 
 def test_shell_allows_inside_write(ws):
@@ -127,11 +167,20 @@ def test_shell_allows_readonly_outside(ws):
 # ── Claude 链路结构化权限 ─────────────────────────────────────
 
 def test_claude_settings_contain_deny_rules():
+    """deny 只装破坏性操作；写类工具必须走 allow 放行。
+
+    2026-12-14 修正：旧版断言要求 "Write"/"Edit" 出现在 deny 里，那正是导致
+    claude 会话整体退化为纯只读的根因（deny 优先级高于 --allowedTools，
+    实测 deny 里留着 Write 时即使加 --allowedTools Write 仍被 BLOCKED）。
+    详细回归见 tests/test_claude_permissions.py。
+    """
     import claude_agent
     settings = claude_agent._runtime_settings("", "", "")
     deny = settings["permissions"]["deny"]
-    assert "Write" in deny and "Edit" in deny
-    assert any(r.startswith("Bash(rm") for r in deny)
+    allow = settings["permissions"]["allow"]
+    assert any(r.startswith("Bash(rm") for r in deny), "破坏性命令未被拦截"
+    assert "Write" not in deny and "Edit" not in deny, "写类工具进 deny 会导致只读退化"
+    assert "Write" in allow and "Edit" in allow, "写类工具未被 allow 放行"
 
 
 def test_claude_cmd_uses_dont_ask():

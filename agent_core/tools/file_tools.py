@@ -133,40 +133,14 @@ PERMISSION_PREFIX = "__PERMISSION_NEEDED__"  # 前端据此识别"需要授权"
 def check_write_permission(target: Path) -> Optional[str]:
     """统一写权限策略：返回 None=允许写；返回 str=拒绝原因（含 __PERMISSION_NEEDED__ 前缀）。
 
-    判定顺序与 _resolve 一致：工作区内 → 允许；skills/samples 白名单 → 允许；
-    用户已授权前缀 → 允许；否则拒绝。
+    策略只留一份：直接复用 _resolve，不重写判定顺序。目标已解析成绝对路径，
+    故以绝对路径字符串传入（相对路径会被 _resolve 拼到工作区下，语义不同）。
     """
-    _ws = _workspace_ctx.get()
-    workspace = (_ws or Path.home() / "agent_workspace").expanduser().resolve()
-    t = target.expanduser().resolve()
     try:
-        t.relative_to(workspace)
-        return None
-    except ValueError:
-        pass
-    # 与 _resolve 相同的内置白名单
-    allowed_prefixes = []
-    if _ws:
-        project_root = _ws.parent
-        if (project_root / "skills").is_dir():
-            allowed_prefixes.append(project_root / "skills")
-        if (project_root / "agent_core" / "samples").is_dir():
-            allowed_prefixes.append(project_root / "agent_core" / "samples")
-    if Path("/app/skills").is_dir():
-        allowed_prefixes.append(Path("/app/skills"))
-    if Path("/app/agent_core/samples").is_dir():
-        allowed_prefixes.append(Path("/app/agent_core/samples"))
-    for prefix in allowed_prefixes:
-        try:
-            t.relative_to(prefix)
-            return None
-        except ValueError:
-            continue
-    if is_path_permitted(t):
-        return None
-    return (
-        f"{PERMISSION_PREFIX}:{t} 路径超出工作区，需要用户授权。当前工作区: {workspace}"
-    )
+        _resolve(str(target))
+    except ValueError as exc:
+        return str(exc)
+    return None
 
 
 def _invalidate_line_cache(path: str):
