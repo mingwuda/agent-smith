@@ -482,7 +482,12 @@ class MCPServerConnection:
                         content_parts.append(str(item))
                 else:
                     content_parts.append(str(item))
-            return "\n".join(content_parts) if content_parts else str(result)
+            text = "\n".join(content_parts) if content_parts else str(result)
+            # MCP 的 isError 表示工具执行失败：统一加 ❌ 前缀，让模型与
+            # tool_result.classify 都能识别为错误（而非当作正常输出）。
+            if result.get("isError"):
+                return f"❌ {text}" if text else "❌ MCP 工具返回错误（无内容）"
+            return text
         except Exception as exc:
             error_msg = f"[MCP] 工具调用失败: {self.name}.{tool_name}, error: {type(exc).__name__}: {exc}"
             logger.warning(error_msg)

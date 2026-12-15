@@ -335,9 +335,10 @@ _HIGH_RISK_PATTERNS: list[tuple[str, str]] = [
     (r'(curl|wget)\b[^|]*\|\s*(sh|bash)\b', "从网络下载并直接执行脚本存在安全风险"),
 ]
 
-# 已确认（用户点「确认执行」）的高危命令，按用户隔离，进程内有效。
+# 已确认（用户点「确认执行」）的高危命令，按用户隔离，持久化到 permissions.json。
 _approved_commands: dict[str, set[str]] = defaultdict(set)
 _current_user_ctx: ContextVar[str] = ContextVar("shell_tools_user", default="default")
+_APPROVED_CMDS_KEY = "approved_commands"
 
 
 def set_current_user(uid: str) -> None:
@@ -345,9 +346,28 @@ def set_current_user(uid: str) -> None:
     _current_user_ctx.set(uid)
 
 
+def _load_approved_commands(uid: str) -> set[str]:
+    """返回该用户已确认的命令集合（内存未命中时从磁盘加载）。"""
+    if not _approved_commands.get(uid):
+        try:
+            import user_manager
+            saved = user_manager.load_permission_state(uid).get(_APPROVED_CMDS_KEY, [])
+            if isinstance(saved, list):
+                _approved_commands[uid] = {str(c) for c in saved if isinstance(c, str) and c}
+        except Exception:
+            pass
+    return _approved_commands[uid]
+
+
 def add_approved_command(uid: str, command: str) -> None:
-    """将命令加入指定用户的已确认集合（归一化后存储）。"""
-    _approved_commands[uid].add(_normalize_cmd(command))
+    """将命令加入指定用户的已确认集合（归一化后存储），并持久化（重启后仍有效）。"""
+    cmds = _load_approved_commands(uid)
+    cmds.add(_normalize_cmd(command))
+    try:
+        import user_manager
+        user_manager.update_permission_state(uid, _APPROVED_CMDS_KEY, sorted(cmds))
+    except Exception:
+        pass  # 持久化失败不丢本次进程内确认
 
 
 def _normalize_cmd(cmd: str) -> str:
@@ -371,7 +391,7 @@ def _is_command_high_risk(command: str) -> tuple[bool, str]:
 
 def _is_command_approved(uid: str, command: str) -> bool:
     """命令是否已被当前用户确认过（归一化比对）。"""
-    return _normalize_cmd(command) in _approved_commands.get(uid, set())
+    return _normalize_cmd(command) in _load_approved_commands(uid)
 
 
 # ── 工作区外写入检查（P0 安全边界）────────────────────────────

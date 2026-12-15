@@ -284,3 +284,25 @@ if __name__ == "__main__":
 
 if __name__ == "__main__":
     pytest.main([__file__, "-xvs"])
+
+
+def test_mcp_is_error_marked_as_error():
+    """MCP 返回 isError=True 时统一加 ❌ 前缀，模型与 classify 都能识别为错误。"""
+    import asyncio
+    from tool_result import classify
+
+    conn = MCPServerConnection("demo", {"command": "echo"})
+
+    class _FakeSession:
+        async def send_request(self, method, params):
+            return {"content": [{"type": "text", "text": "boom"}], "isError": True}
+
+    async def _noop():
+        return None
+
+    conn._ensure_connected = _noop  # type: ignore[method-assign]
+    conn._session = _FakeSession()
+    out = asyncio.run(conn._call_tool_async("t", {}))
+    assert out.startswith("❌")
+    assert "boom" in out
+    assert classify(out) == "error"

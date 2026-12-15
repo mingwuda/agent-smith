@@ -9,6 +9,7 @@ from typing import Any, Optional
 from langchain_core.tools import tool
 
 import user_manager
+from memory.local_memory import get_current_user
 
 
 def _db_path(user_id: str) -> Path:
@@ -34,23 +35,24 @@ def _parse_iso(ts: str) -> datetime:
 @tool
 def session_history_search(
     query: str,
-    user_id: str = "default",
     session_id: str = "",
     time_range: str = "",
     limit: int = 20,
 ) -> str:
-    """按关键字 + 时间范围检索历史会话（SQLite 落盘内容）。
+    """按关键字 + 时间范围检索当前用户的历史会话（SQLite 落盘内容）。
 
     适用场景：压缩后上下文里找不到的早期会话信息，可用本工具从落盘库中召回。
     返回结果按时间倒序，包含会话标题、时间、匹配消息摘要。
 
+    注意：只检索当前登录用户自己的历史会话，不能跨用户查询。
+
     参数:
       query: 检索关键字（为空时返回最近会话列表）。
-      user_id: 用户 ID，默认 default。
       session_id: 限定单会话（可选）。
       time_range: 时间范围，支持 "7d" / "today" / "2026-08-01~2026-08-12" 等。
       limit: 最多返回条数，默认 20。
     """
+    user_id = get_current_user()
     if limit is None or limit <= 0:
         limit = 20
     if limit > 100:

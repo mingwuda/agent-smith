@@ -64,3 +64,27 @@ def test_concurrent_requests_isolated():
     assert r_bob[0] == _expected_ws("bob", "REQ_B"), r_bob
     assert r_bob[1] == "bob" and r_bob[2] == "bob", r_bob
     assert r_alice != r_bob
+
+
+def test_subagent_thread_inherits_context(tmp_path):
+    """子代理跑在独立线程（_run_coro_in_thread）：必须继承调用方的 workspace / user。"""
+    from agent_core.tools import file_tools
+
+    async def _child():
+        # 在子线程的新事件循环里读 ContextVar：修复前为默认值/None
+        return str(file_tools.resolve_workspace()), file_tools._current_user_ctx.get()
+
+    async def _parent():
+        file_tools.set_workspace(tmp_path / "sub_ws")
+        file_tools.set_current_user("alice")
+        import importlib
+        # 与生产运行期同模块实例（main 注入的是扁平 tools.*；按包导入的实例已在上方使用）
+        try:
+            import tools.subagents as _sa
+        except Exception:
+            import subagents as _sa
+        return _sa._run_coro_in_thread(_child())
+
+    ws, uid = asyncio.run(_parent())
+    assert ws == str((tmp_path / "sub_ws").resolve())
+    assert uid == "alice"

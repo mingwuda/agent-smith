@@ -86,31 +86,56 @@ _IMAGE_MIME = {
 _line_cache: dict[str, tuple[list[str], float]] = {}
 LINE_CACHE_TTL = 2.0  # 秒
 
-# ── 工作区外编辑权限（按用户隔离） ──
+# ── 工作区外编辑权限（按用户隔离，持久化到用户 permissions.json） ──
 _current_user_ctx: ContextVar[str] = ContextVar("file_tools_user", default="default")
 _outside_auths: dict[str, list[str]] = defaultdict(list)
+_OUTSIDE_AUTHS_KEY = "outside_auth_paths"
 
 
 def set_current_user(uid: str) -> None:
     _current_user_ctx.set(uid)
 
 
+def _load_outside_auths(uid: str) -> list[str]:
+    """返回该用户的授权路径列表（内存未命中时从磁盘加载）。"""
+    if uid not in _outside_auths or not _outside_auths[uid]:
+        try:
+            import user_manager
+            saved = user_manager.load_permission_state(uid).get(_OUTSIDE_AUTHS_KEY, [])
+            if isinstance(saved, list):
+                _outside_auths[uid] = [str(p) for p in saved if isinstance(p, str) and p]
+        except Exception:
+            pass
+    return _outside_auths[uid]
+
+
+def list_outside_auths(uid: str) -> list[str]:
+    """查看某用户已持久化的授权路径（供权限查询接口使用）。"""
+    return list(_load_outside_auths(uid))
+
+
 def add_outside_auth(uid: str, path_prefix: str) -> None:
-    """授予某用户对指定路径前缀的编辑权限（仅当前进程生命周期有效）。"""
+    """授予某用户对指定路径前缀的编辑权限，并持久化（重启后仍有效）。"""
     normalized = Path(path_prefix).expanduser().resolve().as_posix()
-    existing = _outside_auths[uid]
-    # 不重复添加
+    existing = _load_outside_auths(uid)
+    normalized_path = Path(normalized)
+    # 不重复添加：新路径已被某条已授权前缀包含时跳过
     for p in existing:
-        if normalized.startswith(Path(p).as_posix()):
+        if normalized_path.is_relative_to(Path(p)):
             return
-    _outside_auths[uid].append(normalized)
+    existing.append(normalized)
+    try:
+        import user_manager
+        user_manager.update_permission_state(uid, _OUTSIDE_AUTHS_KEY, list(existing))
+    except Exception:
+        pass  # 持久化失败不丢本次进程内授权
 
 
 def is_path_permitted(target: Path) -> bool:
-    """检查目标路径是否在授权白名单中。"""
-    target_str = target.as_posix()
-    for prefix in _outside_auths.get(_current_user_ctx.get(), []):
-        if target_str.startswith(prefix):
+    """检查目标路径是否在授权白名单中（按路径边界匹配，避免 /tmp/foo 放行 /tmp/foobar）。"""
+    target_path = target.expanduser().resolve(strict=False)
+    for prefix in _load_outside_auths(_current_user_ctx.get()):
+        if target_path.is_relative_to(Path(prefix)):
             return True
     return False
 

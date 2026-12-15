@@ -2,8 +2,9 @@
 import json
 import os
 import shutil
+import threading
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 # 数据根目录
 DATA_DIR = Path.home() / ".desktop_agent"
@@ -109,3 +110,42 @@ def user_workspace(user_id: str) -> str:
     ws = WORKSPACE_BASE / user_id
     ws.mkdir(parents=True, exist_ok=True)
     return str(ws)
+
+
+# ── 用户级权限授权持久化（工作区外路径 / 已确认高危命令） ──
+# ponytail: 单进程内用锁串行化读-改-写；permissions.json 按用户隔离。
+# 已知边界：多进程同时改同一用户的权限不会合并（当前服务单进程运行）；
+# 若未来多 worker，升级为文件锁或独立 SQLite。
+_perms_lock = threading.Lock()
+
+
+def _permissions_path(user_id: str) -> Path:
+    return USERS_DIR / user_id / "permissions.json"
+
+
+def _read_permission_state(path: Path) -> dict:
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (json.JSONDecodeError, OSError):
+        return {}
+
+
+def load_permission_state(user_id: str) -> dict:
+    """读取某用户的持久化授权状态（不存在/损坏时返回空字典）。"""
+    with _perms_lock:
+        return _read_permission_state(_permissions_path(user_id))
+
+
+def update_permission_state(user_id: str, key: str, value: Any) -> None:
+    """原子更新某用户 permissions.json 的单个键（保留其它键）。"""
+    with _perms_lock:
+        path = _permissions_path(user_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = _read_permission_state(path)
+        data[key] = value
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(path)

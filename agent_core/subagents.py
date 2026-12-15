@@ -1,6 +1,7 @@
 """Subagent runtime with a synchronous MVP and task-state model for future parallel execution."""
 from __future__ import annotations
 import asyncio
+import contextvars
 import json
 import logging
 import threading
@@ -551,10 +552,13 @@ def _collect_tool_events(msgs, started: set, ended: set) -> list[dict]:
 
 def _run_coro_in_thread(coro, timeout: float = 60.0):
     result = {}
+    # 子代理跑在独立线程里，默认拿不到调用方线程的 ContextVar（工作区/当前用户）。
+    # 在这里复制调用方 context 并在新线程里执行，子代理工具才会读到同一工作区与用户。
+    ctx = contextvars.copy_context()
 
     def runner():
         try:
-            result["value"] = asyncio.run(coro)
+            result["value"] = ctx.run(asyncio.run, coro)
         except Exception as exc:
             result["error"] = exc
 

@@ -189,3 +189,34 @@ def test_claude_cmd_uses_dont_ask():
     assert "--dangerously-skip-permissions" not in cmd
     idx = cmd.index("--permission-mode")
     assert cmd[idx + 1] == "dontAsk"
+
+
+# ── P0：路径边界匹配 / 授权持久化 ─────────────────────────────
+
+def test_path_grant_uses_directory_boundary(ws):
+    """授权 /tmp/foo 不能放行 /tmp/foobar。"""
+    file_tools.add_outside_auth("default", "/tmp/foo")
+    assert file_tools.is_path_permitted(Path("/tmp/foo/secret.txt"))
+    assert not file_tools.is_path_permitted(Path("/tmp/foobar/secret.txt"))
+
+
+def test_path_grant_survives_memory_reset(ws):
+    """进程重启（内存字典清空）后，已授权路径仍从磁盘恢复。"""
+    file_tools.add_outside_auth("p0_persist_path", "/tmp/p0_allowed_or_not")
+    assert file_tools.is_path_permitted  # keep import used
+    file_tools._outside_auths.clear()
+    file_tools._current_user_ctx.set("p0_persist_path")
+    try:
+        assert file_tools.is_path_permitted(Path("/tmp/p0_allowed_or_not/a.txt"))
+        assert not file_tools.is_path_permitted(Path("/tmp/p0_other/a.txt"))
+    finally:
+        file_tools._outside_auths.clear()
+
+
+def test_approved_command_survives_memory_reset():
+    """进程重启后已确认的高危命令仍从磁盘恢复。"""
+    shell_tools.add_approved_command("p0_persist_cmd", "rm -rf /tmp/demo")
+    shell_tools._approved_commands.clear()
+    assert shell_tools._is_command_approved("p0_persist_cmd", "rm -rf /tmp/demo")
+    assert not shell_tools._is_command_approved("p0_persist_cmd", "rm -rf /tmp/other")
+    shell_tools._approved_commands.clear()

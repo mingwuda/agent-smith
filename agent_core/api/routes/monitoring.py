@@ -355,7 +355,7 @@ def get_subagent_task(task_id: str):
 
 @router.post("/permissions/grant-path")
 def grant_path(req: GrantPathRequest, request: Request):
-    """授权 AI 在本次会话中对指定路径（或目录）进行编辑。"""
+    """授权 AI 对指定路径（或目录）进行编辑，按用户持久化。"""
     uid = _get_current_user(request)
     from tools.file_tools import add_outside_auth
     add_outside_auth(uid, req.path)
@@ -366,13 +366,13 @@ def grant_path(req: GrantPathRequest, request: Request):
 def list_granted_paths(request: Request):
     """查看当前用户已授权的路径列表。"""
     uid = _get_current_user(request)
-    from tools.file_tools import _outside_auths
-    return {"paths": _outside_auths.get(uid, [])}
+    from tools.file_tools import list_outside_auths
+    return {"paths": list_outside_auths(uid)}
 
 
 @router.post("/permissions/grant-command")
 def grant_command(req: GrantCommandRequest, request: Request):
-    """授权 AI 执行某条高危命令（用户在前端点「确认执行」后调用）。仅当前进程有效。"""
+    """授权 AI 执行某条高危命令（用户在前端点「确认执行」后调用），按用户持久化。"""
     uid = _get_current_user(request)
     from tools.shell_tools import add_approved_command
     add_approved_command(uid, req.command)

@@ -13,7 +13,7 @@ import user_manager
 from api.deps import _get_current_user, _workspace_for_user
 from tools import file_tools, browser_tools, shell_tools, git_tools, database_tool
 from skills.registry import get_registry
-from memory.local_memory import get_memory, set_current_project
+from memory.local_memory import get_memory, set_current_project, set_current_user
 from logger import get_logger
 
 logger = get_logger(__name__)
@@ -200,6 +200,14 @@ def _resolve_user(request: Request) -> str:
     file_tools.set_workspace(_workspace_for_user(uid))
     shell_tools.set_workspace(_workspace_for_user(uid))
     browser_tools.set_workspace(_workspace_for_user(uid))
+    # 当前用户上下文无条件绑定（不依赖 agent 是否已初始化）：工具层读取的是
+    # ContextVar，冷启动首个请求时 agent 可能还没创建，漏设会让工具落到 default 用户。
+    set_current_user(uid)
+    try:
+        file_tools.set_current_user(uid)
+        shell_tools.set_current_user(uid)
+    except Exception:
+        pass
     from app_state import get_agent
     if get_agent():
         get_agent().set_user(uid)
