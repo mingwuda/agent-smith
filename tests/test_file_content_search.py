@@ -245,6 +245,38 @@ def test_single_file_context_and_modes():
         _workspace_ctx.set(None)
 
 
+def test_glob_mode_returns_file_list_only():
+    root = _make_workspace()
+    try:
+        set_workspace(root)
+        # glob_mode=True：按文件名 glob 匹配，返回路径列表（不搜内容）
+        result = search_files.invoke({"pattern": "*.py", "glob_mode": True})
+        assert "src/auth.py" in result, result
+        assert "src/utils.py" in result, result
+        # 不应包含内容行（非文件名行）
+        assert "def login" not in result, result
+
+        # glob_mode + ** 通配
+        result2 = search_files.invoke({"pattern": "**/*.md", "glob_mode": True})
+        assert "docs/readme.md" in result2, result2
+
+        # glob_mode 忽略 content 参数（仍走文件名匹配）
+        result3 = search_files.invoke({"pattern": "*.py", "glob_mode": True, "content": True})
+        assert "src/auth.py" in result3, result3
+        assert "def login" not in result3, result3
+
+        # glob_mode 支持 sort_by_mtime
+        result4 = search_files.invoke({"pattern": "*.py", "glob_mode": True, "sort_by_mtime": True})
+        assert "src/auth.py" in result4, result4
+
+        # glob_mode 支持 head_limit / offset 分页
+        result5 = search_files.invoke({"pattern": "*.py", "glob_mode": True, "head_limit": 1, "offset": 0})
+        # 只返回 1 个匹配（共 3 个 .py 文件：auth.py, user.py, utils.py）
+        assert "src/auth.py" in result5 or "src/user.py" in result5 or "src/utils.py" in result5, result5
+    finally:
+        _workspace_ctx.set(None)
+
+
 if __name__ == "__main__":
     pytest = __import__("pytest", fromlist=["main"])
     pytest.main([__file__, "-v"])

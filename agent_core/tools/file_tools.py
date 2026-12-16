@@ -1176,17 +1176,22 @@ def delete_file(path: str) -> str:
 
 @tool
 def search_files(pattern: str, path: str = "", content: bool = False,
-                 output_mode: str = "content", context_lines: int = 0,
-                 glob: str = "", multiline: bool = False,
+                 glob_mode: bool = False, output_mode: str = "content",
+                 context_lines: int = 0, glob: str = "", multiline: bool = False,
                  case_insensitive: bool = True, sort_by_mtime: bool = False,
                  head_limit: int = 0, offset: int = 0) -> str:
     """递归搜索文件名或文件内容。content=True 时等价于 ripgrep/grep 的代码搜索封装。
 
     参数:
       - pattern: 搜索模式。content=False 时按文件名 glob 匹配（如 *.py, *test*）；
-        content=True 时按正则表达式匹配文件内容（非法正则自动降级为字面量搜索）。
+        glob_mode=True 时按文件名 glob 匹配目录（如 **/*.py, *.ipynb），支持
+        **/ 通配任意目录层级；content=True 时按正则表达式匹配文件内容
+        （非法正则自动降级为字面量搜索）。
       - path: 搜索目录或单文件，默认为当前工作区。
       - content: 是否搜索文件内容而非文件名。
+      - glob_mode: 按文件名 glob 匹配（不搜内容）。glob_mode=True 时 pattern 按
+        glob 通配符解析（*.py、**/*.ipynb），忽略 content 参数，返回匹配文件
+        路径列表。用于快速定位文件位置而不读内容。
       - output_mode: 仅 content=True 时生效。
         "content"（默认）=返回匹配行（可带上下文）；"files"=只返回命中的文件路径列表；
         "count"=返回每个文件的匹配行数统计。
@@ -1197,7 +1202,7 @@ def search_files(pattern: str, path: str = "", content: bool = False,
       - multiline: 跨行匹配（pattern 中可用 \\n 匹配换行）。需要 ripgrep；仅有 grep 时忽略并提示。
       - case_insensitive: 大小写不敏感（默认 True，对齐历史行为）；精确匹配符号时传 False。
       - sort_by_mtime: 结果按修改时间倒序（最近改动的排最前，对齐 Claude Glob）。
-        仅 content=False 的文件名搜索生效。
+        仅文件名搜索（content=False 或 glob_mode=True）生效。
       - head_limit / offset: 只返回 offset 之后的前 head_limit 条结果（对齐 Claude
         Grep 分页）。0 表示不限。content=True 时作用于「原始匹配行」（分页发生在
         每文件截断之前，可翻页看更多命中）。
@@ -1211,7 +1216,7 @@ def search_files(pattern: str, path: str = "", content: bool = False,
 
     # ── 单文件搜索 ──
     if target.is_file():
-        if not content:
+        if not (content and not glob_mode):
             # 文件名搜索：检查文件名是否匹配 pattern
             import fnmatch
             if fnmatch.fnmatch(target.name, pattern):
@@ -1231,8 +1236,8 @@ def search_files(pattern: str, path: str = "", content: bool = False,
 
     display_root = target
 
-    if not content:
-        # ── 文件名搜索（原有行为） ──
+    if not (content and not glob_mode):
+        # ── 文件名搜索（原有行为 / glob_mode=True 强制走文件名 glob） ──
         cleaned_pattern = pattern
         for prefix in ["/", "./", "../"]:
             while cleaned_pattern.startswith(prefix):
