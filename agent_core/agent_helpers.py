@@ -144,7 +144,8 @@ _SCENE_PROMPTS = {
         "## 分析验证场景\n"
         "- 先看数据/日志/代码，不要凭印象下结论。\n"
         "- 区分事实、推测、待验证项，结论必须附带证据来源。\n"
-        "- 涉及统计/趋势/对比时，先确认口径和样本范围。"
+        "- 涉及统计/趋势/对比时，先确认口径和样本范围。\n"
+        "- 定位到问题根因后可直接用 edit_file 修复，不要只报告不动手。"
     ),
 }
 
@@ -203,7 +204,7 @@ def _memory_recall_block(message: str, user_id: str = "") -> Optional[str]:
 _SCENE_TOOL_WHITELIST: dict[str, set[str]] = {
     "coding": {
         # 文件读写（编程核心）
-        "read_file", "read_bytes", "write_file", "edit_file",
+        "read_file", "read_bytes", "write_file", "edit_file", "edit_ipynb",
         "delete_file", "list_files", "search_files", "get_workspace_path",
         # shell 与代码执行
         "run_shell", "run_python",
@@ -253,7 +254,7 @@ _SCENE_TOOL_WHITELIST: dict[str, set[str]] = {
         # PPT 生成走 Node.js 脚本 → shell + 文件为主
         "run_shell", "run_python",
         "get_async_task", "wait_async_task", "list_async_tasks", "cancel_async_task",
-        "read_file", "read_bytes", "write_file", "edit_file", "list_files",
+        "read_file", "read_bytes", "write_file", "edit_file", "edit_ipynb", "list_files",
         "search_files", "get_workspace_path",
         "web_search", "web_fetch",
         "run_shell", "run_python",
@@ -265,7 +266,7 @@ _SCENE_TOOL_WHITELIST: dict[str, set[str]] = {
     },
     "article": {
         # 写作：文件 + 联网 + 记忆为主
-        "read_file", "read_bytes", "write_file", "edit_file", "list_files",
+        "read_file", "read_bytes", "write_file", "edit_file", "edit_ipynb", "list_files",
         "web_search", "web_fetch",
         "run_shell", "run_python",
         "get_async_task", "wait_async_task", "list_async_tasks", "cancel_async_task",
@@ -286,19 +287,21 @@ _SCENE_TOOL_WHITELIST: dict[str, set[str]] = {
         "ask_user", "delegate_task", "delegate_tasks_parallel", "ocr_image",
     },
     "analysis": {
-        # 分析：读 + 查 + 数据库 + git 取证
-        "read_file", "read_bytes", "list_files", "search_files", "get_workspace_path",
+        # 分析 = coding 工具集 + 数据库取证。分析与编程常常同一条消息（"分析这段
+        # 代码为什么崩"），场景差异只体现在 _SCENE_PROMPTS 提示文案上，工具集共用，
+        # 避免「分析」关键词误判后拿不到 edit_file。
+        "read_file", "read_bytes", "write_file", "edit_file", "edit_ipynb",
+        "delete_file", "list_files", "search_files", "get_workspace_path",
         "run_shell", "run_python",
         "get_async_task", "wait_async_task", "list_async_tasks", "cancel_async_task",
         "db_connections", "db_query", "db_schema",
-        "git_status", "git_diff", "git_log", "git_show",
+        "git_status", "git_diff", "git_log", "git_show", "git_add", "git_commit",
+        "git_commit_all", "git_push", "git_revert", "git_command",
         "web_search", "web_fetch",
         "manage_todo", "compress_context", "session_history_search",
         "remember", "recall_memory", "list_memories", "forget_memory",
         "get_system_info", "list_loaded_skills",
         "ask_user", "delegate_task", "delegate_tasks_parallel", "ocr_image",
-        # 分析中可能需要写报告文件
-        "write_file", "edit_file",
     },
 }
 
@@ -321,8 +324,10 @@ def filter_tools_for_scene(tools: list, scene: str) -> list:
 def _detect_scene(message: str, history: Optional[list[dict]] = None) -> str:
     """根据「最新一条用户消息」推断场景，返回命中的场景 key（空串表示未命中）。
 
-    优先级 image / ppt 先于 coding：因为「用 Python 生成图片」这类请求会同时
-    命中 coding(含 python) 与 image(含 生成图片)，按业务意图应判为 image 而非 coding。
+    ponytail: 关键词启发式，已知天花板——「分析一下代码」这类跨场景请求会按
+    优先级命中靠前的场景；工具集过滤是「最小可行工具集」而非硬限制（隐藏工具
+    被调用时 ToolNode 返回可纠正的错误提示），误判不会造成不可逆后果。
+    升级路径：换成 LLM 意图分类（首 token 前小请求）。
     """
     text = message or ""
     # 当前消息为空时（如纯追问/继续），回退到历史里最后一条用户消息
@@ -340,10 +345,15 @@ def _detect_scene(message: str, history: Optional[list[dict]] = None) -> str:
         return "image"
     if any(k in msg for k in ["ppt", "演示文稿", "powerpoint", "pptx", "幻灯片"]):
         return "ppt"
-    if any(k in msg for k in ["浏览器", "网页", "browser", "自动化", "打开网站", "截图"]):
+    if any(k in msg for k in ["浏览器", "网页", "browser", "打开网站", "截图"]):
         return "browser"
     if any(k in msg for k in ["文章", "写作", "blog", "写一篇", "文案"]):
         return "article"
+    # 分析/编程都是代码场景：改代码、查问题常常同一条消息里出现，命中 analysis
+    # 或 coding 任一都应给「编程全量工具集」——只按关键词二选一会把
+    # 「分析一下这段代码为什么崩」判进 analysis 而拿不到 edit_file。
+    # ponytail: analysis 与 coding 共用工具集（analysis 白名单 = coding 白名单
+    # + db 工具），差异只体现在 _SCENE_PROMPTS 的场景提示文案上。
     if any(k in msg for k in ["分析", "验证", "检查", "审查", "review", "debug", "测试", "调研", "数据", "统计", "为什么", "原因", "排查"]):
         return "analysis"
     if any(k in msg for k in ["代码", "编程", "coding", "实现", "开发", "修复bug", "重构", "python", "javascript"]):

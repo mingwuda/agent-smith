@@ -25,7 +25,7 @@ from .async_tasks import (  # ponytail: 同包内相对导入；stdlib 'async' �
     AsyncTask, register_task, get_task, list_tasks, cancel_task,
 )
 from .resource_limits import popen_kwargs, ulimit_prefix
-from .file_tools import check_write_permission
+from .file_tools import check_write_permission, save_overflow, overflow_hint
 
 # ponytail: 本模块此前直接使用 logger 却没导入（超时/熔断分支一旦命中就 NameError）。
 # 与同目录其它 tools 保持一致，用模块级 stdlib logger。
@@ -1033,9 +1033,11 @@ def _missing_command_hint(cmd: str, output: str) -> str:
 
 
 def _truncate(text: str) -> str:
-    """截断过长的输出。"""
+    """截断过长的输出。完整原文转存工作区 .agent_overflow/，模型可按行回查中间段。"""
     if len(text) <= _MAX_OUTPUT_CHARS:
         return text
+    spill = save_overflow(text, tag="shell")
+    hint = overflow_hint(spill, len(text))
     return (
         f"⚠️ 输出过长（共 {len(text)} 字符），上下文仅保留头尾各 {_HEAD_CHARS} 字符。\n"
         f"关键信息（如错误堆栈末尾、退出码）通常位于结尾部分。\n\n"
@@ -1043,7 +1045,7 @@ def _truncate(text: str) -> str:
         f"{text[:_HEAD_CHARS]}\n\n"
         f"--- 结尾 {_TAIL_CHARS} 字符 ---\n"
         f"{text[-_TAIL_CHARS:]}"
-    )
+    ) + hint
 
 
 # ── 异步任务跟进工具（4 个，配合 run_shell 异步路径使用）──

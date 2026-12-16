@@ -14,7 +14,7 @@ from typing import Optional
 from langchain_core.tools import tool
 
 from tool_result import annotate_for_model
-from tools.file_tools import resolve_workspace, check_write_permission
+from tools.file_tools import resolve_workspace, check_write_permission, save_overflow, overflow_hint
 from tools.resource_limits import inject_prologue, popen_kwargs
 from tools.shell_tools import _snapshot_meta
 
@@ -388,6 +388,8 @@ async def run_python(code: str) -> str:
         # 让模型知道「成功但无输出」不等于失败（文案统一由 tool_result 维护）
         output = annotate_for_model("", "empty")
     elif len(output) > MAX_PYTHON_OUTPUT_CHARS:
+        spill = save_overflow(output, tag="python")
+        hint = overflow_hint(spill, len(output))
         output = (
             "⚠️ Python 输出较大，未将完整日志放入模型上下文。\n"
             f"输出字符数: {len(output)}\n"
@@ -396,7 +398,7 @@ async def run_python(code: str) -> str:
             f"{output[:PYTHON_OUTPUT_HEAD_CHARS]}\n\n"
             f"--- 输出结尾 {PYTHON_OUTPUT_TAIL_CHARS} 字符 ---\n"
             f"{output[-PYTHON_OUTPUT_TAIL_CHARS:]}"
-        )
+        ) + hint
 
     result = output.rstrip()
     if diffs:

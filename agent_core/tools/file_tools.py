@@ -18,7 +18,9 @@ import json
 import mmap
 import os
 import re
+import secrets
 import threading
+import time
 from collections import defaultdict
 from contextvars import ContextVar
 from pathlib import Path
@@ -61,6 +63,15 @@ def _write_locked(fn):
 MAX_FILE_RETURN_CHARS = 20000
 FILE_HEAD_CHARS = 8000
 FILE_TAIL_CHARS = 8000
+
+# ── 截断溢出转存（大输出管理）────────────────────────────────
+# 截断只保头尾时，中间内容不再丢失：完整原文转存到工作区 .agent_overflow/ 下，
+# 返回文本给出文件路径 + 行号表，模型可用 read_file 的 start_line/max_lines 分段回查。
+# ponytail: 目录固定为工作区下 .agent_overflow/，_snapshot_meta 不扫描点开头目录，
+# 所以转存文件不会污染 run_shell/run_python 的工作区变更检测。
+OVERFLOW_DIR_NAME = ".agent_overflow"
+# 转存文件保留个数上限，超出时删最旧（防目录无限增长）
+OVERFLOW_KEEP_MAX = 50
 
 DIFF_MARKER = "__DIFF__:"
 DIFF_MAX_LINES = 500   # 最多展示 500 行 diff（按显示行计算）
@@ -191,6 +202,51 @@ def set_workspace(path: Path):
 def resolve_workspace() -> Path:
     """返回当前真实工作区路径（供其他模块引用）"""
     return _workspace_ctx.get() or Path.home() / "agent_workspace"
+
+
+# ═══════════════════════════════════════════════════════════════
+#  截断溢出转存（run_shell / read_file / run_python 共用）
+# ═══════════════════════════════════════════════════════════════
+
+def save_overflow(text: str, tag: str = "out") -> Optional[Path]:
+    """把截断丢掉的完整内容转存到工作区 .agent_overflow/，返回文件路径。
+
+    失败（无工作区/磁盘错误）返回 None，调用方按无转存处理——转存是增强，
+    绝不阻断工具主返回。
+    """
+    try:
+        ws = resolve_workspace()
+        d = ws / OVERFLOW_DIR_NAME
+        d.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        path = d / f"{stamp}-{secrets.token_hex(3)}-{tag}.txt"
+        path.write_text(text, encoding="utf-8")
+        # FIFO 清理：只保留最近 OVERFLOW_KEEP_MAX 个，防止目录无限增长
+        try:
+            olds = sorted(p for p in d.iterdir() if p.is_file())
+            for p in olds[:-OVERFLOW_KEEP_MAX] if len(olds) > OVERFLOW_KEEP_MAX else []:
+                p.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return path
+    except Exception:
+        return None
+
+
+def overflow_hint(path: Optional[Path], total_chars: int) -> str:
+    """生成转存提示块。path 为 None 时返回空串（无提示）。"""
+    if path is None:
+        return ""
+    try:
+        lines = path.read_text(encoding="utf-8").count("\n") + 1
+    except Exception:
+        lines = 0
+    return (
+        f"\n\n💾 完整输出（共 {total_chars} 字符 / 约 {lines} 行）已保存: "
+        f"{OVERFLOW_DIR_NAME}/{path.name}\n"
+        f"需要查看被截掉的中间段时，用 read_file(\"{OVERFLOW_DIR_NAME}/{path.name}\", "
+        f"start_line=N, max_lines=M) 按行分段读取。"
+    )
 
 
 def _generate_diff(file_path: Path, new_content: str, old_content_override: Optional[str] = None) -> str:
@@ -506,6 +562,92 @@ def _read_ipynb(full: Path, rel: str) -> str:
     return f"📄 {rel}\nJupyter notebook\n{'─' * 60}\n{body}"
 
 
+def _nb_cell_source(cell: dict) -> str:
+    """ipynb cell 的 source 统一拼成字符串（nbformat 允许 str 或 str list）。"""
+    src = cell.get("source", "")
+    return "".join(src) if isinstance(src, list) else str(src)
+
+
+def _nb_set_source(cell: dict, text: str) -> None:
+    """把 source 写回 cell，保持 nbformat 惯例（多行 → 按行 list，行尾带 \\n）。"""
+    lines = text.splitlines(keepends=True)
+    cell["source"] = lines if len(lines) > 1 else [text]
+
+
+@tool
+@_write_locked
+def edit_ipynb(path: str, cell: int = 0, new_source: str = "", cell_type: str = "",
+               append_cell: bool = False) -> str:
+    """编辑 Jupyter notebook (.ipynb) 单个 cell（stdlib json 实现，无需 nbformat）。
+
+    cell 编号从 1 起，与 read_file 显示的 `### cell N` 编号一致。
+
+    参数:
+      - path: notebook 路径（工作区相对路径或绝对路径）
+      - cell: 目标 cell 编号（1 起）
+      - new_source: 新的 cell 源码（整体替换）
+      - cell_type: 可选，改写 cell 类型（"code" / "markdown"）；省略则保持原类型
+      - append_cell: True 时忽略 cell 编号，在 notebook 末尾追加一个新 cell
+        （cell_type 默认 "code"）
+
+    示例:
+      - edit_ipynb("a.ipynb", cell=2, new_source="print(123)")
+      - edit_ipynb("a.ipynb", cell=3, new_source="# 说明", cell_type="markdown")
+      - edit_ipynb("a.ipynb", append_cell=True, new_source="import os")
+    """
+    try:
+        full = _resolve(path)
+    except ValueError as exc:
+        return _path_error(exc)
+    if not full.exists() or full.suffix.lower() != ".ipynb":
+        return f"❌ 不是已存在的 .ipynb 文件: {path}"
+    if cell_type and cell_type not in ("code", "markdown"):
+        return f"⚠️ cell_type 只支持 code / markdown，收到: {cell_type}"
+
+    try:
+        data = json.loads(full.read_text(encoding="utf-8"))
+    except Exception as e:
+        return f"❌ ipynb 解析失败: {e}"
+    cells = data.get("cells")
+    if not isinstance(cells, list):
+        return "❌ notebook 结构异常（无 cells 数组）"
+
+    if append_cell:
+        ctype = cell_type or "code"
+        new_cell = {"cell_type": ctype, "metadata": {}, "source": []}
+        if ctype == "code":
+            new_cell["execution_count"] = None
+            new_cell["outputs"] = []
+        cells.append(new_cell)
+        target = len(cells)
+        action = "追加"
+    else:
+        cell_no = int(cell or 0)
+        if cell_no < 1 or cell_no > len(cells):
+            return f"❌ cell 编号 {cell_no} 超出范围（共 {len(cells)} 个 cell）"
+        target = cell_no
+        c = cells[cell_no - 1]
+        old = _nb_cell_source(c)
+        if cell_type and c.get("cell_type") != cell_type:
+            c["cell_type"] = cell_type
+            if cell_type == "code" and "outputs" not in c:
+                c["outputs"] = []
+                c["execution_count"] = None
+        _nb_set_source(c, new_source)
+        action = "替换"
+
+    full.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    summary = (
+        f"✅ 已{action} {path} 的 cell {target}"
+        + (f"（类型改为 {cell_type}）" if cell_type and not append_cell else "")
+        + f"（{len(new_source)} 字符，现共 {len(cells)} 个 cell）"
+    )
+    if not append_cell:
+        # old 在上面替换前已捕获（写入后再取会拿到新内容，diff 恒为空）
+        summary += _generate_diff(full, new_source, old_content_override=old)
+    return summary
+
+
 def _read_structured(full: Path, rel: str) -> str:
     """json / csv：文件小直接读；json 美化打印便于模型定位行号。"""
     raw = full.read_text(encoding="utf-8", errors="replace")
@@ -653,11 +795,15 @@ def read_file(path: str, start_line: int = 0, max_lines: int = 500, page: int = 
     lines = all_lines[start_line:end_line]
     body = "".join(lines).rstrip("\n")
 
-    # ponytail: 截断过长的文件内容，保留头尾，防止撑爆上下文
+    # ponytail: 截断过长的文件内容，保留头尾；完整原文转存 .agent_overflow/
+    # 供模型按行回查中间段（防止截断丢失信息）
     total_chars = sum(len(l) for l in lines)
+    overflow = ""
     if len(body) > MAX_FILE_RETURN_CHARS:
         head_chars = FILE_HEAD_CHARS
         tail_chars = FILE_TAIL_CHARS
+        spill = save_overflow(body, tag="read")
+        overflow = overflow_hint(spill, len(body))
         body = (
             f"⚠️ 文件内容过长（共 {total_chars} 字符），上下文仅保留头尾各 {head_chars} 字符。\n"
             f"关键信息（如错误堆栈末尾、退出码）通常位于结尾部分。\n\n"
@@ -665,7 +811,7 @@ def read_file(path: str, start_line: int = 0, max_lines: int = 500, page: int = 
             f"{body[:head_chars]}\n\n"
             f"--- 结尾 {tail_chars} 字符 ---\n"
             f"{body[-tail_chars:]}"
-        )
+        ) + overflow
 
     header = (
         f"📄 {rel}\n"
@@ -1000,7 +1146,8 @@ def delete_file(path: str) -> str:
 def search_files(pattern: str, path: str = "", content: bool = False,
                  output_mode: str = "content", context_lines: int = 0,
                  glob: str = "", multiline: bool = False,
-                 case_insensitive: bool = True) -> str:
+                 case_insensitive: bool = True, sort_by_mtime: bool = False,
+                 head_limit: int = 0, offset: int = 0) -> str:
     """递归搜索文件名或文件内容。content=True 时等价于 ripgrep/grep 的代码搜索封装。
 
     参数:
@@ -1017,6 +1164,11 @@ def search_files(pattern: str, path: str = "", content: bool = False,
         以 ! 开头表示排除（如 "!*.min.js"）。
       - multiline: 跨行匹配（pattern 中可用 \\n 匹配换行）。需要 ripgrep；仅有 grep 时忽略并提示。
       - case_insensitive: 大小写不敏感（默认 True，对齐历史行为）；精确匹配符号时传 False。
+      - sort_by_mtime: 结果按修改时间倒序（最近改动的排最前，对齐 Claude Glob）。
+        仅 content=False 的文件名搜索生效。
+      - head_limit / offset: 只返回 offset 之后的前 head_limit 条结果（对齐 Claude
+        Grep 分页）。0 表示不限。content=True 时作用于「原始匹配行」（分页发生在
+        每文件截断之前，可翻页看更多命中）。
 
     返回: 匹配结果列表，包含文件路径和匹配行信息。
     """
@@ -1038,7 +1190,8 @@ def search_files(pattern: str, path: str = "", content: bool = False,
         # 内容搜索：直接在单文件上 grep
         return _content_search(pattern, [target], display_root=target.parent,
                                output_mode=output_mode, context_lines=context_lines,
-                               glob=glob, multiline=multiline, case_insensitive=case_insensitive)
+                               glob=glob, multiline=multiline, case_insensitive=case_insensitive,
+                               head_limit=head_limit, offset=offset)
 
     # ── 目录搜索 ──
     if not target.is_dir():
@@ -1053,9 +1206,23 @@ def search_files(pattern: str, path: str = "", content: bool = False,
             while cleaned_pattern.startswith(prefix):
                 cleaned_pattern = cleaned_pattern[len(prefix):]
         matches = list(target.rglob(cleaned_pattern))
+        if sort_by_mtime:
+            # 最近改动的排最前（对齐 Claude Glob 的 mtime 排序）
+            def _mtime(f: Path) -> float:
+                try:
+                    return f.stat().st_mtime
+                except OSError:
+                    return 0.0
+            matches.sort(key=_mtime, reverse=True)
         if not matches:
             return f"未找到匹配 '{pattern}' 的文件"
 
+        if offset > 0:
+            matches = matches[offset:]
+        if head_limit > 0:
+            matches = matches[:head_limit]
+
+        shown_total = len(matches)
         lines = []
         for f in matches[:50]:
             resolved = f.resolve(strict=False)
@@ -1066,7 +1233,7 @@ def search_files(pattern: str, path: str = "", content: bool = False,
             size = _fmt_size(f.stat().st_size) if f.is_file() else ""
             lines.append(f"  {rel}  {size}")
 
-        if len(matches) > 50:
+        if shown_total > 50:
             lines.append(f"  ... 还有 {len(matches) - 50} 个匹配")
 
         return f"找到 {len(matches)} 个匹配:\n" + "\n".join(lines)
@@ -1074,7 +1241,8 @@ def search_files(pattern: str, path: str = "", content: bool = False,
     # ── 内容搜索（目录） ──
     return _content_search(pattern, [target], display_root=display_root,
                            output_mode=output_mode, context_lines=context_lines,
-                           glob=glob, multiline=multiline, case_insensitive=case_insensitive)
+                           glob=glob, multiline=multiline, case_insensitive=case_insensitive,
+                           head_limit=head_limit, offset=offset)
 
 
 # ── 内容搜索引擎：ripgrep 优先（快、支持 multiline），回退 GNU/BSD grep ──
@@ -1083,8 +1251,9 @@ _CONTENT_MATCHES_PER_FILE = 10
 # 返回展示的原始行数上限
 _CONTENT_DISPLAY_LINES = 120
 # 历史遗留的排除目录（无 .gitignore 时 rg/grep 也会跳过它们）
+# .agent_overflow：截断溢出转存目录，不排除的话内容搜索会命中转存副本（自我回声）
 _CONTENT_EXCLUDE_DIRS = [".venv", "node_modules", "__pycache__", ".git", ".idea",
-                         ".vscode", "dist", "build", ".egg-info"]
+                         ".vscode", "dist", "build", ".egg-info", OVERFLOW_DIR_NAME]
 # rg 排除 glob：以 **/ 开头才能匹配任意深度（target 为绝对路径时 glob 是相对 cwd 匹配的）
 _CONTENT_EXCLUDE_GLOBS = [f"!**/{d}/**" for d in _CONTENT_EXCLUDE_DIRS]
 
@@ -1192,24 +1361,38 @@ _CONTENT_LINE_RE = re.compile(r"^(.+?)([:\-])(\d+)([:\-])(.*)$")
 
 
 def _render_content_output(stdout: str, output_mode: str, display_root: Path,
-                           pattern: str) -> str:
-    """把引擎原始输出规范化为按文件分组的展示文本（rg / grep 输出格式一致）。"""
+                           pattern: str, head_limit: int = 0, offset: int = 0) -> str:
+    """把引擎原始输出规范化为按文件分组的展示文本（rg / grep 输出格式一致）。
+
+    head_limit / offset 对原始匹配行分页（在每文件截断之前），0 表示不限。
+    """
     raw = [ln for ln in stdout.splitlines() if ln and ln != "--"]
-    if not raw:
+    if offset > 0 or head_limit > 0:
+        raw_page = raw[offset:]
+        if head_limit > 0:
+            raw_page = raw_page[:head_limit]
+    else:
+        raw_page = raw
+    if not raw_page:
+        if raw:
+            return (
+                f"分页区间 [offset={offset}, head_limit={head_limit}] 内无结果"
+                f"（原始共 {len(raw)} 行）。可调小 offset 重试。"
+            )
         return f"未找到包含 '{pattern}' 的文件内容"
 
     rel = lambda p: _display_path(Path(p), display_root)
 
     if output_mode == "files":
-        shown = raw[:50]
+        shown = raw_page[:50]
         out = [f"  {rel(p)}" for p in shown]
-        if len(raw) > 50:
-            out.append(f"  ... 还有 {len(raw) - 50} 个文件")
-        return f"找到 {len(raw)} 个文件包含 '{pattern}':\n" + "\n".join(out)
+        if len(raw_page) > 50:
+            out.append(f"  ... 还有 {len(raw_page) - 50} 个文件")
+        return f"找到 {len(raw_page)} 个文件包含 '{pattern}':\n" + "\n".join(out)
 
     if output_mode == "count":
         counts = []
-        for line in raw[:50]:
+        for line in raw_page[:50]:
             # rg --count / grep -cH 输出统一为 path:count；rg 单文件输出可能只有数字。
             # grep 会列出所有扫过的文件（含 0 匹配），过滤掉 0 行避免噪音。
             if ":" in line:
@@ -1226,7 +1409,7 @@ def _render_content_output(stdout: str, output_mode: str, display_root: Path,
     # content 模式：按文件分组展示（rg / grep 均输出 path:行号:文本 与 path-行号-文本）
     per_file: dict[str, list[str]] = {}
     order: list[str] = []
-    for line in raw[:_CONTENT_DISPLAY_LINES]:
+    for line in raw_page[:_CONTENT_DISPLAY_LINES]:
         m = _CONTENT_LINE_RE.match(line)
         key = rel(Path(m.group(1))) if m else "(无法解析)"
         if key not in per_file:
@@ -1238,14 +1421,23 @@ def _render_content_output(stdout: str, output_mode: str, display_root: Path,
     display = []
     for key in order:
         display.extend(per_file[key])
-    header = f"找到 {len(order)} 个文件包含 '{pattern}'（共 {len(raw)} 行输出，每文件最多展示 {_CONTENT_MATCHES_PER_FILE} 行）:\n"
+    page_info = f"，本页 {len(raw_page)} 行" if (offset > 0 or head_limit > 0) else ""
+    header = (
+        f"找到 {len(order)} 个文件包含 '{pattern}'（原始共 {len(raw)} 行{page_info}，"
+        f"每文件最多展示 {_CONTENT_MATCHES_PER_FILE} 行）:\n"
+    )
     return header + "\n".join(display)
 
 
 def _content_search(pattern: str, targets: list[Path], display_root: Path, *,
                     output_mode: str, context_lines: int, glob: str,
-                    multiline: bool, case_insensitive: bool) -> str:
-    """内容搜索统一入口（单文件与目录共用）。引擎：ripgrep 优先，回退 grep。"""
+                    multiline: bool, case_insensitive: bool,
+                    head_limit: int = 0, offset: int = 0) -> str:
+    """内容搜索统一入口（单文件与目录共用）。引擎：ripgrep 优先，回退 grep。
+
+    head_limit / offset 在「每文件截断 + 总行数截断」之前分页原始匹配行，
+    模型可翻页看全部命中（对齐 Claude Grep 的 head_limit 语义）。
+    """
     if not pattern.strip():
         return "❌ 内容搜索需要提供非空关键词"
     if output_mode not in ("content", "files", "count"):
@@ -1267,17 +1459,19 @@ def _content_search(pattern: str, targets: list[Path], display_root: Path, *,
         cmd = _build_search_cmd(engine, exe, pattern, targets, output_mode=output_mode,
                                 context_lines=context_lines, glob=glob,
                                 multiline=False, case_insensitive=case_insensitive, literal=literal)
-        result = _run_content_search_cmd(cmd, output_mode, display_root, pattern)
+        result = _run_content_search_cmd(cmd, output_mode, display_root, pattern,
+                                         head_limit=head_limit, offset=offset)
         return result + "\n⚠️ multiline 需要 ripgrep（当前环境仅有 grep），已按单行模式执行。"
 
     cmd = _build_search_cmd(engine, exe, pattern, targets, output_mode=output_mode,
                             context_lines=context_lines, glob=glob,
                             multiline=multiline, case_insensitive=case_insensitive, literal=literal)
-    return _run_content_search_cmd(cmd, output_mode, display_root, pattern)
+    return _run_content_search_cmd(cmd, output_mode, display_root, pattern,
+                                   head_limit=head_limit, offset=offset)
 
 
 def _run_content_search_cmd(cmd: list[str], output_mode: str, display_root: Path,
-                            pattern: str) -> str:
+                            pattern: str, head_limit: int = 0, offset: int = 0) -> str:
     import subprocess
 
     try:
@@ -1293,7 +1487,8 @@ def _run_content_search_cmd(cmd: list[str], output_mode: str, display_root: Path
         return f"❌ 内容搜索失败: {e}"
 
     # rg: 0=有匹配 1=无匹配 2=出错；grep 语义相同。无匹配时 stdout 为空，统一走下方提示。
-    return _render_content_output(proc.stdout, output_mode, display_root, pattern)
+    return _render_content_output(proc.stdout, output_mode, display_root, pattern,
+                                  head_limit=head_limit, offset=offset)
 
 
 @tool
@@ -1309,6 +1504,8 @@ TOOLS = [
     # 写（单工具哲学：write_file 覆写/追加，edit_file 文本替换/行区间替换/插入）
     write_file,
     edit_file,
+    # notebook 编辑（.ipynb 按 cell 改写）
+    edit_ipynb,
     # 管理
     list_files,
     delete_file,
