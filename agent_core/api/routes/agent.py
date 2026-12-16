@@ -297,6 +297,7 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str,
         collected_steps = []  # 随最终回复落库（JSON payload），刷新后回放才能重建工具卡片
         final_text = ""
         saved = False  # 正常路径落库后置 True，finally 兜底跳过（避免重复 insert）
+        thought_streamed = False  # 本轮 thinking 已通过 thought_delta 逐块发给前端
         new_native_id = native_id  # init 事件会刷新；失败时至少保住上一轮的 id
         try:
             async for ev in claude_agent.run_stream(
@@ -318,9 +319,17 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str,
                     payload = {"type": "narration", "content": ev["text"]}
                     if ev.get("id") is not None:
                         payload["id"] = ev["id"]
+                elif kind == "thought_delta":
+                    # --include-partial-messages 的增量思考：逐块推给前端做打字机效果
+                    thought_streamed = True
+                    payload = {"type": "thought_delta", "content": ev["text"]}
                 elif kind == "thought":
                     collected_steps.append({"type": "thought", "thought": ev["text"]})
                     payload = {"type": "thought", "thought": ev["text"]}
+                    if thought_streamed:
+                        # 内容已逐块流过，完整块只用于落库/历史回放，前端不再重复追加
+                        payload["streamed"] = True
+                        thought_streamed = False
                 elif kind == "tool_start":
                     tool_started_at[ev["step"]] = time.monotonic()
                     tool_args[ev["step"]] = ev.get("args") or {}
@@ -694,17 +703,23 @@ async def session_stream_active(session_id: str, request: Request):
 
 
 def _trim_events_for_replay(events: list) -> list:
-    """回放端只保留前端渲染所需的事件，裁掉高频 token 碎片。"""
+    """回放端只保留前端渲染所需的事件，裁掉高频 token / thought_delta 碎片。"""
     out = []
     pending_tokens = []
+    pending_thoughts = []
     def _flush_tokens():
         if pending_tokens:
             out.append({"type": "token_delta", "content": "".join(pending_tokens)})
             pending_tokens.clear()
+        if pending_thoughts:
+            out.append({"type": "thought_delta", "content": "".join(pending_thoughts)})
+            pending_thoughts.clear()
     for ev in events:
         t = ev.get("type")
         if t == "token":
             pending_tokens.append(ev.get("content", ""))
+        elif t == "thought_delta":
+            pending_thoughts.append(ev.get("content", ""))
         else:
             _flush_tokens()
             out.append(ev)

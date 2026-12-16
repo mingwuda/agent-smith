@@ -121,7 +121,32 @@ def main():
     # 13. narration 带稳定 id（content_index），前端据此区分「同一段增长」和「新一段输出」
     assert dup_evs[1]["id"] == 1, dup_evs[1]
 
-    print("ALL PASS (13/13)")
+    # 14. --include-partial-messages 增量思考 → thought_delta（逐 token 打字机流式）
+    assert "--include-partial-messages" in cmd, "缺少 --include-partial-messages（thinking 不会流式）"
+    partial = [
+        '{"type":"stream_event","event":{"type":"content_block_delta","index":0,'
+        '"delta":{"type":"thinking_delta","thinking":"先"}}}',
+        '{"type":"stream_event","event":{"type":"content_block_delta","index":0,'
+        '"delta":{"type":"thinking_delta","thinking":"看看"}}}',
+        # 非 thinking delta（text / input_json）不当作 thought_delta 产出
+        '{"type":"stream_event","event":{"type":"content_block_delta","index":1,'
+        '"delta":{"type":"text_delta","text":"好"}}}',
+        '{"type":"stream_event","event":{"type":"content_block_start","index":0,'
+        '"content_block":{"type":"thinking","thinking":""}}}',
+    ]
+    partial_evs = _feed(partial)
+    assert partial_evs == [
+        {"kind": "thought_delta", "text": "先"},
+        {"kind": "thought_delta", "text": "看看"},
+    ], partial_evs
+
+    # 15. 完整 thinking 块仍按旧逻辑输出 thought（供落库/历史回放），不因增量而丢失
+    evs_after = _feed([
+        '{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"先看看"}]}}',
+    ])
+    assert [e["kind"] for e in evs_after] == ["thought"], evs_after
+
+    print("ALL PASS (15/15)")
 
 
 if __name__ == "__main__":

@@ -334,6 +334,16 @@ def _parse_stream_line(line: str, step_counter: list, tool_names: dict,
     if etype == "system" and data.get("subtype") == "init":
         sid = data.get("session_id") or ""
         return [{"kind": "init", "session_id": sid}] if sid else []
+    if etype == "stream_event":
+        # --include-partial-messages 下的增量事件：thinking 逐 token 产出
+        # content_block_delta(thinking_delta)，否则 CLI 只在整段思考完成后发一条 assistant
+        # 事件，前端只能整块渲染（无打字机效果）。text/tool 仍以 assistant 完整块为准。
+        ev = data.get("event") or {}
+        if ev.get("type") == "content_block_delta":
+            delta = ev.get("delta") or {}
+            if delta.get("type") == "thinking_delta" and delta.get("thinking"):
+                return [{"kind": "thought_delta", "text": delta["thinking"]}]
+        return []
     if etype == "assistant":
         msg = data.get("message") or {}
         events = _block_events(msg.get("content") or [], step_counter, thinking_sent)
@@ -351,7 +361,7 @@ def _parse_stream_line(line: str, step_counter: list, tool_names: dict,
             "is_error": bool(data.get("is_error", False)),
             "session_id": data.get("session_id") or "",
         }]
-    return []  # stream_events / 其他控制事件忽略
+    return []  # 其他控制事件忽略
 
 
 def _mcp_flags(workdir: str) -> list:
@@ -421,6 +431,8 @@ def _build_cmd(message: str, session_id: str, model: str, workdir: str = "",
     """
     cmd = ["claude", "-p", message,
            "--output-format", "stream-json", "--verbose",
+           # 增量事件：thinking 才会逐 token 流式下发（否则整块思考在 assistant 里一次性到达）
+           "--include-partial-messages",
            # dontAsk 模式：命中 settings.permissions.deny 的破坏性操作无提示直接拒绝
            # （批处理不会空转等确认）；其余工具由 allow 白名单放行。
            # 注意：deny 优先级高于 --allowedTools，故写类工具必须从 deny 移出并加入 allow，

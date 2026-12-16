@@ -1715,6 +1715,33 @@ function handleStreamEvent(data) {
       break;
     }
 
+    case 'thought_delta': {
+      // claude CLI --include-partial-messages 的增量思考（打字机效果）：
+      // 逐块文本追加到顶部思考面板，不触发 step 提升 / 历史记录；完整 thought 事件到达时才落历史块。
+      if (_isReplaying && !_isReconstructing) break;
+      const delta = data.content || '';
+      if (!delta) break;
+      _finalizeReasoning();
+      hideTyping();
+      removeThinkingHint();
+      removeGeneratingBadge();
+      hasToolCalls = true;
+      ensureStepsContainer();
+      var _cardDelta = getResponseCard();
+      if (_cardDelta) {
+        var _segToolDelta = _cardDelta.querySelector('.seg-tool');
+        if (_segToolDelta) _segToolDelta.classList.remove('pending-header');
+      }
+      if (!_thinkingEl || !_thinkingEl.isConnected) _upsertThinkingPanel('');
+      const _deltaContentEl = _thinkingEl && _thinkingEl.querySelector('.reasoning-content');
+      if (_deltaContentEl) {
+        _deltaContentEl.appendChild(document.createTextNode(delta));
+        _deltaContentEl.scrollTop = _deltaContentEl.scrollHeight;
+      }
+      smartScroll(container);
+      break;
+    }
+
     case 'thought': {
       _finalizeReasoning();       // 思考阶段结束（本轮为工具轮）
       // 连续 thought 不再结束/替换面板——由 _upsertThinkingPanel 追加并滚动，实现实时更新
@@ -1743,7 +1770,8 @@ function handleStreamEvent(data) {
       }
 
       // ── 实时流：思考面板持续追加最新一段并自动滚到底部（历史回放只保留折叠记录）
-      if (!_isReplaying) _upsertThinkingPanel(thoughtHtml);
+      // streamed=true 表示后端已用 thought_delta 逐块渲染过，完整块只补历史记录，避免重复。
+      if (!_isReplaying && !data.streamed) _upsertThinkingPanel(thoughtHtml);
 
       // 持久化的思考记录：直接挂到「第一段·执行历史」（默认折叠），不再进执行区。
       // ponytail: 旧逻辑把 .thought-block append 到 currentStepsEl 底部，等待下一次
