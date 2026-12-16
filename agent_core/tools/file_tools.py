@@ -537,12 +537,9 @@ def _read_xlsx(full: Path, rel: str) -> str:
     return f"📄 {rel}\nxlsx\n{'─' * 60}\n{body}"
 
 
-def _read_ipynb(full: Path, rel: str) -> str:
-    """ipynb：转成 markdown-ish 纯文本（stdlib json，无需 nbformat）。"""
-    try:
-        data = json.loads(full.read_text(encoding="utf-8"))
-    except Exception as e:
-        return f"❌ ipynb 解析失败: {e}"
+def _nb_render_text(full: Path) -> str:
+    """ipynb 全文转 markdown-ish 纯文本（stdlib json，无需 nbformat），不含 header。"""
+    data = json.loads(full.read_text(encoding="utf-8"))
     out = []
     for i, cell in enumerate(data.get("cells", []), 1):
         ctype = cell.get("cell_type", "?")
@@ -556,10 +553,45 @@ def _read_ipynb(full: Path, rel: str) -> str:
                     out.append(f"--- output(stream) ---\n{''.join(o.get('text', []))}")
                 elif o.get("output_type") == "error":
                     out.append(f"--- output(error) ---\n{''.join(o.get('traceback', []))}")
-    body = "\n\n".join(out)
+    return "\n\n".join(out)
+
+
+def _read_ipynb(full: Path, rel: str, start_line: int = 0, max_lines: int = 500) -> str:
+    """ipynb 转 markdown-ish 纯文本，支持 start_line/max_lines 按行分段（与文本文件同参）。
+
+    分段后单段仍超长（罕见：单 cell 巨大）时，完整原文转存 .agent_overflow/，中间不丢。
+    """
+    try:
+        text = _nb_render_text(full)
+    except Exception as e:
+        return f"❌ ipynb 解析失败: {e}"
+    lines = text.splitlines(keepends=True)
+    total_lines = len(lines)
+    start_line = max(0, int(start_line or 0))
+    max_lines = max(1, min(int(max_lines or 500), 5000))
+    if start_line >= total_lines:
+        return f"❌ 起始行 {start_line} 超出 notebook 文本总行数 {total_lines}"
+    end_line = min(start_line + max_lines, total_lines)
+    body = "".join(lines[start_line:end_line]).rstrip("\n")
+
+    # ponytail: 单段超长只截头并转存全文（与文本路径一致用 save_overflow），
+    # 已知天花板：单 cell 巨大时头 8k 后内容需按行回查转存文件
+    overflow = ""
     if len(body) > _NB_MAX_CHARS:
+        spill = save_overflow(text, tag="ipynb")
+        overflow = overflow_hint(spill, len(body))
         body = body[:_NB_MAX_CHARS] + f"\n…(超过 {_NB_MAX_CHARS} 字符已截断)"
-    return f"📄 {rel}\nJupyter notebook\n{'─' * 60}\n{body}"
+
+    footer = ""
+    if end_line < total_lines:
+        footer = (
+            f"\n{'─' * 60}\n💡 剩余 {total_lines - end_line} 行，"
+            f"继续: read_file(\"{rel}\", start_line={end_line}, max_lines={max_lines})"
+        )
+    return (
+        f"📄 {rel}\nJupyter notebook\n行范围: {start_line}–{end_line} / {total_lines} 行\n"
+        f"{'─' * 60}\n{body}{overflow}{footer}"
+    )
 
 
 def _nb_cell_source(cell: dict) -> str:
@@ -730,7 +762,7 @@ def read_file(path: str, start_line: int = 0, max_lines: int = 500, page: int = 
       - .pdf        → 抽取文本按页返回；扫描版无文本会提示改用 ocr_image
       - .docx       → 抽取全部段落（每 40 段一"页"，用 page 翻阅）
       - .xlsx       → 抽取各 sheet 单元格
-      - .ipynb      → cell + 输出转纯文本
+      - .ipynb      → cell + 输出转纯文本（同样支持 start_line/max_lines 按行分段）
       - .json/.csv  → 直接读（json 自动美化便于行号定位）
       - .png/.jpg/.jpeg/.webp/.gif/.bmp → 图片直接附带进工具结果（视觉模型可看）；
         当前模型不支持视觉时自动降级为视觉模型生成的文字描述
@@ -765,7 +797,7 @@ def read_file(path: str, start_line: int = 0, max_lines: int = 500, page: int = 
     if suffix == ".xlsx":
         return _read_xlsx(full, rel)
     if suffix == ".ipynb":
-        return _read_ipynb(full, rel)
+        return _read_ipynb(full, rel, int(start_line or 0), int(max_lines or 500))
     if suffix in (".json", ".csv"):
         return _read_structured(full, rel)
     if suffix in _IMAGE_MIME:

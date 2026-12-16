@@ -129,6 +129,30 @@ def test_read_and_edit_cell_numbering_consistent(tmp_path):
     assert "cell 1 (code)" in r and "print(42)" in r
 
 
+def test_read_ipynb_paged_and_overflow(tmp_path):
+    ws = _set_ws(str(tmp_path))
+    # 大 notebook：cell 2 源码 > _NB_MAX_CHARS，默认分段会截断并转存全文
+    big = "\n".join(f"line{i}" for i in range(3000))
+    cells = [
+        {"cell_type": "code", "source": ["print(1)"], "outputs": [], "metadata": {}, "execution_count": None},
+        {"cell_type": "code", "source": [big], "outputs": [], "metadata": {}, "execution_count": None},
+    ]
+    (ws / "big.ipynb").write_text(json.dumps({"cells": cells, "metadata": {}, "nbformat": 4}), encoding="utf-8")
+
+    out = read_file.invoke({"path": "big.ipynb"})
+    assert "剩余" in out, out[-300:]          # 有续读 footer
+    spill = read_file.invoke({"path": "big.ipynb", "start_line": 0, "max_lines": 5000})
+    assert "已保存" in spill and ".agent_overflow/" in spill, spill[-400:]
+    # 按行回查转存文件能拿回被截掉的中间段
+    # （spill 是 rstrip("\n") 后的渲染文本，每行无尾换行，偏移与源码行号不一致）
+    spill_files = sorted((ws / OVERFLOW_DIR_NAME).iterdir(), key=lambda p: p.name)
+    mid = read_file.invoke({"path": f"{OVERFLOW_DIR_NAME}/{spill_files[-1].name}", "start_line": 32, "max_lines": 1})
+    assert "line28" in mid, mid
+
+    # start_line 越界报错
+    assert "超出" in read_file.invoke({"path": "big.ipynb", "start_line": 99999})
+
+
 # ── 场景白名单 ──
 
 def test_analysis_scene_has_edit_file():
