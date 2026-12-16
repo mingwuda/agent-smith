@@ -44,10 +44,62 @@ def test_write_tools_are_allowed():
 
 
 def test_destructive_commands_still_denied():
-    """安全边界不能回退：破坏性命令仍必须被 deny。"""
-    denied = " ".join(_PERMISSION_DENY_RULES)
-    for danger in ("rm", "mkfs", "shutdown", "git push", "git reset"):
-        assert f"Bash({danger}" in denied, f"破坏性命令 {danger} 未被拦截"
+    """安全边界不能回退：破坏性命令仍必须被 deny。
+
+    2026-12-16 口径调整：普通 `git push` 已放行（对齐主 agent 只拦强推），
+    这里改断言"强推变体"被拦，而不是整条 git push。
+    """
+    # 无参数前缀的破坏性命令：整条命令都该拦（rm/mkfs/shutdown 没有安全变体）
+    for danger in ("rm", "mkfs", "shutdown", "git reset"):
+        assert any(
+            r == f"Bash({danger}:*)" for r in _PERMISSION_DENY_RULES
+        ), f"破坏性命令 {danger} 未被整条拦截"
+
+    # git push：只拦强推（覆盖远程历史，不可逆），普通 push 放行
+    force_rules = [
+        r for r in _PERMISSION_DENY_RULES
+        if r.startswith("Bash(git push --force") or r.startswith("Bash(git push -f")
+    ]
+    assert force_rules, "强推变体（--force / -f）必须被 deny"
+    # 普通 git push（不带 --force/-f 前缀）不得被整条 deny，否则会退化成"推不了代码"
+    assert not any(r == "Bash(git push:*)" for r in _PERMISSION_DENY_RULES), \
+        "普通 git push 被整条 deny，推送能力丢失"
+
+
+def _bash_denied_prefixes():
+    """提取所有 Bash(...) 型 deny 规则的前缀（去掉 Bash( 与 :*) 外壳）。"""
+    out = []
+    for r in _PERMISSION_DENY_RULES:
+        if not r.startswith("Bash("):
+            continue
+        inner = r[len("Bash("):]
+        if inner.endswith(":*)"):
+            inner = inner[:-len(":*)")]
+        out.append(inner)
+    return out
+
+
+def test_normal_git_push_allowed_force_variants_denied():
+    """锁定 git push 权限口径：普通推送放行，强推（含 --force-with-lease）被拦。
+
+    Claude Code 的 `Bash(prefix:*)` 是前缀匹配：命令串以 prefix 开头即命中。
+    本测试验证"我们下发的规则前缀集合"对各类 push 命令的覆盖关系正确——
+    即普通 push 不命中任何前缀，--force/-f/--force-with-lease 都命中。
+    """
+    prefixes = _bash_denied_prefixes()
+
+    def hit(cmd: str) -> bool:
+        return any(cmd == p or cmd.startswith(p) for p in prefixes)
+
+    # 普通推送：必须放行
+    assert not hit("git push origin multi-agent"), "普通 git push 被误拦"
+    assert not hit("git push -u origin main"), "git push -u 被误拦"
+    # 强推变体：必须被拦
+    assert hit("git push --force origin main"), "--force 未被拦"
+    assert hit("git push -f origin main"), "-f 未被拦"
+    # 用户要求确认的变体：--force-with-lease 以 "git push --force" 为前缀 → 应被拦
+    assert hit("git push --force-with-lease origin main"), \
+        "--force-with-lease 未被 --force 前缀规则覆盖"
 
 
 def test_deny_and_allow_have_no_conflict():
@@ -82,6 +134,7 @@ if __name__ == "__main__":
     test_write_tools_are_not_denied()
     test_write_tools_are_allowed()
     test_destructive_commands_still_denied()
+    test_normal_git_push_allowed_force_variants_denied()
     test_deny_and_allow_have_no_conflict()
     test_runtime_settings_carries_both_lists()
     test_build_cmd_passes_allowed_tools()

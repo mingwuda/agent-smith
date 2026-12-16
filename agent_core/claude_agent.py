@@ -186,7 +186,10 @@ _PERMISSION_DENY_RULES = [
     # 破坏性/不可逆 shell 命令（与主 agent shell_tools._HIGH_RISK_PATTERNS 对齐的子集）
     "Bash(rm:*)", "Bash(rmdir:*)", "Bash(dd:*)", "Bash(mkfs:*)",
     "Bash(shutdown:*)", "Bash(reboot:*)", "Bash(halt:*)", "Bash(poweroff:*)",
-    "Bash(chmod:*)", "Bash(chown:*)", "Bash(git push:*)",
+    # 只拦强推（覆盖远程历史，不可逆）；普通 git push 放行，对齐主 agent
+    # shell_tools._HIGH_RISK_PATTERNS（只 deny --force / -f 变体）。
+    "Bash(chmod:*)", "Bash(chown:*)",
+    "Bash(git push --force:*)", "Bash(git push -f:*)",
     "Bash(git reset:*)", "Bash(git clean:*)",
 ]
 
