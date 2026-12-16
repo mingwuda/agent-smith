@@ -190,18 +190,19 @@ function stopCurrentRun() {
   // 只停止「当前可见会话」的运行（多会话并发时，其它后台会话不受影响）
   const rt = sessionRuntimes.get(visibleSessionKey);
   if (!rt || rt.status !== 'streaming') return;
-  // resume 接管场景：agent 跑在后端，前端没有真实 fetch 可 abort，只有轮询。
-  // 通过 _resumeStop 停轮询、还原按钮并把该前台 run 置为 done（后台任务仍会跑完）。
-  if (typeof rt._resumeStop === 'function') {
-    rt._resumeStop();
-    return;
-  }
-  if (!rt.controller) return;
+  const resumeStop = typeof rt._resumeStop === 'function' ? rt._resumeStop : null;
+  if (!resumeStop && !rt.controller) return;
   userStoppedCurrentRun = true;
-  rt.controller.abort();
   _uiToast(t('runStopRequested'), 'warn');
-  sendBtn.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10" rx="2" fill="currentColor"/></svg>';
-  sendBtn.disabled = true;
+  if (resumeStop) {
+    // resume 接管场景：没有真实 fetch 可 abort，停轮询并还原前台 UI；
+    // 后台 driver 仍要继续 cancel（不能早退，否则停止按钮只停前端画面）。
+    resumeStop();
+  } else {
+    rt.controller.abort();
+    sendBtn.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10" rx="2" fill="currentColor"/></svg>';
+    sendBtn.disabled = true;
+  }
 
   // 彻底终止：仅 abort 浏览器到后端的 SSE 连接只能断开订阅，后台 driver 仍会跑完。
   // 调用后端 cancel 端点取消 driver 的 asyncio task，让真正的 stream 停止并走清理。
@@ -844,6 +845,9 @@ async function send(queuedText) {
   renderAttachmentPreview();
   resizeComposer();
   userStoppedCurrentRun = false;
+  // 新一轮真实 SSE 发送：清掉上一轮 resume 接管留下的 _resumeStop，否则停止按钮会
+  // 命中旧回调早退，既不 abort 新连接也不向后端发 cancel（停止无效）。
+  delete rt._resumeStop;
   rt.status = 'streaming';
   rt.controller = new AbortController();
   rt.events = [];

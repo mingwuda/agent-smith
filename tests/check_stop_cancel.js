@@ -128,20 +128,30 @@ function runCase2() {
 runCase2();
 assert(cancelTargets.length === 1 && cancelTargets[0].url === '/sessions/C/cancel', '无 rt.sessionId 时回退到 currentSessionId (url=' + (cancelTargets[0] && cancelTargets[0].url) + ')');
 
-// 用例3：resume 接管路径走 _resumeStop，不发 cancel（前置早退）
+// 用例3：resume 接管路径走 _resumeStop，且仍必须向后端发 cancel
+// （旧实现早退只停轮询、不 cancel driver → 停止按钮无法终止后台 claude 请求）
 function runCase3() {
   cancelTargets = [];
   abortCount = 0;
   let resumeStopped = false;
   const rt = makeRuntime('B_web', 'B');
-  rt._resumeStop = () => { resumeStopped = true; };
+  rt._resumeStop = () => { resumeStopped = true; delete rt._resumeStop; rt.controller = null; };
   sandbox.sessionRuntimes.set('B_web', rt);
   sandbox.visibleSessionKey = 'B_web';
   fn();
   assert(resumeStopped === true, 'resume 接管会话走 _resumeStop');
-  assert(cancelTargets.length === 0 && abortCount === 0, 'resume 路径不 abort、不发 cancel');
+  assert(abortCount === 0, 'resume 路径不 abort（无真实 fetch）');
+  assert(cancelTargets.length === 1 && cancelTargets[0].url === '/sessions/B/cancel',
+    'resume 路径仍向后端发 cancel，彻底终止后台 driver (url=' + (cancelTargets[0] && cancelTargets[0].url) + ')');
 }
 runCase3();
+
+// 用例3b：send() 发起新一轮前必须清掉上一轮 resume 接管残留的 _resumeStop，
+// 否则后续停止会命中旧回调早退（既不 abort 也不 cancel）。
+assert(/userStoppedCurrentRun\s*=\s*false;[\s\S]{0,240}?delete\s+rt\._resumeStop;/.test(src),
+  'send() 重置 _resumeStop（防上一轮 resume 回调劫持停止按钮）');
+assert(/delete\s+rt0\._resumeStop;/.test(fs.readFileSync(path.join(__dirname, '..', 'desktop', 'js', 'features', 'sessions.js'), 'utf8')),
+  'resume 的 stop() 收尾时清掉 _resumeStop');
 
 // 用例4（异步）：取消失败（后端报「无运行中任务」）→ 用 toast 轻提示，不再往消息区插入第二条系统消息
 (async () => {

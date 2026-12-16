@@ -720,6 +720,8 @@ async function resumeActiveStream(sessionId, source) {
     if (stopped) return;
     stopped = true;
     delete _resumePollTimers[key];
+    delete rt0._resumeStop;
+    rt0.controller = null;
     // 收尾：本轮 done/error 已由回放触发，清理可见区 UI 状态并还原发送按钮
     if (typeof _finalizeReasoning === 'function') _finalizeReasoning();
     if (typeof _finalizeThinking === 'function') _finalizeThinking();

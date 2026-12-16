@@ -301,8 +301,7 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str,
         try:
             async for ev in claude_agent.run_stream(
                     wire_message, native_id, workdir, model=model,
-                    resume=False, base_url=base_url, api_key=api_key,
-                    keep_alive_on_close=True):
+                    resume=False, base_url=base_url, api_key=api_key):
                 kind = ev["kind"]
                 payload = None
                 if kind == "init":
