@@ -63,6 +63,12 @@ class UpdateError(Exception):
     """更新过程中的可预期错误（不抛给上层，只记日志）。"""
 
 
+# 最近一次 check_update 的结果缓存。启动时的后台检查（check_update_async）写入，
+# /update/status 读取，让页面加载不必再发起实时网络请求。手动 /update/check 走
+# 实时检查并直接返回给前端，不回写这里（ponytail: 单点写入，够用）。
+LAST_CHECK_RESULT: dict[str, Any] | None = None
+
+
 def _current_backend_dir() -> Path:
     """返回后端代码目录（补丁包内的相对路径即相对于此目录）。
 
@@ -145,7 +151,7 @@ def _parse_gitee_manifest(url: str) -> dict[str, Any] | None:
             return None
         api_url = (
             "https://gitee.com/api/v5/repos/mingwuda/desktop-agent"
-            f"/releases/{tag}"
+            f"/releases/tags/{tag}"
         )
         r = _get(api_url)
         if r.status_code != 200:
@@ -177,7 +183,7 @@ def _parse_gitee_latest_legacy(url: str) -> dict[str, Any] | None:
             return None
         api_url = (
             "https://gitee.com/api/v5/repos/mingwuda/desktop-agent"
-            f"/releases/{tag}"
+            f"/releases/tags/{tag}"
         )
         r = _get(api_url)
         if r.status_code != 200:
@@ -596,7 +602,9 @@ def check_update_async(update_server: str = "", callback=None) -> None:
     """后台线程检查更新，完成后调用 callback(result)。"""
 
     def _run():
+        global LAST_CHECK_RESULT
         result = check_update(update_server=update_server)
+        LAST_CHECK_RESULT = result
         if callback:
             try:
                 callback(result)

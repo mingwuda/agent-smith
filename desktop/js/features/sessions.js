@@ -821,31 +821,118 @@ function recoverInterruptedStream(sessionId, source) {
 // 后端约每 2s 一个 ping/progress 心跳；回到页面后若超过该阈值仍无任何事件，
 // 视为连接被系统/运营商静默掐断（reader 可能还没来得及 reject），主动 abort 后接管。
 var _RESUME_STALE_MS = 15000;
-function _autoResumeVisibleSession() {
-  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+// 核心判定：当前可见会话的 live 连接是否已"僵死"（断连/被系统掐断），需要主动接管。
+// 返回 true=应接管；false=连接健康或本会话无需接管。供事件驱动（visibilitychange/online）
+// 与周期兜底轮询共用同一套逻辑。
+//   - controllerDead：rt.controller 已丢失/已 abort（真实断连/前端超时已 abort）。
+//   - stale：超过 15s 没收到任何字节（后端心跳 2s 一次；移动端熄屏连接被系统静默
+//     掐断时 reader 往往不 reject，只能靠"长时间无字节"判僵死）。
+function _visibleStreamStale() {
   var sid = (typeof currentSessionId !== 'undefined' && currentSessionId) ||
             (typeof threadId !== 'undefined' ? threadId : null);
-  if (!sid) return;
+  if (!sid) return false;
   var src = (typeof currentSessionSource !== 'undefined' && currentSessionSource) || 'web';
   var key = sid + '_' + src;
-  if (visibleSessionKey !== key) return;
+  if (visibleSessionKey !== key) return false;
   var rt = sessionRuntimes.get(key);
-  if (!rt || rt.status !== 'streaming') return;
+  if (!rt || rt.status !== 'streaming') return false;
 
   var controllerDead = !rt.controller || (rt.controller.signal && rt.controller.signal.aborted);
   // ponytail: 僵死判定天花板——依赖后端 2s 心跳刷新 lastStreamEventAt；
   // 若未来心跳间隔调整，这里的 15s 阈值需同步放宽（升级路径：改由后端在 SSE 里带时间戳）。
   var stale = (typeof lastStreamEventAt === 'number') &&
               Date.now() - lastStreamEventAt > _RESUME_STALE_MS;
-  if (!controllerDead && !stale) return;  // 连接健康，无需恢复
+  return controllerDead || stale;
+}
 
+// 熄屏唤醒后的兜底探测：当前可见会话的 live 连接僵死（controller 已死/15s 无字节）
+// 且后端也没有可接管的 run（任务实际已结束，如熄屏期间已跑完）。
+// 此时 UI 卡在 streaming 半成品画面：后台会话结束不会渲染进可见区，
+// 只能手动刷新才能看到最终回复（2026-12-16 熄屏实测事故：JEPA 那轮请求
+// 亮屏前已结束，亮屏后界面上只剩用户提问，最终回答一直不出现）。
+// 判定三条件缺一不可：stale（防连接健康时误刷）、backend 无 active run（防把
+// 「还在跑」的 run 误判成已结束而抢在实时画面前重建画面）、可见会话仍是同一个。
+// 满足则直接重载该会话历史——后端 done 终态一定已落库（_save_assistant_result
+// 在 clear_running 之前），lite 接口全文返回，重载即把最终回复渲染出来。
+// 本函数 30s 一次：任务在熄屏期间已结束的场景，重载一次即可命中；未结束的 run
+// 每次探测都返回 active → 不动作，等跑完自然命中，也不会反复刷新。
+async function _finishStaleSessionRecovery() {
+  if (!_visibleStreamStale()) return false;
+  var sid = (typeof currentSessionId !== 'undefined' && currentSessionId) ||
+            (typeof threadId !== 'undefined' ? threadId : null);
+  if (!sid) return false;
+  var src = (typeof currentSessionSource !== 'undefined' && currentSessionSource) || 'web';
+  var key = sid + '_' + src;
+  var data;
+  try {
+    var res = await fetch('/sessions/' + encodeURIComponent(sid) + '/stream/active');
+    if (!res.ok) return;
+    data = await res.json();
+  } catch (e) { return; }  // 断网时不动作，等下次探测/连接恢复
+  if (!data || !data.active || !data.message_id) return false;  // 无落盘 run（真断网/服务重启过）→ 走实时接管
+  if (data.running) return false;  // 还在跑 → 走实时接管（回放 + 轮询续看）
+  if (visibleSessionKey !== key) return false;  // 用户已切走 → 切回时 switchSession 自行重建
+  // 后端确认本轮已结束：重载历史把最终回复渲染出来（loading hint + 滚动兜底已在内部）
+  await loadSessionMessages(sid, src, { limit: 20, offset: -20 });
+  if (typeof loadSessions === 'function') loadSessions();
+  if (typeof refreshStats === 'function') refreshStats();
+  return true;
+}
+
+// 若当前可见会话的流式连接已僵死，主动接管后台仍在跑的 run（幂等，靠 recoverInterruptedStream 去重）。
+// 手机熄屏场景的关键：接管时不检查 visibilityState——页面刚从冻结/后台恢复，
+// document 可能仍是 hidden（或即将转 visible），此时若因 hidden 直接 return，
+// 自动接管会被跳过，用户只能手动刷新。接管逻辑自身已有「会话切走不抢画面」的守卫。
+// 两条路：backend 还在跑 → 实时接管（回放已落盘事件 + 轮询增量续看）；
+// backend 已结束 → 直接重载历史（见 _finishStaleSessionRecovery）。
+function _autoResumeVisibleSession() {
+  if (!_visibleStreamStale()) return;
+  var sid = (typeof currentSessionId !== 'undefined' && currentSessionId) ||
+            (typeof threadId !== 'undefined' ? threadId : null);
+  if (!sid) return;
+  var src = (typeof currentSessionSource !== 'undefined' && currentSessionSource) || 'web';
+  var key = sid + '_' + src;
+  var rt = sessionRuntimes.get(key);
   // 先掐掉旧订阅连接：使其 reader 走 AbortError 静默分支（不弹"连接中断"、不重复接管），
   // 再由本函数主动接管后台 run。
-  if (rt.controller && !(rt.controller.signal && rt.controller.signal.aborted)) {
+  if (rt && rt.controller && !(rt.controller.signal && rt.controller.signal.aborted)) {
     try { rt.controller.abort(); } catch (e) {}
   }
-  recoverInterruptedStream(sid, src).catch(function() {});
+  // 探测后端分流：已结束→重载历史定稿；还在跑→实时接管。
+  // 已结束的 run 绝不能再走 recoverInterruptedStream——它的 resumeActiveStream
+  // 对 running=false 只刷侧边栏列表（loadSessions），消息面板的重建交给
+  // _finishStaleSessionRecovery 的 loadSessionMessages 完成。
+  _finishStaleSessionRecovery()
+    .then(function(handled) {
+      if (handled) return;  // 已结束：历史重载已由 _finishStaleSessionRecovery 完成
+      recoverInterruptedStream(sid, src).catch(function() {});  // 还在跑：实时接管
+    })
+    .catch(function() {});
 }
+
+// ---------- 移动端熄屏兜底：不依赖 visibilitychange 的周期活性探测 ----------
+// visibilitychange 在锁屏灭屏/页面冻结唤醒时不保证触发（Android 部分机型锁屏
+// 灭屏 document 仍 visible、iOS 后台冻结 visibility 一直 hidden），事件驱动路径可能漏。
+// 这里起一个 30s 周期的轻量轮询：只要当前可见会话 streaming 且 15s 无字节，就无脑接管。
+// 即便浏览器把后台 setInterval 节流到每分钟一次，唤醒后第一次 JS 执行机会就会续上
+// 断掉的流——无需用户手动刷新。recoverInterruptedStream 自带 _recoverInflight 去重，安全。
+var _streamStalePollTimer = null;
+function _startStreamStalePoll() {
+  if (_streamStalePollTimer) return;
+  _streamStalePollTimer = setInterval(function() {
+    try { _autoResumeVisibleSession(); } catch (e) {}
+  }, 30000);
+}
+
+// 模块加载即启动兜底轮询（幂等）。内部 30s 一次，仅在「可见会话 streaming 且 15s 无字节」
+// 时才真正接管；空闲页面上 _autoResumeVisibleSession 会因 rt.status!=='streaming' 直接返回，
+// 开销可忽略。这是熄屏场景的核心安全网：不依赖 visibilitychange 是否触发。
+if (typeof document !== 'undefined' && document.readyState !== 'loading') {
+  _startStreamStalePoll();
+} else if (typeof document !== 'undefined') {
+  document.addEventListener('DOMContentLoaded', _startStreamStalePoll, { once: true });
+}
+
 document.addEventListener('visibilitychange', function() {
   if (document.visibilityState === 'visible') _autoResumeVisibleSession();
 });

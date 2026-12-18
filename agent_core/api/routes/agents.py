@@ -8,12 +8,15 @@ import asyncio
 import re
 import shutil
 import subprocess
+import time
 from typing import Any
 
+import requests
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from logger import get_logger
+from updater import _ver_key
 
 logger = get_logger(__name__)
 router = APIRouter(tags=["agents"])
@@ -53,6 +56,38 @@ def _detect_cli(command: str) -> dict[str, Any]:
         return {"installed": True, "version": "", "path": path, "error": str(e)}
 
 
+# claude 的更新检查：npm registry 查 latest（registry.npmmirror.com，国内可达），
+# 已装版本小于 latest 时卡片显示「更新到 x.y.z」。10 分钟缓存，进页面不每次打网络。
+# ponytail: 只覆盖 claude（npm 分发）；codex/hermes 接入各自源后照抄这段。
+_NPM_REGISTRY = "https://registry.npmmirror.com"
+_LATEST_TTL = 600
+_latest_cache: dict[str, Any] = {"v": "", "at": 0.0}
+
+
+def _npm_latest_version(pkg: str) -> str:
+    now = time.time()
+    if _latest_cache["v"] and now - _latest_cache["at"] < _LATEST_TTL:
+        return _latest_cache["v"]
+    try:
+        r = requests.get(f"{_NPM_REGISTRY}/{pkg}/latest", timeout=8)
+        v = str(r.json().get("version", "")) if r.status_code == 200 else ""
+    except Exception as e:  # noqa: BLE001 - 查不到最新版不算故障，只是不提示更新
+        logger.warning("npm latest %s failed: %s", pkg, e)
+        v = ""
+    _latest_cache.update(v=v, at=now)
+    return v
+
+
+def _attach_update(d: dict[str, Any], detected: dict[str, Any]) -> None:
+    """有更新时给卡片加 updateTo 字段；查不到 latest 则不加（宁可不提示）。"""
+    if d["id"] != "claude" or not detected.get("installed"):
+        return
+    latest = _npm_latest_version("@anthropic-ai/claude-code")
+    cur = detected.get("version", "")
+    if latest and cur and _ver_key(latest) > _ver_key(cur):
+        d["updateTo"] = latest
+
+
 @router.get("/agents/status")
 def agents_status():
     """返回 Agent 卡片数据：内置 Desktop Agent + CLI 检测（claude/codex/hermes）。"""
@@ -62,7 +97,9 @@ def agents_status():
         if d["status"] == "builtin":
             item.update({"installed": True, "version": "", "path": "", "error": ""})
         else:
-            item.update(_detect_cli(d["command"]))
+            detected = _detect_cli(d["command"])
+            item.update(detected)
+            _attach_update(item, detected)
         agents.append(item)
     return {"agents": agents}
 

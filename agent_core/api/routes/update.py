@@ -1,12 +1,16 @@
 """更新相关 API。"""
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import APIRouter
 from pydantic import BaseModel
 
+import updater
 from api.deps import admin_required
 from config import AgentConfig
 from updater import check_update, install_update
+from version import __version__
 
 router = APIRouter()
 
@@ -43,6 +47,18 @@ class UpdateInstallResponse(BaseModel):
 def api_check_update():
     config = AgentConfig.load()
     return check_update(update_server=config.update_server or "")
+
+
+@router.get("/update/status", response_model=UpdateCheckResponse)
+def api_update_status():
+    """启动时后台检查的缓存结果；尚未完成时按「无更新、无错误」返回。"""
+    r = updater.LAST_CHECK_RESULT
+    if r is None:
+        return UpdateCheckResponse(
+            current_version=__version__, latest_version=__version__,
+            has_update=False, changelog="", error="",
+        )
+    return UpdateCheckResponse(**r)
 
 
 @router.post("/update/install", response_model=UpdateInstallResponse)

@@ -857,6 +857,45 @@ async function quickSwitchProvider(providerId) {
 
 let lastUpdateCheck = null;
 
+// 顶栏更新角标：读启动时后台检查的缓存（/update/status），有更新则显示，点击直达更新页。
+// 后端已内置 /update/check；这里只消费缓存，页面加载不再发起实时网络检查。
+async function checkUpdateBadge() {
+  const badge = document.getElementById('update-badge');
+  if (!badge || !isAdmin) return;
+  try {
+    const res = await fetch('/update/status');
+    const data = await res.json();
+    applyUpdateBadge(data);
+  } catch {}
+}
+
+function applyUpdateBadge(data) {
+  const badge = document.getElementById('update-badge');
+  if (!badge) return;
+  if (data && data.has_update && !data.error) {
+    const verEl = document.getElementById('update-badge-ver');
+    if (verEl) verEl.textContent = data.latest_version || '新';
+    badge.style.display = '';
+    badge.title = (currentLanguage === 'en' ? 'New version ' : '发现新版本 ') +
+      (data.latest_version || '') + (currentLanguage === 'en' ? ', click to view' : '，点击查看');
+  } else {
+    badge.style.display = 'none';
+  }
+}
+
+// 顶栏角标点击 → 打开设置并跳到更新页
+function goUpdatePanel() {
+  openSettings();
+  switchSettingsTab('update');
+  renderUpdatePanel();
+}
+
+// 启动时的后台检查已在后端进行（main.py _check_update_on_startup），
+// 这里把结果缓存到 lastUpdateCheck 供安装按钮复用，不额外发请求。
+async function refreshUpdateBadgeFromStartup() {
+  await checkUpdateBadge();
+}
+
 async function renderUpdatePanel() {
   if (!settingsData) return;
   const serverInput = document.getElementById('s-update-server');
@@ -877,6 +916,7 @@ async function checkForUpdate() {
     const data = await res.json();
     lastUpdateCheck = data;
     if (curEl) curEl.textContent = data.current_version || '—';
+    applyUpdateBadge(data);  // 手动检查的结果同样同步到顶栏角标
     if (data.error) {
       if (feedback) { feedback.textContent = '⚠️ ' + data.error; feedback.className = 'save-feedback err'; }
       if (installBtn) installBtn.disabled = true;
@@ -924,6 +964,11 @@ async function installUpdate() {
     });
     const data = await res.json();
     if (data.ok) {
+      // 安装完成后撤掉顶栏角标（重启生效前不再提示同一版本）
+      const badge = document.getElementById('update-badge');
+      if (badge) badge.style.display = 'none';
+      // 借鉴 ekko studio：下载/应用完成后主动询问是否立即重启
+      if (confirm(t('updateRestartConfirm'))) { await restartBackend(); return; }
       const needRestart = currentLanguage === 'en'
         ? 'Installed. Please restart the backend to apply.'
         : '安装完成，请重启后端以生效。';

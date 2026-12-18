@@ -109,6 +109,15 @@
   #mcp-badge.has-connected .mcp-badge-count { background: #34c759; color: #fff; }
   #mcp-badge.has-error .mcp-badge-count { background: #ff3b30; color: #fff; }
 
+  /* ── 顶栏更新角标（借鉴 ekko studio 的 Check for Updates） ── */
+  #update-badge {
+    display: flex; align-items: center; gap: 2px;
+    padding: 4px 8px; border-radius: 8px; cursor: pointer;
+    font-size: 13px; color: #555; user-select: none;
+  }
+  #update-badge:hover { background: #f0f0f5; }
+  #update-badge .mcp-badge-count { background: #ff9500; color: #fff; font-weight: 600; }
+
   .mcp-dropdown {
     position: absolute; top: 100%; right: 0; min-width: 260px; max-height: 360px; overflow-y: auto;
     background: #fff; border: 1px solid #e0e0e3; border-radius: 10px;

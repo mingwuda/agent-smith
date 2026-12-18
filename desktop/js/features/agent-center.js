@@ -30,7 +30,9 @@ const AgentCenter = (function () {
       id: r.id, name: r.name, icon: r.icon || '🤖', tags: tags,
       version: r.version ? 'v' + r.version : '',
       status: status, path: r.path || '', error: r.error || '',
-      actions: status === 'missing' ? ['settings', 'install'] : ['settings', 'view']
+      updateTo: r.updateTo || '',
+      actions: status === 'missing' ? ['settings', 'install']
+        : (r.updateTo ? ['settings', 'update', 'view'] : ['settings', 'view'])
     };
   }
 

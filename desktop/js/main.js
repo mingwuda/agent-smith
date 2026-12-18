@@ -77,6 +77,8 @@ setInterval(loadSessions, 60000);
     }
     refreshSkills();
     refreshStats();
+    // 顶栏更新角标：消费后端启动检查的缓存结果（借鉴 ekko studio 的 Check for Updates）
+    if (typeof checkUpdateBadge === 'function') checkUpdateBadge();
     // 加载 Case→Skill 蒸馏候选（待确认技能）
     if (typeof loadPendingSkills === 'function') loadPendingSkills();
   } else {
