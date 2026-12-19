@@ -76,3 +76,11 @@ _rl_probe.bin
 
 # reports 生成产物（pptx/node_modules 等，2026-12-13 误提交后移除）
 reports/
+
+# 运行时产物（本地生成，不入仓）
+# .agent_overflow/ 大输出溢出转存的临时文件
+# fuseki-dist/ Fuseki 本地部署（jar + 数据目录，体积大）
+# run/ Fuseki 运行期数据（databases/logs/config）
+.agent_overflow/
+fuseki-dist/
+run/

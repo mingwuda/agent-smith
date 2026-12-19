@@ -109,10 +109,14 @@ def provider_route(pid, port):
         if f":{port}" in base:
             log(f"[route] provider={pid} 指向本 shim，回落 GATEWAY")
             return None
+    # ponytail: fallback = provider 配置里声明的默认模型。直连 provider 时
+    # Claude Code 可能发 claude-sonnet-5 等上游不认的名字 → 兜底映射到配置的 model。
+    # 只对直连 provider 生效（WorkBuddy GATEWAY 有自己的 MODELS 白名单，不受影响）。
+    fallback = p.get("model") or ""
     return base + "/chat/completions", {
         "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
-    }
+    }, fallback
 
 
 def log(msg):
@@ -266,7 +270,8 @@ class Handler(BaseHTTPRequestHandler):
         payload = inline_local_images(payload)
         try:
             if route:
-                url, headers = route
+                # route = (url, headers, fallback_model)；fallback_model 对 _upstream 无意义，取前两项
+                url, headers = route[0], route[1]
                 req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
             else:
                 acct, uid, machine, session = load_ctx()
@@ -279,10 +284,11 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             return None, (502, json.dumps({"error": {"message": f"upstream error: {e}"}}).encode())
 
-    def handle_anthropic(self, abody, route=None):
+    def handle_anthropic(self, abody, route=None, fallback_model=""):
         """POST /v1/messages：Anthropic 协议进来，OpenAI 协议出去，事件翻译回来。
 
         route 非空 → 该 provider 直连（不经过 Tencent）；为空 → WorkBuddy GATEWAY。
+        fallback_model 非空 → 直连 provider 时，把未知模型名兜底成该值。
         """
         if os.getenv("WB_DUMP_DIR"):
             d = os.getenv("WB_DUMP_DIR")
@@ -290,10 +296,18 @@ class Handler(BaseHTTPRequestHandler):
             n = len(os.listdir(d))
             json.dump(abody, open(os.path.join(d, f"{n:03d}-in.json"), "w"), ensure_ascii=False, indent=1)
         oa = anthropic_compat.to_openai(abody)
-        # 直连 provider 时不套 WorkBuddy 白名单（否则 ark 的模型名会被兜底成
-        # hy4flash-free，上游直接「模型不存在」）。白名单只对 Tencent 上游有意义。
-        if not route:
-            oa["model"] = normalize_model(oa.get("model"))
+        # Claude Code 启动时按自己内置的已知模型名（含 haiku 探测）发请求；直连 provider
+        # 的上游不认 claude-* → 400/404，CLI 报「model not exist or no access」。
+        # 兜底：模型名以 claude- 开头即换成 provider 配置的 model（agy 等自定义命名
+        # 的上游不受影响；无配置的 provider 保持原行为）。
+        m0 = oa.get("model") or ""
+        if m0.startswith("claude-") and not any(n.startswith("claude-") for n in MODELS):
+            if not route:
+                oa["model"] = normalize_model(m0)
+            elif fallback_model:
+                oa["model"] = fallback_model
+            else:
+                oa["model"] = m0
         payload = json.dumps(oa, ensure_ascii=False).encode("utf-8")
         if os.getenv("WB_DUMP_DIR"):
             json.dump(oa, open(os.path.join(d, f"{n:03d}-out.json"), "w"), ensure_ascii=False, indent=1)
@@ -381,15 +395,18 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return self._send_json(400, {"error": {"message": "invalid JSON body"}})
 
+        # 直连 provider 时：把未知模型名兜底成 provider 配置的 model（provider_route 返回三元组）
+        fallback_model = route[2] if route and len(route) > 2 else ""
         if mode == "anthropic":
-            return self.handle_anthropic(body, route)
+            return self.handle_anthropic(body, route, fallback_model)
 
         # 上游不支持非流式请求（实测 code 11101）→ 强制 stream=true。
-        # 客户端要流式就原样透传；要非流式则把 SSE 聚合成一个完整 JSON 再返回
-        # （否则调用方拿到的是 SSE 文本，会被当成 JSON 解析失败）。
         client_stream = body.get("stream") is True
         if not route:
             body["model"] = normalize_model(body.get("model"))
+        elif fallback_model and body.get("model") not in MODELS:
+            # 直连 provider 且模型名不在已知白名单 → 用 provider 配置的 model 兜底
+            body["model"] = fallback_model
         body["stream"] = True
         # Claude Agent SDK（含 ekko studio 里的 claude）会在 system 首段塞入
         # `x-anthropic-billing-header: cc_entrypoint=sdk-cli`，WorkBuddy 上游据此判定
