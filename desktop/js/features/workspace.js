@@ -464,22 +464,33 @@ async function loadCommitList() {
       return;
     }
     const data = await res.json();
-    renderCommitList(list, data.commits || []);
+    renderCommitList(list, data.commits || [], data.behind_count, data.unpushed_count);
   } catch (e) {
     list.innerHTML = '<div class="fb-empty">' + escapeHtml(t('loadFailed') || '加载失败') + '</div>';
   }
 }
 
-function renderCommitList(list, commits) {
+function renderCommitList(list, commits, behindCount, unpushedCount) {
   if (!commits.length) {
     list.innerHTML = '<div class="fb-empty">本仓库还没有提交记录</div>';
     return;
   }
-  let html = '';
+  // 顶部状态条：本地领先/落后上游
+  let banner = '';
+  if (behindCount > 0) {
+    banner += '<div class="commit-banner">⬇ 当前版本库落后远端 <strong>' + behindCount + '</strong> 个提交</div>';
+  }
+  if (unpushedCount >= 0) {
+    banner += '<div class="commit-banner">⬆ 本地有 <strong>' + unpushedCount + '</strong> 个未推送提交' + (unpushedCount === 0 ? '（已同步）' : '') + '</div>';
+  } else {
+    banner += '<div class="commit-banner">⚠ 当前分支无 upstream，需要先 push -u 设置</div>';
+  }
+  let html = banner;
   commits.forEach(c => {
     const active = c.hash === selectedCommit ? ' active' : '';
-    html += '<div class="commit-item' + active + '" data-hash="' + escAttr(c.hash) + '" onclick="selectCommit(\'' + escAttr(c.hash) + '\')">';
-    html += '  <div class="cmt-subject">' + escapeHtml(c.subject || c.hash) + '</div>';
+    const unpushed = c.pushed === false ? ' cmt-unpushed' : '';
+    html += '<div class="commit-item' + active + unpushed + '" data-hash="' + escAttr(c.hash) + '" onclick="selectCommit(\'' + escAttr(c.hash) + '\')">';
+    html += '  <div class="cmt-subject">' + (c.pushed === false ? '<span class="cmt-unpushed-dot" title="未推送"></span>' : '') + escapeHtml(c.subject || c.hash) + '</div>';
     html += '  <div class="cmt-meta">' +
       '<span class="cmt-hash">' + escapeHtml(c.hash) + '</span>' +
       '<span class="cmt-author">' + escapeHtml(c.author || '') + '</span>' +

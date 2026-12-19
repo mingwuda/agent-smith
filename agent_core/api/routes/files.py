@@ -552,21 +552,46 @@ async def git_commits(
     project_id: str = Query("", description="项目 ID"),
     limit: int = Query(30, description="返回提交条数上限"),
 ):
-    """获取当前 Git 仓库近期的提交清单（倒序），每项含提交人/短哈希/提交信息/相对时间。"""
+    """获取当前 Git 仓库近期的提交清单（倒序），每项含提交人/短哈希/提交信息/相对时间。
+    ponytail: 仅按本地 upstream 判定 pushed，不做 fetch，远程实际状态可能滞后（升级路径：先 git fetch 再比较）。
+    返回额外字段：
+    - unpushed_count: 本地领先 upstream 的提交数；无 upstream 时为 -1
+    - behind_count: 本地落后 upstream 的提交数；无 upstream 时为 0
+    """
     base = _resolve_repo_root(request, project_id)
     limit = max(1, min(limit or 30, 100))
     fmt = r"%h|%an|%ae|%ar|%s"
     stdout, err, code = _git_rc(str(base), "log", f"-{limit}", f"--pretty=format:{fmt}")
     if code != 0:
         raise HTTPException(status_code=400, detail=err or "获取提交清单失败（可能仓库无提交）")
+
+    # 未推送 / 落后统计：依赖本地 upstream 信息，无需网络请求
+    unpushed_count, behind_count = 0, 0
+    upstream, _, _ = _git_rc(str(base), "rev-parse", "--abbrev-ref", "@{upstream}")
+    if not upstream:
+        unpushed_count = -1  # 无 upstream，无法判定，视为未推送
+    else:
+        a, _, _ = _git_rc(str(base), "rev-list", "--count", "HEAD", "--not", upstream)
+        b, _, _ = _git_rc(str(base), "rev-list", "--count", upstream, "--not", "HEAD")
+        try:
+            unpushed_count = int(a.strip()) if a.strip() else 0
+        except ValueError:
+            unpushed_count = 0
+        try:
+            behind_count = int(b.strip()) if b.strip() else 0
+        except ValueError:
+            behind_count = 0
+
     commits = []
-    for line in (stdout or "").splitlines():
+    for idx, line in enumerate((stdout or "").splitlines()):
         if not line.strip():
             continue
         parts = line.split("|", 4)
         if len(parts) < 5:
             continue
         short_hash, author, email, rel_time, subject = [p.strip() for p in parts]
+        # 前 unpushed_count 条（log 倒序）即本地领先的部分
+        is_pushed = unpushed_count >= 0 and idx >= unpushed_count
         commits.append({
             "hash": short_hash,
             "full_hash": "",
@@ -574,8 +599,9 @@ async def git_commits(
             "email": email,
             "time_relative": rel_time,
             "subject": subject,
+            "pushed": is_pushed,
         })
-    return {"repo_root": str(base), "commits": commits}
+    return {"repo_root": str(base), "commits": commits, "unpushed_count": unpushed_count, "behind_count": behind_count}
 
 
 @router.get("/files/commit-diff")
