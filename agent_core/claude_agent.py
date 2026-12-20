@@ -476,12 +476,26 @@ def resolve_endpoint(model: str = "", provider: str = "") -> tuple:
         return "", "", ""
     cfg = AgentConfig.load()
     providers = cfg.providers or {}
+    owners = []
+    if model:
+        owners = [p_id for p_id, p in providers.items()
+                  if isinstance(p, dict) and model in (p.get("models") or [])]
     pid = provider if provider in providers else ""
+    if pid:
+        # 若请求的 provider 下没有该模型，但某个 custom provider 有，按模型真实归属路由
+        # 注意：仅考虑 is_custom=True 的 provider，避免脏数据（历史内置厂商的残留配置）
+        # 污染模型路由。用户若希望历史"内置"provider 参与路由，需在 is_custom 显式设为 True。
+        if model and model not in (providers.get(pid, {}).get("models") or []):
+            for o in owners:
+                if providers.get(o, {}).get("is_custom"):
+                    pid = o
+                    break
     if not pid:
         # 只传 model 时反查归属。多个 provider 都挂同一模型时（如 deepseek-v4.1-flash
         # 同时在 workbuddy 与 ark）优先 workbuddy——那是本机默认链路，与旧行为一致。
+        # 注意：仅保留 is_custom=True 的 provider，避免历史内置厂商的脏数据干扰路由
         owners = [p_id for p_id, p in providers.items()
-                  if isinstance(p, dict) and model in (p.get("models") or [])]
+                  if isinstance(p, dict) and model in (p.get("models") or []) and p.get("is_custom")]
         pid = "workbuddy" if "workbuddy" in owners else (owners[0] if owners else "")
     if not pid or pid == "workbuddy":
         return "", "", model  # shim 默认 GATEWAY

@@ -293,10 +293,9 @@ class AgentConfig:
                 current.setdefault("api_key", "")
                 current.setdefault("model", "")
                 current.setdefault("base_url", "")
-                # DEFAULT_PROVIDERS 已清空，不再有真正的内置厂商。历史配置里残留
-                # is_custom=false 的旧内置（openai/deepseek/qwen/ollama/anthropic…）
-                # 必须统一解锁为可删除，否则前端不显示删除按钮、僵尸厂商永久挂在下拉里。
-                current["is_custom"] = provider_id not in DEFAULT_PROVIDERS
+                # 保留用户显式设置的 is_custom；未设置时默认 custom（DEFAULT_PROVIDERS 已清空）
+                if "is_custom" not in values:
+                    current["is_custom"] = provider_id not in DEFAULT_PROVIDERS
                 current.setdefault("vision_models", [])
         self.providers = providers
 
@@ -377,26 +376,26 @@ class AgentConfig:
             # 升级路径：若需要"显式清空该厂商所有模型"，应传 order=['__CLEAR__'] 或新增专用方法。
             valid = list(current_models)
         else:
-            # order 是完整模型列表：过滤掉已不存在的（内置 provider 防脏数据），
-            # 自定义 provider 允许新增模型落库，避免"Add Model 后保存丢失"。
+            # order 是完整模型列表：自定义 provider 全量落库；内置 provider 仅更新 model_order，
+            # 不修改 models（防止脏数据污染内置厂商的真实模型清单）。
             valid = [m for m in order if m in current_models]
             if provider.get("is_custom"):
                 valid = list(order)
-            removed = set(current_models) - set(valid)
-            if removed:
-                # 有删除：更新 models 和 vision_models
-                provider["models"] = valid
-                provider["vision_models"] = [m for m in provider.get("vision_models", []) if m not in removed]
-                if provider.get("model", "") in removed:
-                    provider["model"] = valid[0] if valid else ""
-                self._sync_effective_model()
-            elif valid != current_models and provider.get("is_custom"):
-                # 有新增/重排：仅自定义 provider 修改 models，内置 provider 仅更新 model_order
-                if provider.get("is_custom"):
+                removed = set(current_models) - set(valid)
+                if removed:
+                    provider["models"] = valid
+                    provider["vision_models"] = [m for m in provider.get("vision_models", []) if m not in removed]
+                    if provider.get("model", "") in removed:
+                        provider["model"] = valid[0] if valid else ""
+                    self._sync_effective_model()
+                elif valid != current_models:
                     provider["models"] = valid
                     if not provider.get("model", ""):
                         provider["model"] = valid[0]
                     self._sync_effective_model()
+            else:
+                # 内置 provider：model_order 记录完整 order（含新模型），models 不动
+                valid = list(order)
         provider["model_order"] = valid
 
     def set_vision_models(self, provider_id: str, models: list[str]):

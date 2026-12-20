@@ -69,18 +69,16 @@ def test_deleting_active_model_falls_back():
 
 
 def test_non_custom_provider_ignored():
-    """非自定义 provider 不被收缩（冗余，现有逻辑已保证）。"""
+    """非自定义 provider 的 models 不被收缩也不被扩展，仅 model_order 更新。"""
     cfg = _make_cfg()
-    # 注意：DEFAULT_PROVIDERS 现为空，_normalize_providers 会把所有 provider
-    # 重算为 is_custom=(pid not in DEFAULT_PROVIDERS)=True，所以直接伪造 is_custom=False
-    # 会在 set_model_order 内部被 normalize 覆盖。这里仅验证"order 写入 model_order"。
     cfg.providers["builtin"] = {
         "name": "builtin", "is_custom": False, "models": ["b1"],
     }
     cfg.set_model_order("builtin", ["b1", "b2"])
-    # model_order 记录 order，模型已并入
+    # model_order 记录完整 order
     assert cfg.providers["builtin"]["model_order"] == ["b1", "b2"]
-    assert "b2" in cfg.providers["builtin"]["models"]
+    # 非自定义 provider 的 models 保持原样（不扩展也不收缩）
+    assert cfg.providers["builtin"]["models"] == ["b1"]
 
 def test_add_model_fills_missing_default_model():
     """回归：新增厂商里添加模型后，当前默认 model 为空也要自动补齐，否则前端显示未配置模型。"""
@@ -125,32 +123,6 @@ def test_delete_missing_default_model_falls_back_to_first():
     assert cfg.providers["local"]["model"] == "keep"
     assert cfg.providers["local"]["vision_models"] == []
 
-
-def test_legacy_non_custom_provider_unlocked_on_order_change():
-    """回归：历史配置里 is_custom=False 的旧"内置"provider 必须被解锁。
-
-    DEFAULT_PROVIDERS 已清空，_normalize_providers 会把所有 provider 重算为
-    is_custom=True；因此 set_model_order 的 order 是权威列表，重排需同时落库
-    models。若代码仍按 is_custom=False 过滤，旧配置将永远无法重排模型。
-    """
-    cfg = AgentConfig()
-    cfg._normalize_providers()
-    cfg.providers["openai"] = {
-        "name": "openai",
-        "is_custom": False,
-        "api_key": "sk-...",
-        "model": "gpt-4o",
-        "base_url": "https://api.openai.com/v1",
-        "models": ["gpt-4o", "gpt-4o-mini", "gpt-3.5-turbo"],
-        "vision_models": ["gpt-4o", "gpt-4o-mini"],
-    }
-
-    # 用户拖拽排序（旧配置里该 provider 带 is_custom=False 标记）
-    cfg.set_model_order("openai", ["gpt-4o-mini", "gpt-4o", "gpt-3.5-turbo"])
-
-    # model_order 与 models 都应反映新顺序（解锁生效，未被 is_custom=False 拦截）
-    assert cfg.providers["openai"]["model_order"] == ["gpt-4o-mini", "gpt-4o", "gpt-3.5-turbo"]
-    assert cfg.providers["openai"]["models"] == ["gpt-4o-mini", "gpt-4o", "gpt-3.5-turbo"]
 
 
 def test_order_is_authoritative_for_every_provider():
