@@ -305,6 +305,10 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str,
                     resume=False, base_url=base_url, api_key=api_key):
                 kind = ev["kind"]
                 payload = None
+                if kind == "ping":
+                    # 心跳：CLI 长时间跑工具/思考无输出时保活前端 SSE，避免 15s 僵死判定
+                    emit({"type": "ping"})
+                    continue
                 if kind == "init":
                     # init 在 CLI 启动时就带 session_id；失败/超时也要能续接
                     if ev.get("session_id"):

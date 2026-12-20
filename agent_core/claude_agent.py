@@ -19,6 +19,7 @@ import asyncio
 import json
 import os
 import shutil
+import time
 
 from logger import get_logger
 
@@ -30,6 +31,10 @@ DEFAULT_MODEL = os.getenv("CLAUDE_AGENT_MODEL", "hy4-flash-free")
 # claude 单事件最长等待：批处理下权限被拒会反复重试空转，超过即杀进程报错，
 # 避免「有时候没结果」——用户侧至少能看到明确的超时错误而不是无限转圈。
 IDLE_TIMEOUT = int(os.getenv("CLAUDE_AGENT_IDLE_TIMEOUT", "300"))
+# 前端僵死流判定阈值 15s（desktop/js/features/sessions.js _RESUME_STALE_MS）。
+# claude 跑长工具期间 stdout 可能几十秒无事件，后端需按 2s 心跳发 ping 刷新前端活跃时间，
+# 否则前端会判定流僵死并触发接管，正在执行的卡片被整张清空。
+HEARTBEAT_INTERVAL = float(os.getenv("CLAUDE_AGENT_HEARTBEAT_INTERVAL", "2"))
 # stream-json 单行（一个 JSON 事件）的字节上限。asyncio 子进程管道默认 64KB，
 # 超长行（如工具结果里内嵌大文件/图片 base64 的 tool_use 参数）会触发
 # 「Separator is found, but chunk is longer than limit」ValueError 直接炸掉整轮对话。
@@ -561,14 +566,23 @@ async def run_stream(message: str, session_id: str = "", workdir: str = "",
     stderr_task = asyncio.create_task(_read_stderr())
     proc_ref = proc  # finally 里杀进程用（生成器被关闭时也必须清理）
     try:
+        last_output_at = time.monotonic()
         while True:
             line_task = asyncio.ensure_future(proc.stdout.readline())
-            done, _ = await asyncio.wait({line_task}, timeout=IDLE_TIMEOUT)
-            if not done:
-                line_task.cancel()
-                proc.kill()
-                raise RuntimeError(
-                    f"claude 超过 {IDLE_TIMEOUT}s 无输出（可能权限/网络卡住），已终止")
+            # 复用同一个 line_task 跨多个心跳等待，不中途 cancel readline
+            # （cancel 可能丢已缓冲的半行）。超时只按距上次真实输出的时间算。
+            while True:
+                remaining = IDLE_TIMEOUT - (time.monotonic() - last_output_at)
+                if remaining <= 0:
+                    line_task.cancel()
+                    proc.kill()
+                    raise RuntimeError(
+                        f"claude 超过 {IDLE_TIMEOUT}s 无输出（可能权限/网络卡住），已终止")
+                done, _ = await asyncio.wait(
+                    {line_task}, timeout=min(HEARTBEAT_INTERVAL, remaining))
+                if done:
+                    break
+                yield {"kind": "ping"}
             try:
                 raw = await line_task
             except ValueError:
@@ -576,7 +590,9 @@ async def run_stream(message: str, session_id: str = "", workdir: str = "",
                 # asyncio 在「已找到换行符但超限」时会把该行整体从缓冲区丢弃，
                 # 这里跳过该事件继续读，保住整轮对话而不是直接报错中断。
                 logger.warning("[claude] 单行事件超过 %d 字节，已跳过", CLAUDE_STREAM_LIMIT)
+                last_output_at = time.monotonic()
                 continue
+            last_output_at = time.monotonic()
             if not raw:  # EOF
                 break
             line = raw.decode("utf-8", "replace")
