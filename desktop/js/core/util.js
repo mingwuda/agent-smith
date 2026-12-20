@@ -1,5 +1,5 @@
 /* util.js — 通用工具函数（转义、滚动、Markdown 渲染、YAML 序列化）
-   依赖：state.js（无直接依赖，仅约定加载顺序在前）；全局 marked / katex（CDN 注入）。 */
+   依赖：state.js（无直接依赖，仅约定加载顺序在前）；全局 marked / katex（vendored，desktop/libs/）。 */
 
 function escapeHtml(text) {
   const d = document.createElement('div');

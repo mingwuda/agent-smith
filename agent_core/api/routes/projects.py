@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 import session_store
+from api.deps import get_user_id
 
 router = APIRouter(tags=["projects"])
 
@@ -26,7 +27,7 @@ class SetSessionProjectRequest(BaseModel):
 @router.get("/projects")
 async def list_projects(request: Request):
     """列出所有项目（含每个项目的会话数）"""
-    uid = getattr(request.state, "user_id", "default")
+    uid = get_user_id(request)
     projects = session_store.list_projects(uid)
     return {"projects": projects}
 
@@ -34,7 +35,7 @@ async def list_projects(request: Request):
 @router.post("/projects")
 async def create_project(req: CreateProjectRequest, request: Request):
     """创建新项目"""
-    uid = getattr(request.state, "user_id", "default")
+    uid = get_user_id(request)
     project = session_store.create_project(uid, req.name, req.directory_path.strip())
     return project
 
@@ -42,7 +43,7 @@ async def create_project(req: CreateProjectRequest, request: Request):
 @router.get("/projects/{project_id}")
 async def get_project(project_id: str, request: Request):
     """获取单个项目详情"""
-    uid = getattr(request.state, "user_id", "default")
+    uid = get_user_id(request)
     project = session_store.get_project(uid, project_id)
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
@@ -52,7 +53,7 @@ async def get_project(project_id: str, request: Request):
 @router.put("/projects/{project_id}")
 async def update_project(project_id: str, req: UpdateProjectRequest, request: Request):
     """更新项目名称或路径"""
-    uid = getattr(request.state, "user_id", "default")
+    uid = get_user_id(request)
     ok = session_store.update_project(
         uid, project_id,
         name=req.name, directory_path=req.directory_path,
@@ -65,7 +66,7 @@ async def update_project(project_id: str, req: UpdateProjectRequest, request: Re
 @router.delete("/projects/{project_id}")
 async def delete_project(project_id: str, request: Request):
     """删除项目（会话不删除，但 project_id 置空）"""
-    uid = getattr(request.state, "user_id", "default")
+    uid = get_user_id(request)
     ok = session_store.delete_project(uid, project_id)
     if not ok:
         raise HTTPException(status_code=404, detail="项目不存在")
@@ -75,7 +76,7 @@ async def delete_project(project_id: str, request: Request):
 @router.get("/projects/{project_id}/sessions")
 async def list_project_sessions(project_id: str, request: Request):
     """列出某项目下的所有会话"""
-    uid = getattr(request.state, "user_id", "default")
+    uid = get_user_id(request)
     sessions = session_store.list_sessions_by_project(uid, project_id)
     return {"sessions": sessions}
 
@@ -83,7 +84,7 @@ async def list_project_sessions(project_id: str, request: Request):
 @router.put("/projects/{project_id}/sessions/{session_id}")
 async def assign_session_to_project(project_id: str, session_id: str, request: Request):
     """将某个会话归属于指定项目"""
-    uid = getattr(request.state, "user_id", "default")
+    uid = get_user_id(request)
     proj = session_store.get_project(uid, project_id)
     if not proj:
         raise HTTPException(status_code=404, detail="目标项目不存在")

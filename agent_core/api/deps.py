@@ -137,22 +137,39 @@ def _wants_html(request: Request) -> bool:
 # ---------- 用户辅助函数 ----------
 
 
+def _user_from_token(token: str) -> str:
+    """从会话 token（username:expires_at:signature）解析用户名，唯一解析点。"""
+    username = (token or "").split(":", 1)[0]
+    return username or "default"
+
+
 def _get_current_user(request: Request) -> str:
-    """从认证 cookie 中提取用户名作为 user_id"""
-    token = request.cookies.get(AUTH_COOKIE_NAME, "")
-    parts = token.split(":")
-    uid = parts[0] if parts and parts[0] else ""
-    return uid or "default"
+    """从认证 cookie 中提取用户名作为 user_id（不读 request.state）。"""
+    return _user_from_token(request.cookies.get(AUTH_COOKIE_NAME, ""))
+
+
+def get_user_id(request: Request) -> str:
+    """当前用户 id 的唯一入口。HTTP 路由统一调用它，也可直接作 FastAPI Depends 依赖。
+
+    优先复用认证中间件写入的 request.state.user_id，避免重复解析 cookie；
+    未经中间件（单测直接调用 handler / WebSocket 等）时回退解析 cookie。
+    """
+    if request is None:
+        return "default"
+    state_uid = getattr(getattr(request, "state", None), "user_id", None)
+    if isinstance(state_uid, str) and state_uid:
+        return state_uid
+    return _get_current_user(request)
 
 
 def _require_admin(request: Request):
-    if _get_current_user(request) != "admin":
+    if get_user_id(request) != "admin":
         raise HTTPException(403, "只有 admin 用户可以访问设置")
 
 
 def _admin_required_check(request: Request) -> str:
     """admin_required 的实际校验逻辑：要求当前会话为 admin，否则 403。"""
-    user = _get_current_user(request)
+    user = get_user_id(request)
     if user != "admin":
         raise HTTPException(status_code=403, detail="需要管理员权限")
     return user

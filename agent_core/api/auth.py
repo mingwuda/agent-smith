@@ -17,7 +17,7 @@ from api.deps import (
     _auth_config,
     _sign_session,
     _verify_session,
-    _get_current_user,
+    get_user_id,
 )
 
 router = APIRouter(tags=["auth"])
@@ -226,7 +226,7 @@ def auth_logout(response: Response):
 @router.post("/auth/change-password")
 def auth_change_password(req: ChangePasswordRequest, request: Request):
     """修改当前登录用户的密码"""
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     auth = _auth_config()
     users = auth.get("users", {})
     expected = users.get(uid)
@@ -255,7 +255,8 @@ def auth_token_login(token: str = "", response: Response = None):
         return HTMLResponse(LOGIN_TOKEN_ERROR_HTML, status_code=401)
 
     # token 写入的部分就是 username:expires_at:signature，直接从中提取用户名
-    username = token.split(":")[0]
+    from api.deps import _user_from_token
+    username = _user_from_token(token)
     expires_at = int(time.time()) + AUTH_SESSION_SECONDS
     response.set_cookie(
         AUTH_COOKIE_NAME,

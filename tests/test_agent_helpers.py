@@ -53,10 +53,10 @@ def test_truncate():
 
 
 def test_sse_format():
-    out = _sse({"event": "delta", "data": "hi"})
+    out = _sse({"type": "token", "content": "hi"})
     assert out.startswith("data: ")
     assert out.endswith("\n\n")
-    assert '"delta"' in out
+    assert '"token"' in out and '"hi"' in out
 
 
 def test_loop_guard_message_contains_reason():

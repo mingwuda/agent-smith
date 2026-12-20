@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisco
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from api.deps import _get_current_user
+from api.deps import get_user_id
 from logger import get_logger
 from monitoring.usage_tracker import get_tracker
 from memory.local_memory import get_memory
@@ -116,21 +116,21 @@ class SubagentTaskInfo(BaseModel):
 @router.get("/usage", response_model=UsageStats)
 def get_usage(request: Request):
     """获取今日模型使用量统计"""
-    tracker = get_tracker(_get_current_user(request))
+    tracker = get_tracker(get_user_id(request))
     return UsageStats(**tracker.get_today_stats())
 
 
 @router.get("/usage/session", response_model=SessionStats)
 def get_session_usage(thread_id: str = "", request: Request = None):
     """获取当前会话的模型使用量"""
-    tracker = get_tracker(_get_current_user(request) if request else "default")
+    tracker = get_tracker(get_user_id(request) if request else "default")
     return SessionStats(**tracker.get_session_stats(thread_id=thread_id or None))
 
 
 @router.get("/usage/history")
 def get_usage_history(days: int = 7, request: Request = None):
     """获取最近 N 天的使用历史"""
-    tracker = get_tracker(_get_current_user(request) if request else "default")
+    tracker = get_tracker(get_user_id(request) if request else "default")
     return tracker.get_history(days=days)
 
 
@@ -140,7 +140,7 @@ def get_usage_history(days: int = 7, request: Request = None):
 @router.get("/memories")
 def list_memories(request: Request, q: str = ""):
     """列出或搜索当前用户的长期记忆"""
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     memory = get_memory(uid)
     if q:
         return {"items": memory.list_items(), "query": q, "result": memory.search(q)}
@@ -152,7 +152,7 @@ def save_memory(req: MemoryRequest, request: Request):
     """为当前用户保存一条长期记忆"""
     if not req.key.strip():
         raise HTTPException(400, "记忆 key 不能为空")
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     memory = get_memory(uid)
     memory.set(req.key.strip(), req.value)
     return {"status": "ok", "message": f"已保存记忆 {req.key.strip()}"}
@@ -161,7 +161,7 @@ def save_memory(req: MemoryRequest, request: Request):
 @router.delete("/memories/{key}")
 def delete_memory(key: str, request: Request):
     """删除当前用户的一条长期记忆"""
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     memory = get_memory(uid)
     memory.delete(key)
     return {"status": "ok", "message": f"已删除记忆 {key}"}
@@ -356,7 +356,7 @@ def get_subagent_task(task_id: str):
 @router.post("/permissions/grant-path")
 def grant_path(req: GrantPathRequest, request: Request):
     """授权 AI 对指定路径（或目录）进行编辑，按用户持久化。"""
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     from tools.file_tools import add_outside_auth
     add_outside_auth(uid, req.path)
     return {"status": "ok", "message": f"已授权路径: {req.path}"}
@@ -365,7 +365,7 @@ def grant_path(req: GrantPathRequest, request: Request):
 @router.get("/permissions/granted-paths")
 def list_granted_paths(request: Request):
     """查看当前用户已授权的路径列表。"""
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     from tools.file_tools import list_outside_auths
     return {"paths": list_outside_auths(uid)}
 
@@ -373,7 +373,7 @@ def list_granted_paths(request: Request):
 @router.post("/permissions/grant-command")
 def grant_command(req: GrantCommandRequest, request: Request):
     """授权 AI 执行某条高危命令（用户在前端点「确认执行」后调用），按用户持久化。"""
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     from tools.shell_tools import add_approved_command
     add_approved_command(uid, req.command)
     return {"status": "ok", "message": f"已授权命令: {req.command}"}

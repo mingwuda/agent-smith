@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 import session_store
+from api.deps import get_user_id
 from cron_service import parse_cron_expr, cron_matches
 from datetime import datetime
 
@@ -34,7 +35,7 @@ def _validate_project(uid: str, project_id: str) -> None:
 @router.get("/projects/{project_id}/cron")
 async def list_project_cron(project_id: str, request: Request):
     """列出某项目下所有定时任务（附带 cron 可读表达）"""
-    uid = getattr(request.state, "user_id", "default")
+    uid = get_user_id(request)
     tasks = session_store.list_cron_tasks(uid, project_id)
     for t in tasks:
         t["cron_human"] = _humanize_cron(t["cron"])
@@ -44,7 +45,7 @@ async def list_project_cron(project_id: str, request: Request):
 @router.get("/cron")
 async def list_all_cron(request: Request):
     """列出当前用户全部定时任务（用于全局管理视图）"""
-    uid = getattr(request.state, "user_id", "default")
+    uid = get_user_id(request)
     tasks = session_store.list_cron_tasks(uid)
     for t in tasks:
         t["cron_human"] = _humanize_cron(t["cron"])
@@ -54,7 +55,7 @@ async def list_all_cron(request: Request):
 @router.post("/cron")
 async def create_cron(req: CreateCronRequest, request: Request):
     """新增定时任务：把自然语言执行时机转成 cron 后存储。"""
-    uid = getattr(request.state, "user_id", "default")
+    uid = get_user_id(request)
     _validate_project(uid, req.project_id)
     try:
         cron = parse_cron_expr(req.cron)
@@ -70,7 +71,7 @@ async def create_cron(req: CreateCronRequest, request: Request):
 @router.put("/cron/{task_id}")
 async def update_cron(task_id: str, req: UpdateCronRequest, request: Request):
     """更新定时任务字段；cron 变更时重新解析自然语言。"""
-    uid = getattr(request.state, "user_id", "default")
+    uid = get_user_id(request)
     existing = session_store.get_cron_task(uid, task_id)
     if not existing:
         raise HTTPException(status_code=404, detail="定时任务不存在")
@@ -95,7 +96,7 @@ async def update_cron(task_id: str, req: UpdateCronRequest, request: Request):
 @router.delete("/cron/{task_id}")
 async def delete_cron(task_id: str, request: Request):
     """删除定时任务"""
-    uid = getattr(request.state, "user_id", "default")
+    uid = get_user_id(request)
     ok = session_store.delete_cron_task(uid, task_id)
     if not ok:
         raise HTTPException(status_code=404, detail="定时任务不存在")
@@ -115,7 +116,7 @@ async def parse_cron(req: CreateCronRequest, request: Request):
 @router.post("/cron/{task_id}/run")
 async def run_cron_now(task_id: str, request: Request):
     """手动立即执行一次定时任务（不影响其 cron 排程）"""
-    uid = getattr(request.state, "user_id", "default")
+    uid = get_user_id(request)
     task = session_store.get_cron_task(uid, task_id)
     if not task:
         raise HTTPException(status_code=404, detail="定时任务不存在")

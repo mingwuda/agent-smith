@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Body
 from fastapi.responses import Response
 
 from services.git import run_git as _git_run, parse_porcelain as _parse_porcelain
+from api.deps import get_user_id
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +39,7 @@ _IMAGE_MIME = {
 def _resolve_base_path(request: Request) -> Path:
     """从请求中解析用户可访问的根目录（项目目录或工作目录）"""
     from services.workspace import _workspace_for_user
-    uid = getattr(request.state, "user_id", "default")
+    uid = get_user_id(request)
     # 如果传了 project_id，优先用项目的 directory_path
     return _workspace_for_user(uid)
 
@@ -53,7 +54,7 @@ def _resolve_allowed_root(request: Request, path: Optional[str] = None, project_
       便于向上导航到任意挂载点（/opt、/srv、/data、/Users...）。
     - 返回安全的根路径对象
     """
-    uid = getattr(request.state, "user_id", "default")
+    uid = get_user_id(request)
     base = _resolve_base_path(request)
 
     # 如果传了 project_id 且项目有 directory_path，优先用项目目录作为根路径
@@ -100,7 +101,7 @@ def _assert_path_in_scope(request: Request, target: Path, project_id: str = "") 
     ponytail: base 也必须 resolve——macOS 上 /var 是 /private/var 的符号链接，
     base 不解析而 target 解析时，relative_to 会把域内路径误判成域外。
     """
-    uid = getattr(request.state, "user_id", "default")
+    uid = get_user_id(request)
     base = _resolve_base_path(request)
     if project_id:
         import session_store as _ss
@@ -379,7 +380,7 @@ async def get_changed_files(
     返回每个文件的变更状态（M/A/D/R/U 等）和路径。
     """
     from services.workspace import _workspace_for_user
-    uid = getattr(request.state, "user_id", "default")
+    uid = get_user_id(request)
     base = _workspace_for_user(uid)
 
     # 如果传了 project_id 且项目有 directory_path，优先用项目目录
@@ -480,7 +481,7 @@ async def get_unpushed_count(
     返回 {"unpushed_count": N}，N=0 表示没有未推送提交。
     """
     from services.workspace import _workspace_for_user
-    uid = getattr(request.state, "user_id", "default")
+    uid = get_user_id(request)
     base = _workspace_for_user(uid)
 
     if project_id and project_id.strip():
@@ -684,7 +685,7 @@ async def get_file_diff(
     对「新增 / 未跟踪」文件（git diff 无输出）自动合成全量 diff，按「新增」展示。
     """
     from services.workspace import _workspace_for_user
-    uid = getattr(request.state, "user_id", "default")
+    uid = get_user_id(request)
     base = _workspace_for_user(uid)
 
     if project_id and project_id.strip():
@@ -796,7 +797,7 @@ def _resolve_repo_root(request: Request, project_id: str) -> Path:
         from services.workspace import _workspace_for_user
     except ImportError:
         from agent_core.services.workspace import _workspace_for_user
-    uid = getattr(request.state, "user_id", "default")
+    uid = get_user_id(request)
     base = _workspace_for_user(uid)
     if project_id and project_id.strip():
         import session_store as _ss

@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 import session_store
-from api.deps import _get_current_user, _require_admin
+from api.deps import get_user_id, _require_admin
 from logger import get_logger
 
 logger = get_logger(__name__)
@@ -244,7 +244,7 @@ def db_save_permissions(req: PermissionsSaveRequest, request: Request):
 def db_execute_query(req: DBQueryRequest, request: Request):
     """执行 SQL 查询（含权限检查，供 UI 管理界面使用）"""
     from dbcli.query import execute_query
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     from user_manager import get_user
     user = get_user(uid) or {}
     role = user.get("role", "")

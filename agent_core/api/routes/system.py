@@ -13,7 +13,7 @@ from agent import DesktopAgent as agent_class
 from config import AgentConfig
 from services.workspace import _workspace_for_user
 from tools import file_tools, shell_tools, browser_tools
-from api.deps import _get_current_user, _require_admin
+from api.deps import get_user_id, _require_admin
 from logger import get_logger
 
 logger = get_logger(__name__)
@@ -459,7 +459,7 @@ def delete_user(user_id: str):
 @router.get("/users/me")
 def get_my_user(request: Request):
     """获取当前登录用户的信息"""
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     from app_state import get_agent
     if get_agent():
         get_agent().set_user(uid)
@@ -473,7 +473,7 @@ def get_my_user(request: Request):
 @router.get("/users/me/settings")
 def get_my_settings(request: Request):
     """获取当前用户的设置（继承全局配置，支持 per-user 覆盖）"""
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     if not uid:
         raise HTTPException(401, "未登录")
     from user_config import get_user_effective_config
@@ -483,7 +483,7 @@ def get_my_settings(request: Request):
 @router.post("/users/me/settings")
 def save_my_settings(req: SettingsRequest, request: Request):
     """保存当前用户的设置（仅保存到用户级配置，不覆盖全局）"""
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     if not uid:
         raise HTTPException(401, "未登录")
     from user_config import save_user_config

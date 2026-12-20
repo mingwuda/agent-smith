@@ -205,7 +205,7 @@ async def terminal_ws(websocket: WebSocket, project_id: str = ""):
     global _active_sessions
 
     # HTTP middleware 不覆盖 WebSocket，必须在这里显式校验登录态
-    from api.deps import AUTH_COOKIE_NAME, _verify_session
+    from api.deps import AUTH_COOKIE_NAME, _verify_session, _user_from_token
 
     token = websocket.cookies.get(AUTH_COOKIE_NAME, "")
     if not _verify_session(token):
@@ -217,7 +217,7 @@ async def terminal_ws(websocket: WebSocket, project_id: str = ""):
 
     await websocket.accept()
     _active_sessions += 1
-    uid = token.split(":", 1)[0] or "default"
+    uid = _user_from_token(token)
     loop = asyncio.get_running_loop()
     queue = asyncio.Queue()
     session = None

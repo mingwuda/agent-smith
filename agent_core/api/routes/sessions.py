@@ -8,7 +8,7 @@ from pydantic import BaseModel
 import session_store
 from config import AgentConfig
 from services.workspace import _workspace_for_user, _strip_existing_artifact_section, _append_artifact_links
-from api.deps import _get_current_user
+from api.deps import get_user_id
 from logger import get_logger
 
 logger = get_logger(__name__)
@@ -69,7 +69,7 @@ class SetWorkspaceRequest(BaseModel):
 @router.get("/sessions", response_model=SessionListResponse)
 def list_sessions(request: Request):
     """列出当前用户的会话（含微信 Bot 会话）"""
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     web_sessions = list(session_store.list_sessions(uid))
     web_ids = [s["id"] for s in web_sessions]
     sessions = [
@@ -105,7 +105,7 @@ def get_session(session_id: str, request: Request, source: str = "auto"):
     参数:
       source: "auto"（默认,优先 Web 再降级微信），"web"（只查 Web），"wechat"（只查微信）
     """
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     is_wechat = False
     session = None
 
@@ -146,7 +146,7 @@ class CreateSessionRequest(BaseModel):
 @router.post("/sessions", response_model=CreateSessionResponse)
 def create_session(req: CreateSessionRequest, request: Request):
     """创建新会话（可指定归属项目）"""
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     session = session_store.create_session(uid, project_id=req.project_id or None, agent=req.agent or "")
     return CreateSessionResponse(id=session["id"], title=session["title"])
 
@@ -154,7 +154,7 @@ def create_session(req: CreateSessionRequest, request: Request):
 @router.delete("/sessions/{session_id}")
 def delete_session(session_id: str, request: Request):
     """删除会话（也支持微信 Bot 会话）"""
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     ok = session_store.delete_session(uid, session_id)
     if not ok:
         ok = session_store.delete_session(f"wechat_{uid}", session_id)
@@ -166,7 +166,7 @@ def delete_session(session_id: str, request: Request):
 @router.put("/sessions/{session_id}/rename")
 def rename_session(session_id: str, req: RenameRequest, request: Request):
     """重命名会话"""
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     ok = session_store.rename_session(uid, session_id, req.title)
     if not ok:
         raise HTTPException(404, "会话不存在")
@@ -176,7 +176,7 @@ def rename_session(session_id: str, req: RenameRequest, request: Request):
 @router.put("/sessions/{session_id}/workspace")
 def set_session_workspace(session_id: str, req: SetWorkspaceRequest, request: Request):
     """设置当前会话的工作目录。路径可以是绝对路径或相对于工作区根目录的相对路径。"""
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     ws = req.workspace.strip()
 
     # 解析路径：绝对路径直接用，相对路径拼接用户工作区
@@ -202,7 +202,7 @@ def set_session_workspace(session_id: str, req: SetWorkspaceRequest, request: Re
 @router.get("/sessions/{session_id}/workspace")
 def get_session_workspace(session_id: str, request: Request):
     """获取当前会话的工作目录"""
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     ws = session_store.get_session_workspace(uid, session_id)
     return {"workspace": ws or ""}
 
@@ -217,7 +217,7 @@ def get_session_messages_lite(session_id: str, request: Request, source: str = "
     """
     if include != "lite":
         include = "lite"
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     is_wechat = False
     session = None
 
@@ -252,7 +252,7 @@ def get_session_messages_lite(session_id: str, request: Request, source: str = "
 @router.get("/sessions/{session_id}/messages/{message_index}", response_model=SessionMessageDetailResponse)
 def get_session_message_detail(session_id: str, message_index: int, request: Request, source: str = "auto"):
     """获取单条消息的完整详情（含 steps/todo/content）"""
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     is_wechat = False
     session = None
 
@@ -288,7 +288,7 @@ def get_session_message_detail(session_id: str, message_index: int, request: Req
 @router.delete("/sessions/{session_id}/messages/{message_index}")
 def delete_session_message(session_id: str, message_index: int, request: Request, source: str = "auto"):
     """删除会话中的单条消息"""
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     is_wechat = False
     session = None
 

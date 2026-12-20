@@ -10,7 +10,7 @@ from fastapi import Request
 
 import session_store
 import user_manager
-from api.deps import _get_current_user, _workspace_for_user
+from api.deps import get_user_id, _workspace_for_user
 from tools import file_tools, browser_tools, shell_tools, git_tools, database_tool
 from skills.registry import get_registry
 from memory.local_memory import get_memory, set_current_project, set_current_user
@@ -196,7 +196,7 @@ def _strip_screenshot_urls(text: str) -> str:
 
 def _resolve_user(request: Request) -> str:
     """从请求获取当前用户并设置到 agent"""
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     file_tools.set_workspace(_workspace_for_user(uid))
     shell_tools.set_workspace(_workspace_for_user(uid))
     browser_tools.set_workspace(_workspace_for_user(uid))

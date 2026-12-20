@@ -107,7 +107,7 @@ desktop-agent/
 │   └── samples/                     # 内置 daily-report 技能
 ├── skills/                          # 技能内容（19 个 SKILL.md 子目录）
 ├── desktop/                         # 纯静态前端，无构建链
-│   ├── index.html                   # DOM 骨架 + 31 个按序加载的全局脚本（含 5 个 vendored 库）
+│   ├── index.html                   # DOM 骨架 + 33 个按序加载的全局脚本（28 业务 + 5 vendored 库）
 │   ├── styles/                      # base / modals / workbench / responsive
 │   ├── js/core/                     # state / chat-tabs / util / i18n / plugin-ui
 │   ├── js/features/                 # 20 个业务模块（streaming / sessions / workbench* 等）
@@ -327,12 +327,12 @@ sequenceDiagram
 
 ### 7.1 无构建链
 
-`desktop/` 是纯静态层：无 webpack/vite、无 `type="module"`、无根 `package.json`、无 CDN。`index.html` 按依赖顺序加载 31 个全局脚本（26 个业务脚本 + 5 个 vendored 库），第三方库（marked / KaTeX / highlight.js / xterm + FitAddon）全部 vendored 在 `desktop/libs/`。模块间靠 `state.js` 全局变量与 `window.Workbench` / `window.ChatTabs` / `window.PluginUI` 等命名空间协作。
+`desktop/` 是纯静态层：无 webpack/vite、无 `type="module"`、无根 `package.json`、无 CDN。`index.html` 按依赖顺序加载 33 个全局脚本（28 个业务脚本 + 5 个 vendored 库），第三方库（marked / KaTeX / highlight.js / xterm + FitAddon）全部 vendored 在 `desktop/libs/`。模块间靠 `state.js` 全局变量与 `window.Workbench` / `window.ChatTabs` / `window.PluginUI` 等命名空间协作。评估过迁移 ES modules：28 个脚本靠全局作用域与 `index.html` 内联 `onclick` 协作、且无构建链，全量改造风险大于收益；由 `tests/test_architecture_guards.py` 校验脚本清单、去重与加载顺序。
 
 | 层 | 文件 |
 |---|---|
 | core（5） | `state.js`（零依赖共享状态）、`chat-tabs.js`、`util.js`（转义 / Markdown / XSS 过滤）、`i18n.js`、`plugin-ui.js` |
-| features（20） | `streaming.js`（2851 行，SSE 主循环）、`sessions.js`、`workspace.js`、`settings.js`、`messaging.js`、`permissions.js`、`file-preview.js`、`browser-live.js`、`workbench*.js` 等 |
+| features（22） | `streaming.js`（2976 行，SSE 主循环）、`sessions.js`、`workspace.js`、`settings.js`、`messaging.js`、`permissions.js`、`file-preview.js`、`browser-live.js`、`workbench*.js` 等 |
 | 启动 | `main.js`：`applyI18n()` → 注册事件 → `ChatTabs.restore()` → 加载会话 |
 
 ### 7.2 状态与多页签
@@ -343,11 +343,11 @@ sequenceDiagram
 
 ### 7.3 SSE 协议
 
-`POST /run/stream` 用 **fetch + ReadableStream**（不是 `EventSource`），每行 `data: {JSON}\n\n`，结束标记 `data: [DONE]`。前端 `handleStreamEvent()` 处理 23 个 `case` + `plugin_event` default 分支：
+`POST /run/stream` 用 **fetch + ReadableStream**（不是 `EventSource`），每行 `data: {JSON}\n\n`，结束标记 `data: [DONE]`。启用事件类型统一登记在 `agent_core/sse_schema.py` 的 `EVENT_TYPES`，所有后端帧经 `sse()` 校验并序列化（`tests/test_architecture_guards.py` 校验与前端 `case` 同步）。前端 `handleStreamEvent()` 处理 25 个 `case` + `plugin_event` default 分支：
 
 | 类别 | type |
 |---|---|
-| 模型输出 | `token` `token_delta`（回放批量） `reasoning` `thought` `llm_thinking` `llm_response` |
+| 模型输出 | `token` `token_delta`（回放批量） `reasoning` `thought` `thought_delta` `llm_thinking` `llm_response` `narration` |
 | 工具 | `tool_start` `tool_output` `tool_result` `progress` |
 | 流程 | `todo` `context_compacted` `reflection` `llm_retry` `model_switch` `ping` |
 | 控制 | `ask_user_modal` `inbox_next_turn` `user_message_injected` `error` `done` |
@@ -412,8 +412,8 @@ sequenceDiagram
 4. 三套启动契约的 host/port 不一致（源码 8899 / Docker 8080 / Electron 随机端口）；`start.sh` 还硬编码了一个本机 Python 绝对路径候选。
 5. `enable_todo_guard` 未接入设置页与环境变量，只能改代码；`config.json` 是唯一配置文件，历史文档里的 `config.yaml` 并不存在。
 6. `evolution_audit.sqlite3` 是全局库，未按用户隔离；checkpoint 为内存态，重启丢失。
-7. `desktop/js/core/util.js:2` 注释仍写「CDN 注入」，实际第三方库全部 vendored。
-8. 用户 user_id 传递有四种口径，尚未统一成单一依赖注入。
+7. ~~`desktop/js/core/util.js:2` 注释仍写「CDN 注入」~~ 已修正为 vendored。
+8. ~~用户 user_id 传递有四种口径~~ 已收敛：HTTP 路由统一走 `api/deps.get_user_id(request)`（优先读中间件写入的 `request.state.user_id`，否则回退 cookie）；WebSocket / token 登录统一走 `_user_from_token(token)`。`tests/test_architecture_guards.py` 禁止路由层自行解析。
 
 ---
 
@@ -443,8 +443,8 @@ wc -l agent_core/agent.py agent_core/agent_init.py agent_core/agent_run.py \
 | 生产端点 | 129（67 GET / 44 POST / 8 PUT / 8 DELETE / 2 WS），17 组 router |
 | 基准工具 | 67（65 静态 + 2 子代理），另有插件与 MCP 动态工具 |
 | 技能 | 仓库根 `skills/` 19 个 + `agent_core/samples/` 1 个 |
-| SSE 事件 | 前端 23 个 case + `plugin_event` |
-| 前端脚本 | 31 个全局脚本，4 个 localStorage 键 |
+| SSE 事件 | 26 个类型（前端 25 个 case + `plugin_event`，见 `sse_schema.py`） |
+| 前端脚本 | 33 个全局脚本（28 业务 + 5 vendored），4 个 localStorage 键 |
 | 测试 | 720 passed, 4 deselected |
 
 ---

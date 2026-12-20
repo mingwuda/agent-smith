@@ -67,9 +67,9 @@ def act_on_evolution_audit(audit_id: int, req: ActionRequest, request: Request):
     target = ACTION_OUTCOMES.get(req.action)
     if target is None:
         raise HTTPException(400, "action 必须是 approve / ignore / revert 之一")
-    from api.deps import _get_current_user
+    from api.deps import get_user_id
     ok = get_audit_store().set_outcome(
-        audit_id, target, actor=_get_current_user(request), note=(req.note or "").strip())
+        audit_id, target, actor=get_user_id(request), note=(req.note or "").strip())
     if not ok:
         raise HTTPException(404, "审计记录不存在")
     # ponytail: P1 只做状态流转；revert 的实际产物恢复待 Phase 4（apply 闸门 + 沙箱），

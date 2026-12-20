@@ -12,7 +12,6 @@ from fastapi import APIRouter, HTTPException, Request, Response, Query, WebSocke
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from api.deps import _get_current_user
 from services.workspace import _safe_attachments, _display_user_message, _user_image_urls, _append_artifact_links, _workspace_for_user
 from services.agent_service import (
     _ensure_session,
@@ -30,6 +29,7 @@ from services.agent_service import (
 )
 from logger import set_log_context, get_logger
 from config import AgentConfig
+from sse_schema import sse
 from agent import DesktopAgent
 import session_store
 import stream_log
@@ -265,7 +265,7 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str,
 
         def emit(payload: dict) -> None:
             stream_log.append_event(uid, session_id, message_id, payload)
-            hub.publish(f"data: {json.dumps(payload, ensure_ascii=False)}\n\n")
+            hub.publish(sse(payload))
 
         if not claude_agent.available():
             emit({"type": "error", "content": "claude CLI 未安装，请在 Agent 管理页安装后再试"})
@@ -631,7 +631,7 @@ async def run_agent_stream(req: RunRequest, request: Request):
         _save_assistant_result(uid, session_id, req.message, result, model=effective_model)
 
         async def skill_inventory_stream():
-            yield f"data: {json.dumps({'type': 'done', 'content': result}, ensure_ascii=False)}\n\n"
+            yield sse({'type': 'done', 'content': result})
             yield "data: [DONE]\n\n"
 
         return StreamingResponse(
@@ -923,7 +923,7 @@ async def _drive_agent_stream(
         # 而非真正标记了视觉的模型。
         _switch_vision_model = _image_switch_notice(attachments, model_override, provider_override)
         if _switch_vision_model:
-            hub.publish(f"data: {json.dumps({'type': 'model_switch', 'model': _switch_vision_model, 'reason': '图片输入'}, ensure_ascii=False)}\n\n")
+            hub.publish(sse({'type': 'model_switch', 'model': _switch_vision_model, 'reason': '图片输入'}))
         async for sse_event in stream:
             if sse_event.strip() == "data: [DONE]":
                 continue
@@ -973,7 +973,7 @@ async def _drive_agent_stream(
         logger.info("[driver] stream cancelled: uid=%s session=%s message=%s", uid, session_id, message_id)
     except Exception as e:
         logger.exception("[driver] stream error")
-        err_sse = f"data: {json.dumps({'type': 'error', 'content': f'service internal error: {e}'}, ensure_ascii=False)}\n\n"
+        err_sse = sse({'type': 'error', 'content': f'service internal error: {e}'})
         hub.publish(err_sse)
         stream_log.append_event(uid, session_id, message_id, {"type": "error", "content": str(e)})
     finally:
@@ -984,13 +984,13 @@ async def _drive_agent_stream(
                 final_content = _strip_screenshot_urls(final_content)
                 final_content = _append_artifact_links(final_content, uid, artifact_paths)
                 _save_assistant_result(uid, session_id, req.message, final_content, collected_steps, collected_todo_list, model=effective_model, usage=turn_usage)
-                hub.publish(f"data: {json.dumps({'type': 'done', 'content': final_content, 'model': effective_model, 'usage': turn_usage}, ensure_ascii=False)}\n\n")
+                hub.publish(sse({'type': 'done', 'content': final_content, 'model': effective_model, 'usage': turn_usage}))
             elif error_content:
                 _save_assistant_result(uid, session_id, req.message, "❌ " + error_content, collected_steps, collected_todo_list, model=effective_model)
             elif artifact_paths:
                 summary = _append_artifact_links("任务已完成，文件已保存。", uid, artifact_paths)
                 _save_assistant_result(uid, session_id, req.message, summary, collected_steps, collected_todo_list, model=effective_model)
-                hub.publish(f"data: {json.dumps({'type': 'done', 'content': summary, 'model': effective_model}, ensure_ascii=False)}\n\n")
+                hub.publish(sse({'type': 'done', 'content': summary, 'model': effective_model}))
             elif not forwarded_terminal_event:
                 fallback = (
                     "任务已结束，但模型没有生成最终回答"
@@ -999,14 +999,14 @@ async def _drive_agent_stream(
                     "若任务较复杂，可提高该值或把任务拆小后再试。"
                 )
                 _save_assistant_result(uid, session_id, req.message, fallback, collected_steps, collected_todo_list, model=effective_model)
-                hub.publish(f"data: {json.dumps({'type': 'done', 'content': fallback, 'model': effective_model}, ensure_ascii=False)}\n\n")
+                hub.publish(sse({'type': 'done', 'content': fallback, 'model': effective_model}))
             else:
                 note = "（本轮已结束，但未生成正文；已记录以下工作步骤。）"
                 _save_assistant_result(uid, session_id, req.message, note, collected_steps, collected_todo_list, model=effective_model)
-                hub.publish(f"data: {json.dumps({'type': 'done', 'content': note, 'model': effective_model}, ensure_ascii=False)}\n\n")
+                hub.publish(sse({'type': 'done', 'content': note, 'model': effective_model}))
         except Exception as e:
             logger.exception("[driver] finalize error")
-            hub.publish(f"data: {json.dumps({'type': 'done', 'content': '服务内部错误: ' + str(e), 'model': effective_model}, ensure_ascii=False)}\n\n")
+            hub.publish(sse({'type': 'done', 'content': '服务内部错误: ' + str(e), 'model': effective_model}))
         # ── 实时干预收尾：本轮结束，标记 inactive；把 next_turn 桶（排队到下轮）归还给前端 ──
         # next_turn 消息不在本轮 LLM 边界注入（本轮已结束），交由前端在 done 后按序发起新一轮，
         # 与 send() 的 interventionQueue 行为一致（一次一条）。
@@ -1017,7 +1017,7 @@ async def _drive_agent_stream(
                 _turn_flushed = True
                 _pending_turn = _mgr.get(uid, session_id).claim_next_turn()
                 if _pending_turn:
-                    hub.publish(f"data: {json.dumps({'type': 'inbox_next_turn', 'messages': [p['content'] for p in _pending_turn]}, ensure_ascii=False)}\n\n")
+                    hub.publish(sse({'type': 'inbox_next_turn', 'messages': [p['content'] for p in _pending_turn]}))
         except Exception:
             pass
         hub.publish("data: [DONE]\n\n")

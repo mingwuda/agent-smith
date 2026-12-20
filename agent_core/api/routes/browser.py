@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from tools import browser_tools
-from api.deps import _get_current_user
+from api.deps import get_user_id
 
 router = APIRouter(tags=["browser"])
 
@@ -37,7 +37,7 @@ def browser_live(thread_id: str = "default", request: Request = None):
 
     轮询调用即可获得 agent 正在浏览器里操作的画面。
     """
-    _get_current_user(request)  # 鉴权（无有效用户会 401）
+    get_user_id(request)  # 鉴权（无有效用户会 401）
     return browser_tools.get_live_view(thread_id or "default")
 
 
@@ -50,7 +50,7 @@ def browser_takeover_url(thread_id: str = "default", request: Request = None):
     - 其余（本地 Chromium persistent/普通）→ 给出 url，用户直接打开继续操作，
       登录态/表单状态即 agent 留下的现场。
     """
-    _get_current_user(request)
+    get_user_id(request)
     view = browser_tools.get_live_view(thread_id or "default")
 
     cdp_url = ""

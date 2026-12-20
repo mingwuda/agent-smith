@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 
 from services.workspace import _resolve_artifact_path, _relative_artifact_path, _workspace_for_user
-from api.deps import _get_current_user
+from api.deps import get_user_id
 
 router = APIRouter(tags=["artifacts"])
 
@@ -20,7 +20,7 @@ USER_IMG_DIR = Path.home() / ".desktop_agent" / "user_images"
 @router.get("/artifacts/download")
 def download_artifact(path: str, request: Request):
     """下载当前用户工作区内的文件制品。"""
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     target = _resolve_artifact_path(uid, path)
     return FileResponse(target, filename=target.name)
 
@@ -29,7 +29,7 @@ def download_artifact(path: str, request: Request):
 def download_user_image(name: str, request: Request, uid: str = ""):
     """下载用户上传的图片，供图生图模型等工具使用（免认证，uid 由 URL 提供）。"""
     if not uid:
-        uid = _get_current_user(request)
+        uid = get_user_id(request)
     img_path = USER_IMG_DIR / uid / name
     # 路径安全校验：不允许跨目录
     try:
@@ -50,7 +50,7 @@ def get_screenshot(token: str = "", path: str = "", request: Request = None):
         token: 截图文件名（不含路径），如 screenshot_1234567890
         path: 截图文件的绝对路径（兼容旧版）
     """
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     from tools.browser_tools import _workspace_ctx as browser_workspace_ctx
     browser_workspace = browser_workspace_ctx.get()
     
@@ -114,7 +114,7 @@ def _user_image_urls(uid: str, image_paths: list[str], request: Request) -> list
 @router.get("/artifacts/preview")
 def preview_artifact(path: str, request: Request):
     """预览当前用户工作区内的 Markdown 文件制品。"""
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     target = _resolve_artifact_path(uid, path)
     if target.suffix.lower() not in {".md", ".markdown"}:
         raise HTTPException(400, "仅支持预览 Markdown 文件")

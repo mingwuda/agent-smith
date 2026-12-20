@@ -6,7 +6,7 @@ from pydantic import BaseModel
 
 from config import AgentConfig
 from skills.registry import get_registry
-from api.deps import _require_admin, _get_current_user
+from api.deps import _require_admin, get_user_id
 from logger import get_logger
 
 logger = get_logger(__name__)
@@ -160,8 +160,7 @@ def list_pending_skills(request: Request):
     否则会被动态参数路由吞掉（FastAPI 按注册顺序匹配）。
     """
     from case_forge import list_pending_skills as _list
-    from api.deps import _get_current_user
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     items = _list(uid, _resolve_skills_dir())
     return [PendingSkillItem(skill_name=i["skill_name"], occurrences=i["occurrences"],
                              pending_path=i["pending_path"]) for i in items]
@@ -267,13 +266,12 @@ def approve_pending_skill(request: Request, body: _ApproveBody):
     任何登录用户都能批准/删除候选（2026-09-29 修复）。
     """
     from app_state import get_agent
-    from api.deps import _get_current_user
     from case_forge import approve_skill
     _require_admin(request)
     agent = get_agent()
     if not agent:
         raise HTTPException(503, "Agent 尚未初始化")
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     skills_dir = _resolve_skills_dir()
     msg = approve_skill(uid, body.skill_name, skills_dir)
     count = agent.reload_skills() if "已生效" in msg else 0
@@ -288,10 +286,9 @@ def reject_pending_skill(request: Request, body: _ApproveBody):
     此前既无 admin 校验也无名字校验，普通用户传 `skill_name=".."` 即可清空
     整个技能目录（`../..` 在生产环境可清空 agent_core 源码树）。
     """
-    from api.deps import _get_current_user
     from case_forge import reject_skill
     _require_admin(request)
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     skills_dir = _resolve_skills_dir()
     msg = reject_skill(uid, body.skill_name, skills_dir)
     return ReloadResponse(message=msg, count=0)

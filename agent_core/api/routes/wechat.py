@@ -9,7 +9,7 @@ from fastapi.responses import HTMLResponse
 import session_store
 from wechat_bot import WeChatBot
 from app_state import get_or_create_wechat_bot
-from api.deps import _get_current_user
+from api.deps import get_user_id
 from logger import get_logger
 
 logger = get_logger(__name__)
@@ -20,7 +20,7 @@ router = APIRouter(tags=["wechat"])
 @router.get("/wechat/status")
 async def wechat_status(request: Request):
     """获取当前用户的微信 Bot 状态"""
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     bot = get_or_create_wechat_bot(uid)
     return {
         "user_id": uid,
@@ -32,7 +32,7 @@ async def wechat_status(request: Request):
 @router.get("/wechat/qrcode", response_class=HTMLResponse)
 async def wechat_qrcode(request: Request):
     """获取当前用户的微信登录二维码"""
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     bot = get_or_create_wechat_bot(uid)
     data = await bot.get_qrcode()
     qrcode_str = data.get("qrcode", "")
@@ -103,7 +103,7 @@ async def wechat_qrcode(request: Request):
 @router.get("/wechat/qrcode-status")
 async def wechat_qrcode_status(qrcode: str, request: Request):
     """轮询扫码状态"""
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     bot = get_or_create_wechat_bot(uid)
     return await bot.poll_qrcode_status(qrcode)
 
@@ -111,7 +111,7 @@ async def wechat_qrcode_status(qrcode: str, request: Request):
 @router.post("/wechat/start")
 async def wechat_start(request: Request):
     """启动当前用户的微信 Bot 轮询"""
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     bot = get_or_create_wechat_bot(uid)
     if not bot.is_logged_in:
         raise HTTPException(400, "尚未登录，请先扫码")
@@ -122,7 +122,7 @@ async def wechat_start(request: Request):
 @router.post("/wechat/stop")
 async def wechat_stop(request: Request):
     """停止当前用户的微信 Bot 轮询"""
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     bot = get_or_create_wechat_bot(uid)
     await bot.stop()
     return {"user_id": uid, "status": "stopped"}
@@ -131,7 +131,7 @@ async def wechat_stop(request: Request):
 @router.get("/wechat/sessions")
 async def wechat_sessions_list(request: Request):
     """列出当前用户的微信 Bot 会话"""
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     wechat_uid = f"wechat_{uid}"
     raw = session_store.list_sessions(wechat_uid)
     return [
@@ -149,7 +149,7 @@ async def wechat_sessions_list(request: Request):
 @router.get("/wechat/sessions/{session_id}")
 async def wechat_session_messages(session_id: str, request: Request):
     """获取当前用户的微信 Bot 会话消息"""
-    uid = _get_current_user(request)
+    uid = get_user_id(request)
     wechat_uid = f"wechat_{uid}"
     session = session_store.get_session(wechat_uid, session_id)
     if not session:
