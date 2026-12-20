@@ -122,5 +122,52 @@ backendActive = { active: true, running: false, message_id: 'm1' };
 _autoResumeVisibleSession();
 check('健康不动作', _backendActionCalls.length === 0 && _recoverCalls === 0);
 
-console.log(`\n${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+// ---------- 场景E/F：recoverInterruptedStream 对进行中 run 不得清空消息区 ----------
+// 事故回归：running=true 时先 loadSessionMessages 清空容器（只渲染已落库的用户消息），
+// 随后 resumeActiveStream 因旧 resume 轮询仍在 streaming 早退 → 卡片永久丢失。
+var _recoverInflight = {};
+var _recoverLoadCalls = 0, _recoverResumeCalls = 0, _recoverStopCalls = 0, _recoverSessionsCalls = 0;
+var _stubActiveResp = { active: true, running: true, message_id: 'm1', events: [] };
+function loadSessionMessages() { _recoverLoadCalls++; return Promise.resolve(); }
+function resumeActiveStream() { _recoverResumeCalls++; return Promise.resolve(); }
+function loadSessions() { _recoverSessionsCalls++; }
+function refreshStats() {}
+eval(extractFn('recoverInterruptedStream'));
+
+(async function () {
+  // E: running=true + 旧 resume 轮询存在 → 不重载清空、正常停旧轮询、调 resume
+  currentSessionId = 's1'; currentSessionSource = 'web'; visibleSessionKey = 's1_web';
+  sessionRuntimes = new Map([['s1_web', { status: 'streaming', _resumeStop: function () { _recoverStopCalls++; } }]]);
+  _stubActiveResp = { active: true, running: true, message_id: 'm1', events: [] };
+  global.fetch = function () { return Promise.resolve({ ok: true, json: function () { return Promise.resolve(_stubActiveResp); } }); };
+  _recoverLoadCalls = 0; _recoverResumeCalls = 0; _recoverStopCalls = 0; _recoverSessionsCalls = 0;
+  await recoverInterruptedStream('s1', 'web');
+  check('E1 进行中不调 loadSessionMessages（避免清空卡片）', _recoverLoadCalls === 0);
+  check('E2 进行中先停旧 resume 轮询', _recoverStopCalls === 1);
+  check('E3 进行中调用 resumeActiveStream 重建卡片', _recoverResumeCalls === 1);
+
+  // F: running=false → 重载历史 + 刷新列表
+  _stubActiveResp = { active: true, running: false, message_id: 'm1', events: [] };
+  _recoverLoadCalls = 0; _recoverResumeCalls = 0; _recoverSessionsCalls = 0;
+  await recoverInterruptedStream('s1', 'web');
+  check('F1 已结束重载历史', _recoverLoadCalls === 1);
+  check('F2 已结束不调 resumeActiveStream', _recoverResumeCalls === 0);
+  check('F3 已结束刷新会话列表', _recoverSessionsCalls === 1);
+
+  // G: resume 轮询模式的占位 controller 不 abort（否则 controllerDead 永久为真，每 30s 重复接管）
+  reset();
+  setStale({ status: 'streaming', _resumeStop: function () {}, controller: { signal: { aborted: false }, abort() { aborted = true; } } });
+  backendActive = { active: true, running: true, message_id: 'm1' };
+  _stubActiveResp = { active: true, running: true, message_id: 'm1', events: [] };
+  _autoResumeVisibleSession();
+  await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+  check('G1 resume 模式不 abort 占位 controller', aborted === false);
+
+  // H: resume 轮询成功响应会刷新活跃时间（源码级）
+  check('H1 resume 轮询成功调用 markStreamActivity', /d && \(d\.active \|\| d\.finished\)[\s\S]{0,80}markStreamActivity\(\)/.test(src));
+  // I: resume 接管前移除未定稿的半成品卡片，避免新旧卡片并存
+  check('I1 resume 接管移除未定稿卡片', /\.agent-response:not\(\.finished\)/.test(src));
+
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+})();

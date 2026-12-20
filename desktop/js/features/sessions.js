@@ -705,6 +705,12 @@ async function resumeActiveStream(sessionId, source) {
   setVisibleSessionKey(key);
   _resumePollTimers[key] = true;  // 占位，防并发
   startStreamIdleWatch && startStreamIdleWatch();
+  // 接管时可能已有断连留下的半成品卡片（live 中断 / 旧 resume 轮询）：先移除未定稿卡片，
+  // 避免与回放重建的新卡片并存；已 finished 的历史卡片保留。
+  var msgBox = document.getElementById('messages');
+  if (msgBox) {
+    msgBox.querySelectorAll('.agent-response:not(.finished)').forEach(function(el) { el.remove(); });
+  }
   // 建三段式骨架（同时初始化本轮全局状态）
   beginRoundRender(rt0);
   updateRunIndicators && updateRunIndicators();
@@ -751,6 +757,10 @@ async function resumeActiveStream(sessionId, source) {
           setTimeout(poll, 2000);
           return;
         }
+        // 轮询成功即后端可达：刷新活跃时间，避免 15s 僵死判定把正在续看的流误判为断连
+        if (d && (d.active || d.finished) && typeof markStreamActivity === 'function') {
+          markStreamActivity();
+        }
         var evs = (d && d.events) || [];
         if (evs.length > replayed) {
           _replayEvents(rt0, evs, replayed);
@@ -773,10 +783,11 @@ async function resumeActiveStream(sessionId, source) {
 
 // ---------- 同页 SSE 断连自动接管（锁屏 / 切后台 / 网络抖动）----------
 // 后端 agent 跑在与 HTTP 连接解耦的后台 driver 里，断的只是浏览器这条订阅连接，
-// 任务仍在服务器继续并实时落盘。这里复用 switchSession 非流式分支同款两步：
-//   1) loadSessionMessages 清空重建历史（顺带移除断连的半成品卡片）
-//   2) resumeActiveStream 接管后台 run（running=true 重建实时卡片并轮询；
-//      running=false 时历史已含完整结果，只需刷新列表，不重复建卡）
+// 任务仍在服务器继续并实时落盘。
+//   - running=true：不动消息区，交 resumeActiveStream 移除半成品卡片后按 stream_log 重建
+//     （此前先 loadSessionMessages 清空，只剩已落库的用户消息；若旧 resume 轮询仍在
+//     streaming，resumeActiveStream 早退，卡片会永久丢失）；
+//   - running=false：loadSessionMessages 重载历史渲染最终结果，并刷新会话列表。
 // 返回 true=后端确认本轮 run 存在（画面已重建/刷新）；false=无 run（真断网/服务重启），调用方可提示中断。
 var _recoverInflight = {};  // key -> Promise，同步去重，避免 reader 报错与 visibilitychange 并发双接管
 function recoverInterruptedStream(sessionId, source) {
@@ -798,14 +809,19 @@ function recoverInterruptedStream(sessionId, source) {
     // 断连期间用户已切走会话：不抢画面（切回时 switchSession 会自行接管）
     if (visibleSessionKey !== key) return true;
 
-    // 第一步：重载历史（内部清空容器，移除断连的半成品卡片）
-    await loadSessionMessages(sessionId, source, { limit: 20, offset: -20 });
-    if (visibleSessionKey !== key) return true;
-    // 第二步：仍在跑则重建实时卡片并轮询续看；已跑完则历史已含完整结果，仅刷新列表
+    // 仍在跑：直接重建实时卡片并轮询续看，不清空消息区（原因见函数头注释）。
+    // 已有旧 resume 轮询时先经 _resumeStop 正常停掉，否则 resumeActiveStream 会早退不重建。
     if (data.running && typeof resumeActiveStream === 'function') {
+      var oldRt = sessionRuntimes.get(key);
+      if (oldRt && oldRt._resumeStop) {
+        try { oldRt._resumeStop(); } catch (e) {}
+      }
       await resumeActiveStream(sessionId, source);
-    } else if (typeof loadSessions === 'function') {
-      loadSessions();
+    } else {
+      // 已跑完：重载历史渲染最终结果（本轮已落库，历史完整）
+      await loadSessionMessages(sessionId, source, { limit: 20, offset: -20 });
+      if (visibleSessionKey !== key) return true;
+      if (typeof loadSessions === 'function') loadSessions();
     }
     if (typeof refreshStats === 'function') refreshStats();
     return true;
@@ -894,8 +910,10 @@ function _autoResumeVisibleSession() {
   var key = sid + '_' + src;
   var rt = sessionRuntimes.get(key);
   // 先掐掉旧订阅连接：使其 reader 走 AbortError 静默分支（不弹"连接中断"、不重复接管），
-  // 再由本函数主动接管后台 run。
-  if (rt && rt.controller && !(rt.controller.signal && rt.controller.signal.aborted)) {
+  // 再由本函数主动接管后台 run。resume 轮询模式（_resumeStop）没有真实 fetch 可 abort，
+  // 且 abort 占位 controller 后 controllerDead 会永久为真、每 30s 重复接管，故跳过，
+  // 需要重启时由 recoverInterruptedStream 调 _resumeStop 正常停掉旧轮询。
+  if (rt && !rt._resumeStop && rt.controller && !(rt.controller.signal && rt.controller.signal.aborted)) {
     try { rt.controller.abort(); } catch (e) {}
   }
   // 探测后端分流：已结束→重载历史定稿；还在跑→实时接管。
