@@ -126,11 +126,15 @@ def test_delete_missing_default_model_falls_back_to_first():
     assert cfg.providers["local"]["vision_models"] == []
 
 
-def test_builtin_provider_models_not_modified_on_order_change():
-    """回归：修改内置 provider 的 model_order 时，不应修改其 models 字段。"""
+def test_legacy_non_custom_provider_unlocked_on_order_change():
+    """回归：历史配置里 is_custom=False 的旧"内置"provider 必须被解锁。
+
+    DEFAULT_PROVIDERS 已清空，_normalize_providers 会把所有 provider 重算为
+    is_custom=True；因此 set_model_order 的 order 是权威列表，重排需同时落库
+    models。若代码仍按 is_custom=False 过滤，旧配置将永远无法重排模型。
+    """
     cfg = AgentConfig()
     cfg._normalize_providers()
-    # 模拟内置 provider（如 openai），已有完整 models 列表
     cfg.providers["openai"] = {
         "name": "openai",
         "is_custom": False,
@@ -141,23 +145,25 @@ def test_builtin_provider_models_not_modified_on_order_change():
         "vision_models": ["gpt-4o", "gpt-4o-mini"],
     }
 
-    # 仅调整 model_order（如用户拖拽排序），不传 order 或传空列表
+    # 用户拖拽排序（旧配置里该 provider 带 is_custom=False 标记）
     cfg.set_model_order("openai", ["gpt-4o-mini", "gpt-4o", "gpt-3.5-turbo"])
 
-    # 内置 provider 的 models 应保持原样，不被修改
-    assert cfg.providers["openai"]["models"] == ["gpt-4o", "gpt-4o-mini", "gpt-3.5-turbo"]
-    # 但 model_order 应更新为用户指定的顺序
+    # model_order 与 models 都应反映新顺序（解锁生效，未被 is_custom=False 拦截）
     assert cfg.providers["openai"]["model_order"] == ["gpt-4o-mini", "gpt-4o", "gpt-3.5-turbo"]
+    assert cfg.providers["openai"]["models"] == ["gpt-4o-mini", "gpt-4o", "gpt-3.5-turbo"]
 
 
-def test_builtin_provider_models_not_modified_on_add():
-    """回归：向内置 provider 添加新模型时，不应修改其 models 字段。"""
+def test_order_is_authoritative_for_every_provider():
+    """回归（160759b 后的设计）：order 是权威完整模型列表，落库 models。
+
+    DEFAULT_PROVIDERS 已清空，_normalize_providers 把所有 provider 统一为
+    is_custom=True；order 里前端新提交的模型（哪怕后端此前没有）也要落库，
+    不能再按"已存在模型"过滤——否则 Add Model 后保存丢失的 bug 复发。
+    """
     cfg = AgentConfig()
     cfg._normalize_providers()
-    # 模拟内置 provider
     cfg.providers["openai"] = {
         "name": "openai",
-        "is_custom": False,
         "api_key": "sk-...",
         "model": "gpt-4o",
         "base_url": "https://api.openai.com/v1",
@@ -165,10 +171,8 @@ def test_builtin_provider_models_not_modified_on_add():
         "vision_models": ["gpt-4o"],
     }
 
-    # 用户尝试添加一个不存在的模型（如第三方模型）
     cfg.set_model_order("openai", ["gpt-4o", "gpt-4o-mini", "unknown-model"])
 
-    # 内置 provider 的 models 应保持原样，新增模型被过滤
-    assert cfg.providers["openai"]["models"] == ["gpt-4o", "gpt-4o-mini"]
-    # model_order 应只包含真实存在的模型
+    # order 权威：新模型落库，model_order 与 models 一致
+    assert cfg.providers["openai"]["models"] == ["gpt-4o", "gpt-4o-mini", "unknown-model"]
     assert cfg.providers["openai"]["model_order"] == ["gpt-4o", "gpt-4o-mini", "unknown-model"]
