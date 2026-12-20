@@ -294,7 +294,9 @@ def save_settings(req: SettingsRequest, request: Request):
         cfg.set_provider_order(req.provider_order)
     if req.model_order:
         for pid, order in req.model_order.items():
-            cfg.set_model_order(pid, order)
+            # 只处理真实存在的 provider；空列表仅更新排序，不清空已有模型。
+            if pid in cfg.providers:
+                cfg.set_model_order(pid, order)
 
     # 持久化到文件（现在包含 API Key）
     cfg.save()
@@ -390,7 +392,9 @@ def save_settings_order(req: SettingsOrderRequest, request: Request):
         cfg.set_provider_order(req.provider_order)
     if req.model_order:
         for pid, order in req.model_order.items():
-            cfg.set_model_order(pid, order)
+            # 只处理真实存在的 provider；空列表仅更新排序，不清空已有模型。
+            if pid in cfg.providers:
+                cfg.set_model_order(pid, order)
     # 视觉模型标记：始终遍历，空列表表示"该厂商已无视觉模型"，需要能清空
     for pid, models in req.vision_models.items():
         cfg.set_vision_models(pid, models)

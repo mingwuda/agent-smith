@@ -360,32 +360,44 @@ class AgentConfig:
         valid_ids = [pid for pid in order if pid in self.providers and pid != "__provider_order__"]
         self.providers["__provider_order__"] = valid_ids
 
-    def set_model_order(self, provider_id: str, order: list[str]):
-        """保存指定 provider 的模型显示顺序。
+    def set_model_order(self, provider_id: str, order: list[str] | None = None):
+        """保存指定 provider 的模型显示顺序/完整模型列表。
 
-        order 是前端提交的"该 provider 当前完整模型列表"（前端从 provider.models 实时构造）。
-        因此这里不仅重排显示顺序，还同步收缩 provider["models"]，使前端删除单个模型能真正落库
-        （否则被删模型仍驻留在 models，下次加载又冒出来）。自定义 provider 才收缩，避免误动内置路径。
+        - order=None: 仅按当前真实 models 更新 model_order，不清空 models（安全排序）。
+        - order=list: 作为该 provider 的权威完整模型列表，新增/删除/重排一次落库。
         """
         self._normalize_providers()
         if provider_id not in self.providers:
             return
         provider = self.providers[provider_id]
-        # ponytail: 令 order 为权威完整模型列表，直接落库 models。
-        # 原实现只保留"后端已存在的模型"(if m in models)+仅当删除时才写回，
-        # 导致前端新增模型(order 有、models 没有)被过滤掉、永不落库 → "Add Model 后保存丢失"。
-        # 现直接 models = order，同时支持新增(order 有而 models 没有)与删除(order 没有而 models 有)。
-        if provider.get("is_custom"):
-            valid = list(order)
-            removed = set(provider.get("models", [])) - set(valid)
-            if provider.get("models") != valid:
-                provider["models"] = valid
+        current_models = [str(m) for m in provider.get("models", [])]
+        if order is None or not order:
+            # ponytail: 空列表 = 安全排序（只基于当前已有模型生成 model_order），
+            # 不清空 models。删除模型仍走 deleteModelFromProvider / set_model_order(order=[保留项]) 路径。
+            # 升级路径：若需要"显式清空该厂商所有模型"，应传 order=['__CLEAR__'] 或新增专用方法。
+            valid = list(current_models)
+        else:
+            # order 是完整模型列表：过滤掉已不存在的（内置 provider 防脏数据），
+            # 自定义 provider 允许新增模型落库，避免"Add Model 后保存丢失"。
+            valid = [m for m in order if m in current_models]
+            if provider.get("is_custom"):
+                valid = list(order)
+            removed = set(current_models) - set(valid)
             if removed:
+                # 有删除：更新 models 和 vision_models
+                provider["models"] = valid
                 provider["vision_models"] = [m for m in provider.get("vision_models", []) if m not in removed]
                 if provider.get("model", "") in removed:
                     provider["model"] = valid[0] if valid else ""
                 self._sync_effective_model()
-        provider["model_order"] = list(order)
+            elif valid != current_models and provider.get("is_custom"):
+                # 有新增/重排：仅自定义 provider 修改 models，内置 provider 仅更新 model_order
+                if provider.get("is_custom"):
+                    provider["models"] = valid
+                    if not provider.get("model", ""):
+                        provider["model"] = valid[0]
+                    self._sync_effective_model()
+        provider["model_order"] = valid
 
     def set_vision_models(self, provider_id: str, models: list[str]):
         """标记该 provider 下哪些模型支持图片输入（来自设置页的显式勾选）。"""

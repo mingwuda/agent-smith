@@ -481,7 +481,12 @@ function renderCommitList(list, commits, behindCount, unpushedCount) {
     banner += '<div class="commit-banner">⬇ 当前版本库落后远端 <strong>' + behindCount + '</strong> 个提交</div>';
   }
   if (unpushedCount >= 0) {
-    banner += '<div class="commit-banner">⬆ 本地有 <strong>' + unpushedCount + '</strong> 个未推送提交' + (unpushedCount === 0 ? '（已同步）' : '') + '</div>';
+    // 可点击触发推送确认；0（已同步）时不可点。confirmPushFromBanner 定义在本文件全局作用域
+    const pushable = unpushedCount > 0;
+    banner += '<div class="commit-banner' + (pushable ? ' commit-banner-clickable' : '') + '"' +
+      (pushable ? ' onclick="confirmPushFromBanner()" title="点击推送未提交"' : '') + '>' +
+      '⬆ 本地有 <strong>' + unpushedCount + '</strong> 个未推送提交' +
+      (unpushedCount === 0 ? '（已同步）' : (pushable ? '（点击推送）' : '')) + '</div>';
   } else {
     banner += '<div class="commit-banner">⚠ 当前分支无 upstream，需要先 push -u 设置</div>';
   }
@@ -746,6 +751,19 @@ async function pushUnpushedCommits() {
     item.innerHTML = originalText;
   }
 }
+
+// 提交清单顶部状态条「⬆ N 个未推送提交」点击 → 确认后复用现有 push 流程
+// ponytail: 直接复用 pushUnpushedCommits()（含 loading 态），不另写第二套
+// 请求/结果处理；confirmPushFromBanner 挂到 window，供 banner 的 inline onclick 调用。
+async function confirmPushFromBanner() {
+  const ok = confirm('确定要执行「推送本地提交」吗？\n（将调用 git push，把本地提交推送到远端）');
+  if (!ok) return;
+  await pushUnpushedCommits();
+  // 推送后刷新提交清单（含状态条），让 banner 数字/可点击态与仓库实际状态一致
+  const panel = document.getElementById('commits-panel');
+  if (panel && panel.style.display !== 'none') loadCommitList();
+}
+window.confirmPushFromBanner = confirmPushFromBanner;
 
 // 拉取远程代码（核心逻辑，供「变更清单」菜单与项目 ⋯ 菜单共用）
 async function _pullRepo(projectId) {

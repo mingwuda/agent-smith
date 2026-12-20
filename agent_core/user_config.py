@@ -84,6 +84,17 @@ def save_user_config(user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     }
     overrides = {k: v for k, v in payload.items() if k in allowed_keys and v is not None}
     existing = _load_user_config(user_id)
+    # providers 按 provider 级合并：避免只提交某个厂商时把已有其他厂商的模型整包覆盖掉。
+    incoming_providers = overrides.get("providers")
+    if isinstance(incoming_providers, dict):
+        existing_providers = existing.get("providers")
+        if isinstance(existing_providers, dict):
+            merged_providers = dict(existing_providers)
+            merged_providers.update(incoming_providers)
+            overrides["providers"] = merged_providers
+        else:
+            # 已有 providers 不是 dict（脏数据）时，退回为全量写入，避免抛类型错误。
+            overrides["providers"] = dict(incoming_providers)
     existing.update(overrides)
     _write_user_config(user_id, existing)
     return get_user_effective_config(user_id)
