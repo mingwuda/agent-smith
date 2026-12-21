@@ -158,6 +158,24 @@ def _request_effective_model(model_override: str = "", provider_override: str = 
     return _current_model_name()
 
 
+def _title_from_message(user_message: str) -> str:
+    """会话自动标题：取用户消息前 30 字。
+
+    带附件的消息落库为 JSON 信封（{"text": ..., "images": [...]}，见 workspace._display_user_message），
+    直接截断会把 {"text": " 带进标题栏（2026-12-21 用户截图事故），先解包再截断。
+    """
+    text = user_message or ""
+    if text.lstrip().startswith("{"):
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, dict) and isinstance(parsed.get("text"), str):
+                text = parsed["text"]
+        except ValueError:
+            pass
+    text = " ".join(text.split())
+    return text[:30] + ("..." if len(text) > 30 else "")
+
+
 def _save_assistant_result(uid: str, session_id: str, user_message: str, result: str, steps: Optional[list[dict]] = None, todo_list: Optional[dict] = None, model: str = "", usage: Optional[dict] = None):
     # ── 写边界守卫：失败请求不落脏 assistant 消息 ─────────────────────────
     # 根因：agent.py 失败路径把 "❌ " + error_content 当 assistant 落盘 →
@@ -181,7 +199,7 @@ def _save_assistant_result(uid: str, session_id: str, user_message: str, result:
             payload["usage"] = usage
         content = json.dumps(payload, ensure_ascii=False)
     session_store.add_message(uid, session_id, "assistant", content, model=model or _current_model_name())
-    title = user_message[:30] + ("..." if len(user_message) > 30 else "")
+    title = _title_from_message(user_message)
     session_store.rename_session(uid, session_id, title or f"会话 {session_id[:8]}")
 
 
