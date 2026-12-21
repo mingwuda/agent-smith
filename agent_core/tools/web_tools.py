@@ -509,12 +509,13 @@ def _fetch_text(url: str, max_chars: int) -> str:
 
 
 @tool
-def web_fetch(url: str, max_chars: int = 5000) -> str:
+def web_fetch(url: str, max_chars: int = 5000, prompt: str = "") -> str:
     """获取指定网页的正文内容。适合查看文章、文档、API 文档等。
 
     参数:
         url: 网页链接（如 https://example.com/article）
         max_chars: 最大返回字符数（默认 5000）
+        prompt: 可选的提取提示，用于指导内容提取方向（Anthropic Beta API 要求）
     """
     try:
         return _fetch_text(url, max_chars)
