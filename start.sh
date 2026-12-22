@@ -53,6 +53,28 @@ echo ""
 
 AGENT_PORT="${AGENT_PORT:-8899}"
 export DESKTOP_AGENT_PORT="$AGENT_PORT"
+
+# ── 本地回环免代理 ──
+# 本 agent 进程内的 OpenAI 客户端会打本地 shim (http://127.0.0.1:15721/v1)。
+# httpx/openai 默认会读取 shell 的 http_proxy/https_proxy/ALL_PROXY；若不把回环
+# 地址显式列入 NO_PROXY，这些本地请求会被塞进外部代理(如 Clash 7890)而连接失败。
+# 这里补全 NO_PROXY 的本地条目，同时保留调用方已传入的值（去重合并）。
+_merge_no_proxy() {
+  # 把现有 NO_PROXY 归一化为去前导逗号的逗号串，再补全 127.0.0.1/localhost/::1
+  local v="${NO_PROXY:-}"
+  local extra="127.0.0.1,localhost,::1"
+  local IFS=','
+  local hit
+  # 去重判断：用 ",$v," 包夹，避免子串误匹配
+  for hit in $extra; do
+    case ",$v," in *",$hit,"*) : ;; *) v="${v:+$v,}$hit" ;; esac
+  done
+  # 去掉可能的前导逗号（当原 v 为空时上面已避免；保险起见再剥一次）
+  v="${v#,}"
+  printf '%s' "$v"
+}
+export NO_PROXY="$(_merge_no_proxy)"
+export no_proxy="$NO_PROXY"
 PIDFILE="$SCRIPT_DIR/.agent.pid"
 DAEMON=0
 ACTION="start"
