@@ -115,6 +115,11 @@ def test_runtime_settings_carries_both_lists():
     assert perms.get("allow"), "settings 缺 allow，会话会退化为只读"
 
 
+def test_runtime_settings_skips_webfetch_preflight():
+    """WebFetch 必须关闭 api.anthropic.com 域名预检，否则第三方 provider 下全部抓取失败。"""
+    assert _runtime_settings().get("skipWebFetchPreflight") is True
+
+
 def test_build_cmd_passes_allowed_tools():
     """命令行必须显式下发 --allowedTools，否则 dontAsk 下工具全被拒。"""
     cmd = _build_cmd("hi", "sid", "m", resume=False)
@@ -137,5 +142,6 @@ if __name__ == "__main__":
     test_normal_git_push_allowed_force_variants_denied()
     test_deny_and_allow_have_no_conflict()
     test_runtime_settings_carries_both_lists()
+    test_runtime_settings_skips_webfetch_preflight()
     test_build_cmd_passes_allowed_tools()
     print("✅ 全部断言通过")

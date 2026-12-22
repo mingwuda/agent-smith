@@ -86,7 +86,9 @@ def split_pid(path):
 
 
 def provider_route(pid, port):
-    """provider id → (url, headers)；None 表示该走 WorkBuddy GATEWAY。
+    """provider id → (url, headers, fallback_model, native)；None 表示该走 WorkBuddy GATEWAY。
+
+    native=True 表示原生 Anthropic 协议（anthropic_native），/v1/messages 原样透传。
 
     返回 None 的两种情况：未指定 provider，或 provider 就指向本 shim 自己
     （workbuddy 的 base_url 是 http://127.0.0.1:15721/v1，照抄会自己套自己）。
@@ -113,14 +115,86 @@ def provider_route(pid, port):
     # Claude Code 可能发 claude-sonnet-5 等上游不认的名字 → 兜底映射到配置的 model。
     # 只对直连 provider 生效（WorkBuddy GATEWAY 有自己的 MODELS 白名单，不受影响）。
     fallback = p.get("model") or ""
-    return base + "/chat/completions", {
+    headers = {
         "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
-    }, fallback
+    }
+    if p.get("anthropic_native"):
+        # 原生 Anthropic 协议（如 lightvela）：/v1/messages 原样透传，不走 OpenAI 翻译。
+        # 走 shim 而非直连，是为了让 WebSearch 的 web_search 服务端工具能在入口被
+        # 本地检索拦截（直连时上游不认该工具，只回空调用 → WebSearch 永远空结果）。
+        url = base + "/messages" if base.endswith("/v1") else base + "/v1/messages"
+        return url, headers, fallback, True
+    return base + "/chat/completions", headers, fallback, False
 
 
 def log(msg):
     print(f"[shim] {msg}", flush=True)
+
+
+# ── Claude Code WebSearch 的服务端检索拦截 ─────────────────────────
+# Claude Code 的 WebSearch 不走客户端执行：它发一个 side query 到 /v1/messages，
+# tools=[{"type":"web_search_20250305","name":"web_search"}]，期待上游在服务端检索
+# 并把结果写进 assistant 文本。本 shim 的上游是 OpenAI 兼容协议，不认这种服务端
+# 工具（anthropic_compat 把它翻成空参数 function，模型只能吐一次空调用），于是
+# WebSearch 永远返回空结果。这里在协议入口直接拦截：用本仓库已有的 web_search
+# 实现（AnySearch→Bing/百度/搜狗 回退）检索，按 Anthropic SSE 回文本。
+def _server_web_search_tool(abody):
+    """请求里若是 Anthropic 服务端 web_search 工具则返回该工具定义，否则 None。"""
+    for t in abody.get("tools") or []:
+        if isinstance(t, dict) and str(t.get("type") or "").startswith("web_search"):
+            return t
+    return None
+
+
+def _web_search_query(abody):
+    """从 side query 的 user 文本提取检索词（"Perform a web search for the query: X"）。"""
+    prefix = "Perform a web search for the query:"
+    for m in abody.get("messages") or []:
+        if m.get("role") != "user":
+            continue
+        c = m.get("content")
+        text = c if isinstance(c, str) else "".join(
+            b.get("text", "") for b in (c or [])
+            if isinstance(b, dict) and b.get("type") == "text")
+        if prefix in text:
+            return text.split(prefix, 1)[1].strip().splitlines()[0].strip()
+    return ""
+
+
+def _run_web_search(tool, abody):
+    """调用 tools.web_tools.web_search，返回给 Claude Code 的纯文本结果。"""
+    query = _web_search_query(abody)
+    if not query:
+        return "Web search error: empty query"
+    domains = tool.get("allowed_domains") or []
+    if domains:
+        query += " " + " OR ".join(f"site:{d}" for d in domains)
+    blocked = tool.get("blocked_domains") or []
+    if blocked:
+        query += " " + " ".join(f"-site:{d}" for d in blocked)
+    try:
+        # ponytail: 惰性导入（~0.7s）与 main.py 用同一套 configure_search；每次现读
+        # config，配置改了无需重启 shim。ceiling: 结果文本是 web_search 的中文排版，
+        # Claude Code 会原样当检索摘要展示。
+        here = os.path.dirname(os.path.abspath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        from tools import web_tools
+        try:
+            cfg = json.load(open(CFG_FILE, encoding="utf-8"))
+        except Exception:
+            cfg = {}
+        web_tools.configure_search(
+            tavily_search_enabled=bool(cfg.get("tavily_search_enabled")),
+            tavily_api_key=cfg.get("tavily_api_key", ""),
+            tavily_search_url=cfg.get("tavily_search_url", "https://api.tavily.com/search"),
+            anysearch_api_key=cfg.get("anysearch_api_key", ""),
+        )
+        return web_tools.web_search.func(query=query, max_results=8)
+    except Exception as e:
+        log(f"[web_search] failed: {e!r}")
+        return f"Web search error: {e}"
 
 
 def load_ctx():
@@ -270,7 +344,7 @@ class Handler(BaseHTTPRequestHandler):
         payload = inline_local_images(payload)
         try:
             if route:
-                # route = (url, headers, fallback_model)；fallback_model 对 _upstream 无意义，取前两项
+                # route = (url, headers, fallback_model[, native])；取前两项
                 url, headers = route[0], route[1]
                 req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
             else:
@@ -284,6 +358,93 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             return None, (502, json.dumps({"error": {"message": f"upstream error: {e}"}}).encode())
 
+    def _handle_web_search_side_query(self, abody, tool):
+        """服务端 web_search 工具：本地检索后按 Anthropic Messages 协议回文本。
+
+        Claude Code 只消费 assistant 文本作为检索结果（实测 fakeshim 验证：纯文本
+        响应即被拼成 Web search results for query: ... 展示给模型），无需构造
+        web_search_tool_result block。
+        """
+        text = _run_web_search(tool, abody)
+        model = abody.get("model", "")
+        msg_id = "msg_" + uuid.uuid4().hex[:24]
+        log(f"[web_search] query={_web_search_query(abody)[:80]!r} chars={len(text)}")
+        if not abody.get("stream", True):
+            return self._send_json(200, {
+                "id": msg_id, "type": "message", "role": "assistant", "model": model,
+                "content": [{"type": "text", "text": text}],
+                "stop_reason": "end_turn", "stop_sequence": None,
+                "usage": {"input_tokens": 0, "output_tokens": 0},
+            })
+        events = [
+            ("message_start", {"type": "message_start", "message": {
+                "id": msg_id, "type": "message", "role": "assistant", "model": model,
+                "content": [], "stop_reason": None, "stop_sequence": None,
+                "usage": {"input_tokens": 0, "output_tokens": 0}}}),
+            ("content_block_start", {"type": "content_block_start", "index": 0,
+                                     "content_block": {"type": "text", "text": ""}}),
+            ("content_block_delta", {"type": "content_block_delta", "index": 0,
+                                     "delta": {"type": "text_delta", "text": text}}),
+            ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+            ("message_delta", {"type": "message_delta",
+                               "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                               "usage": {"output_tokens": 0}}),
+            ("message_stop", {"type": "message_stop"}),
+        ]
+        body = "".join(
+            f"event: {t}\ndata: {json.dumps(d, ensure_ascii=False)}\n\n"
+            for t, d in events).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _handle_anthropic_passthrough(self, abody, route, fallback_model=""):
+        """原生 Anthropic provider（如 lightvela）：/v1/messages 请求原样转发、响应原样回传。
+
+        仅用于 anthropic_native 的 provider；web_search 服务端工具已在调用方入口
+        拦截（_handle_web_search_side_query），走到这里的是普通对话请求。
+        """
+        m = abody.get("model") or ""
+        if m.startswith("claude-") and fallback_model:
+            abody = dict(abody, model=fallback_model)
+        payload = json.dumps(abody, ensure_ascii=False).encode("utf-8")
+        started = time.time()
+        log(f"[anthropic] -> model={abody.get('model', '(default)')} msgs={len(abody.get('messages') or [])} "
+            f"tools={len(abody.get('tools') or [])} via=native")
+        upstream, err = self._upstream(payload, route)
+        if err:
+            code, raw = err
+            log(f"[anthropic] <- HTTP {code}")
+            return self._send_json(code, json.loads(raw or b"{}") if raw[:1] in (b"{", b"[") else
+                                   {"error": raw.decode("utf-8", "replace")})
+        log(f"[anthropic] <- {upstream.status} ({time.time() - started:.1f}s)")
+        if not abody.get("stream", True):
+            raw = upstream.read()
+            upstream.close()
+            return self._send_json(200, json.loads(raw or b"{}"))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        try:
+            while True:
+                line = upstream.readline()
+                if not line:
+                    break
+                self.wfile.write(line)
+                self.wfile.flush()
+            log(f"[anthropic] done native total={time.time() - started:.1f}s")
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            upstream.close()
+
     def handle_anthropic(self, abody, route=None, fallback_model=""):
         """POST /v1/messages：Anthropic 协议进来，OpenAI 协议出去，事件翻译回来。
 
@@ -295,6 +456,11 @@ class Handler(BaseHTTPRequestHandler):
             os.makedirs(d, exist_ok=True)
             n = len(os.listdir(d))
             json.dump(abody, open(os.path.join(d, f"{n:03d}-in.json"), "w"), ensure_ascii=False, indent=1)
+        ws_tool = _server_web_search_tool(abody)
+        if ws_tool is not None:
+            return self._handle_web_search_side_query(abody, ws_tool)
+        if route and len(route) > 3 and route[3]:
+            return self._handle_anthropic_passthrough(abody, route, fallback_model)
         oa = anthropic_compat.to_openai(abody)
         # Claude Code 启动时按自己内置的已知模型名（含 haiku 探测）发请求；直连 provider
         # 的上游不认 claude-* → 400/404，CLI 报「model not exist or no access」。

@@ -46,3 +46,27 @@ def test_claude_local_model_routes_to_local_provider(monkeypatch, tmp_path):
     assert model == "Qwen3.5-9B-MLX-4bit"
     assert base_url == "http://127.0.0.1:15721/p/local"
     assert api_key == ""
+
+
+def test_claude_native_provider_goes_through_shim(monkeypatch):
+    """回归：anthropic_native provider（如 lightvela）也必须经 shim 转发，
+    不能直连——直连会绕过 shim 的 WebSearch 服务端工具拦截（实测永远空结果）。"""
+    cfg = AgentConfig()
+    cfg._normalize_providers()
+    cfg.providers["lightvela"] = {
+        "name": "lightvela",
+        "is_custom": True,
+        "anthropic_native": True,
+        "api_key": "sk-test",
+        "model": "auto",
+        "base_url": "https://token.lightvela.com/v1",
+        "models": ["auto"],
+        "vision_models": [],
+    }
+    monkeypatch.setattr(claude_agent, "SHIM_BASE_URL", "http://127.0.0.1:15721")
+    monkeypatch.setattr(AgentConfig, "load", classmethod(lambda cls: cfg), raising=False)
+
+    base_url, api_key, model = claude_agent.resolve_endpoint("auto", "lightvela")
+    assert model == "auto"
+    assert base_url == "http://127.0.0.1:15721/p/lightvela"
+    assert api_key == ""

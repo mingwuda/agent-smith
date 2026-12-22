@@ -317,3 +317,60 @@ def test_post_upstream_exception_502(shim):
     status, _h, body = _post(port, {"model": "m"})
     assert status == 502
     assert "boom" in body.decode()
+
+
+# ---------- Anthropic 服务端 web_search（Claude Code WebSearch） ----------
+
+def test_anthropic_server_web_search_intercepted(shim, monkeypatch):
+    """带 web_search_20250305 工具时，shim 本地检索并按 Anthropic SSE 回文本，
+    不打上游（上游 OpenAI 协议不认服务端工具，会返回空调用）。"""
+    port, cap = shim
+    seen = {}
+
+    def fake_search(tool, abody):
+        seen["query"] = gw._web_search_query(abody)
+        seen["tool"] = tool
+        return "1. **asyncio docs**\n链接: https://docs.python.org/3/library/asyncio.html"
+
+    monkeypatch.setattr(gw, "_run_web_search", fake_search)
+    status, headers, body = _post(port, {
+        "model": "m",
+        "stream": True,
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": "Perform a web search for the query: python asyncio"}]}],
+        "tools": [{"type": "web_search_20250305", "name": "web_search",
+                   "allowed_domains": ["docs.python.org"], "max_uses": 8}],
+    }, path="/v1/messages")
+    assert status == 200
+    assert headers["content-type"].startswith("text/event-stream")
+    text = body.decode()
+    assert "content_block_delta" in text and "asyncio docs" in text
+    assert "message_stop" in text
+    assert seen["query"] == "python asyncio"
+    assert seen["tool"]["allowed_domains"] == ["docs.python.org"]
+    assert cap["requests"] == []  # 未打到上游
+
+
+def test_anthropic_native_provider_passthrough(shim, monkeypatch, tmp_path):
+    """anthropic_native provider 经 shim 透传 /v1/messages，且 web_search 仍在入口拦截。"""
+    port, cap = shim
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text(json.dumps({"providers": {"lv": {
+        "base_url": "https://lv.example/v1", "api_key": "k", "model": "auto",
+        "anthropic_native": True}}}), encoding="utf-8")
+    monkeypatch.setattr(gw, "CFG_FILE", str(cfg))
+
+    route = gw.provider_route("lv", 15721)
+    assert route[0] == "https://lv.example/v1/messages" and route[3] is True
+
+    sse_body = b'event: message_start\ndata: {"type":"message_start"}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n'
+    cap["upstream"] = FakeUpstream([sse_body], content_type="text/event-stream")
+    cap["upstream"].read = lambda: sse_body
+    status, headers, body = _post(port, {
+        "model": "auto", "stream": True,
+        "messages": [{"role": "user", "content": "hi"}],
+    }, path="/p/lv/v1/messages")
+    assert status == 200
+    assert body == sse_body
+    assert cap["requests"][0].full_url == "https://lv.example/v1/messages"
+    assert _hdr(cap["requests"][0], "Authorization") == "Bearer k"

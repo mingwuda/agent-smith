@@ -231,6 +231,11 @@ def _runtime_settings(base_url: str = "", api_key: str = "", model: str = "") ->
         env["ANTHROPIC_API_KEY"] = api_key or SHIM_TOKEN
     return {
         "env": env,
+        # WebFetch 默认先向 api.anthropic.com/api/web/domain_info 做域名安全预检；
+        # 本机走第三方 provider（无 Anthropic 凭据/被 Cloudflare 403）→ 所有抓取都报
+        # "Unable to verify if domain X is safe to fetch"。关掉预检后由 CLI 直接抓取
+        # 并由小模型总结（已实测：example.com 正常返回）。
+        "skipWebFetchPreflight": True,
         "permissions": {
             "deny": list(_PERMISSION_DENY_RULES),
             "allow": list(_PERMISSION_ALLOW_RULES),
@@ -461,15 +466,14 @@ def resolve_endpoint(model: str = "", provider: str = "") -> tuple:
     """按模型归属路由 claude 的上游端点，返回 (base_url, api_key, model)。
 
     - workbuddy 自己的模型 → 走 shim（base_url 空 = shim 默认 GATEWAY）
-    - provider 声明了 anthropic_native=true（原生 Anthropic 协议，如 lightvela）
-      → 直连其 base_url
-    - 其余 provider（仅 OpenAI 协议，如 ark）→ 走 shim 的 /p/<pid> 前缀，
-      由 shim 拿该 provider 自己的 base_url + key 转发（不经过 Tencent GATEWAY）
+    - 其余 provider（含 anthropic_native 原生 Anthropic 协议，如 lightvela）→
+      走 shim 的 /p/<pid> 前缀：native provider 由 shim 原样透传 Anthropic 协议，
+      OpenAI-only provider 由 shim 做协议翻译
     - 缺 base_url/api_key → 走 shim 默认
 
-    ponytail: 只有 anthropic_native 才能真直连；OpenAI-only 上游需要协议翻译，
-    但翻译层长在 shim 里，所以「直连」指的是 shim 转发到该 provider，不经过腾讯。
-    这样也避免把一条到上游的直连路径与 shim 的流式/工具翻译各维护一份。
+    ponytail: 不再直连 anthropic_native provider —— 直连会绕过 shim 的服务端
+    web_search 拦截（Claude Code 的 WebSearch side query 无人应答，永远空结果）。
+    透传路径协议内容不变，只多一跳本机转发，原生能力不丢。
     """
     from config import AgentConfig
     if not model and not provider:
@@ -504,15 +508,10 @@ def resolve_endpoint(model: str = "", provider: str = "") -> tuple:
     key = p.get("api_key") or ""
     if not base or not key:
         return "", "", model  # 配置不全：退回 shim 默认
-    if p.get("anthropic_native"):
-        # Anthropic SDK 约定 base_url 不带 /v1（SDK 自己拼 /v1/messages）；
-        # provider 配置是 OpenAI 风格（带 /v1），不去掉会拼出 /v1/v1/messages → 404
-        # （2026-12-07 实测：双 v1 404，单 v1 200）。
-        if base.endswith("/v1"):
-            base = base[:-3]
-        return base, key, model
-    # OpenAI-only provider：交给 shim 转发。api_key 留空 → 用 shim 自己的 token，
-    # shim 不校验该头；真正的 provider key 由 shim 现读 config（provider_route）。
+    # 所有非 workbuddy provider 都交给 shim 转发（含 anthropic_native 原生协议
+    # 透传，见 workbuddy_gateway._handle_anthropic_passthrough）。api_key 留空 →
+    # 用 shim 自己的 token，shim 不校验该头；真正的 provider key 由 shim 现读
+    # config（provider_route）。直连会绕过 shim 的 web_search 拦截，已废弃。
     return f"{SHIM_BASE_URL}/p/{pid}", "", model
 
 
