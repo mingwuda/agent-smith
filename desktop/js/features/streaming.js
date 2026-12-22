@@ -2809,7 +2809,7 @@ var _TARGET_KEYS = {
   // 搜索类 → 取 pattern / query
   'search_files': ['pattern', 'query'],
   'web_search': ['query'],
-  'web_fetch': ['url', 'prompt'],
+  'web_fetch': ['url'],
   // Git 类 → 取 path / message
   'git_status': ['path'],
   'git_diff': ['file_path'],
