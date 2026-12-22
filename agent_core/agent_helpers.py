@@ -492,6 +492,43 @@ def _looks_truncated(text: str) -> bool:
     return False
 
 
+# ── 开场白式早停守卫（agnes-3.0-flash，2026-12-15）────────────────
+# 症状：finish=stop、无 tool_calls、正文是一句完整但只讲「我要去做」的行动预告，
+# 例如「我先查一下日志，确认根因。」——图因此正常收尾，任务实际没做。
+# prompt 软约束无效，只能在图层面把它拉回来再走一轮。
+_EARLY_STOP_MARK = "【防早停自动续跑】"
+_EARLY_STOP_MAX_NUDGES = 3
+_PREVIEW_RE = re.compile(
+    r"我需要先|我先|让我|我来|我继续|接下来我|下面我|我现在|我将|我打算|我按之前|"
+    r"我查一下|我直接|先做|先查|先看|先确认|先核对|先测|先找|先直接|先去|先试|"
+    r"准备先|开始查|开始做"
+)
+_CONCLUSION_RE = re.compile(
+    r"结论|总结|已修好|已解决|已完成|完成|实锤|结果如下|根因是|原因是|建议"
+)
+
+
+def _looks_like_action_preview(text: str) -> bool:
+    """判断最终回复是否只是「我接下来要做…」的行动预告（不是真正的答案）。
+
+    ponytail: 只认「短 + 行动预告措辞 + 完整句 + 无结论措辞」这四重铁证，
+    不做语义判断——宁可漏掉个别变体，也不能把正常回答（尤其是用户问
+    「你接下来打算怎么做」时的正当回答）误判成早停而白白续跑三轮。
+    """
+    if not text:
+        return False
+    s = str(text).strip()
+    if not s or len(s) > 200:
+        return False
+    if "```" in s or "\n## " in s or s.startswith("#"):
+        return False
+    if not _PREVIEW_RE.search(s[:80]):
+        return False
+    if _CONCLUSION_RE.search(s):
+        return False
+    return s.endswith(("。", "！", "？", "…", "!", "?", ".", "..."))
+
+
 def _normalize_messages(inp):
     """把 LangChain on_chat_model_start 回调的 input 归一化为扁平的消息列表。
 
@@ -1546,6 +1583,70 @@ def _make_todo_guard_post_hook():
                 len(unfinished), thread_key,
             )
             # 与 pre_model_hook 一致：返回完整 messages 列表（add_messages 按 id 去重，不会重复）
+            return Command(
+                goto="agent",
+                update={"messages": msgs + [HumanMessage(content=reminder)]},
+            )
+        except Exception:
+            return None
+
+    return _hook
+
+
+def _make_early_stop_post_hook():
+    """构造 post_model_hook：模型只输出行动预告就收尾时，把它拉回图里继续做。
+
+    与 todo guard 共用 create_react_agent 的 post_model_hook 插槽（由 agent_init
+    串起来），此处只在「本次回复是行动预告且这一轮完全没碰过工具」时介入：
+    - 最多续跑 _EARLY_STOP_MAX_NUDGES 次，按本轮注入的标记计数（独立于用户上一轮）；
+    - 正在等用户确认/授权（ToolMessage 带确认标记）时不介入——那是故意停下；
+    - 本轮已有工具调用/工具结果时不介入——那是正常的多轮执行，不是早停；
+    - 任何异常都放行，绝不影响主流程。
+    """
+    def _hook(state, runtime=None, config=None) -> Optional[Command]:
+        try:
+            msgs = list(state.get("messages", []) or [])
+            last = msgs[-1] if msgs else None
+            if not isinstance(last, AIMessage) or getattr(last, "tool_calls", None):
+                return None
+            if not _looks_like_action_preview(_message_text(getattr(last, "content", ""))):
+                return None
+
+            # 等用户确认/授权是「故意停下」，不能逼它继续
+            for _m in reversed(msgs[:-1]):
+                if isinstance(_m, ToolMessage):
+                    if any(k in str(_m.content) for k in ("__CONFIRM_NEEDED__", "__PERMISSION_NEEDED__")):
+                        return None
+                    break
+
+            # 从末尾往前数本轮的续跑次数；遇到未标记的 HumanMessage 即本轮用户边界。
+            # 用「边界 + 计数」而不是「全历史有无标记」，否则用过一次后这个会话永久失效。
+            nudges = 0
+            tool_seen = False
+            for _m in reversed(msgs[:-1]):
+                _c = str(getattr(_m, "content", "") or "")
+                if _EARLY_STOP_MARK in _c:
+                    nudges += 1
+                    continue
+                if isinstance(_m, ToolMessage) or getattr(_m, "tool_calls", None):
+                    tool_seen = True
+                if isinstance(_m, HumanMessage) and _TODO_GUARD_MARK not in _c:
+                    break
+            if tool_seen or nudges >= _EARLY_STOP_MAX_NUDGES:
+                return None
+
+            reminder = (
+                f"{_EARLY_STOP_MARK}\n"
+                f"你上一条回复只说了接下来要做什么（第 {nudges + 1}/{_EARLY_STOP_MAX_NUDGES} 次自动续跑），"
+                "任务其实还没执行。\n"
+                "请立刻执行上一条用户消息里的任务：能调用工具就马上调用工具开始做，做完再给完整结论；"
+                "确实做不了就直接说明原因和结论。\n"
+                "不要重复行动预告，也不要复述上一条已经说过的话。"
+            )
+            logger.info(
+                "[early_stop] 行动预告式早停，拉回模型续跑 %d/%d（msgs=%d）",
+                nudges + 1, _EARLY_STOP_MAX_NUDGES, len(msgs),
+            )
             return Command(
                 goto="agent",
                 update={"messages": msgs + [HumanMessage(content=reminder)]},

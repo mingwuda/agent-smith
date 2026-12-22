@@ -34,7 +34,11 @@ from network_resolver import configure_host_resolution
 from skills.registry import get_registry, SkillRegistry
 from agent_helpers import *  # noqa: F401,F403
 from agent_helpers import _on_llm_idle_retry  # import * 不导入下划线名
-from agent_helpers import _make_inbox_pre_hook, _make_todo_guard_post_hook  # import * 不导入下划线名
+from agent_helpers import (
+    _make_early_stop_post_hook,
+    _make_inbox_pre_hook,
+    _make_todo_guard_post_hook,
+)  # import * 不导入下划线名
 
 logger = get_logger(__name__)
 
@@ -305,11 +309,23 @@ class AgentInitMixin:
         # —— 任务清单收尾守卫（Stop hook）：模型准备结束但 todo 未收尾时提醒一次并续跑 ——
         # post_model_hook 在每次模型输出后触发；返回 Command(goto="agent") 可让模型再走一轮，
         # 正好用来「拦住 3/4 完成的收尾」。关闭开关即完全不装，图行为与旧版一致。
-        post_hook = (
+        _todo_hook = (
             _make_todo_guard_post_hook()
             if getattr(self.config, "enable_todo_guard", True)
             else None
         )
+        # 行动预告式早停守卫：与 todo guard 共用一个 post_model_hook 插槽，
+        # 谁先拦下就用谁的 Command（todo 未收尾优先，避免两边同轮拉扯）。
+        _early_stop_hook = _make_early_stop_post_hook()
+
+        def post_hook(state, runtime=None, config=None):
+            for _h in (_todo_hook, _early_stop_hook):
+                if _h is None:
+                    continue
+                _cmd = _h(state, runtime=runtime, config=config)
+                if _cmd is not None:
+                    return _cmd
+            return None
         # —— 场景化工具过滤：命中场景时只把白名单工具暴露给 LLM ——
         # ponytail: create_react_agent 的 tools 参数同时用于 bind_tools 和 ToolNode
         # （langgraph L286/L309），无法只过滤 bind 保留全量执行。取舍：被隐藏的工具
@@ -345,6 +361,11 @@ class AgentInitMixin:
             + "\n\n"
             + "## 推理策略\n"
             + "- 复杂任务先分解为可验证的子任务，再列出执行计划（用 manage_todo 工具维护）。\n"
+            # ponytail: 2026-12-15 agnes-3.0-flash 多次只输出「我先查一下…」「让我…」这类
+            # 开场白就 finish=stop、零工具调用，用户得手动回「继续」。此处显式禁止该行为，
+            # 不动截断检测/自动续跑（那会和「用户本就想停」冲突）。
+            + "- 不要只输出一句「我将…」「我先…」「让我…」之类的打算就结束回复。"
+            + "要么立刻调用工具执行，要么给出完整的最终结论；正文里不要只有行动预告。\n"
             # 「每步检查结果」已在 system.md 工作规范·任务执行第 3 条，此处不重复。
             + "- 如果连续 2 次工具调用未取得实质进展，停下来重新评估策略，不要盲目重试。\n"
             + "- 优先利用「从过往任务中学到的经验」避免已知陷阱，不要重复踩坑。\n"

@@ -11,6 +11,42 @@ from typing import Any
 CONFIG_FILE = Path.home() / ".desktop_agent" / "config.json"
 
 
+# 国内/本地 LLM 端点：靠 httpx 原生 NO_PROXY（域名后缀）直连，不走 env 代理（Clash 一关也不断）。
+# 一处覆盖所有 httpx/OpenAI 客户端构造点（主模型 / 子代理 / 视觉 / 巡检 / commit message）。
+_NO_PROXY_EXTRA = ("127.0.0.1", "localhost", "::1", ".cn", "deepseek.com", "volces.com", "opencode.ai")
+
+
+def _sanitize_no_proxy():
+    """归一 `[::1]` 并补全直连域名（模块导入即执行）。
+
+    - `[::1]` → `::1`：httpx 0.28 把 `all://*[::1]` 当带端口的 URL → `Invalid port ':1]'`
+      → ChatOpenAI 构造即抛异常 → agent=None → 每次对话 503「连接中断」。
+    - 补全 `_NO_PROXY_EXTRA`：2026-12-21 Clash 一关（7890 无人监听），ark/deepseek/workbuddy
+      全报 Connection error。httpx 原生支持 NO_PROXY 域名后缀，比在每个 ChatOpenAI 构造点
+      注入 http_async_client 覆盖更全、改动更小。
+
+    放在 config 而不是只改 ~/.zshrc：拉起 agent 的路径有 shell / 守护进程 /
+    launchd 多种，旧环境变量会绕过新 shell 的配置；main / agent_init / subagents
+    都早早导入 config，这里一次性覆盖所有来源，也避免把 main.py 撑过行数上限。
+    """
+    # 大小写两份归一化后写回同一个值，避免 NO_PROXY/no_proxy 不一致时 httpx
+    # （urllib.getproxies 优先小写）选到缺条目的那一份。
+    raw = ",".join(v for v in (os.environ.get("NO_PROXY"), os.environ.get("no_proxy")) if v)
+    parts = []
+    for tok in raw.split(","):
+        tok = tok.strip().replace("[::1]", "::1")
+        if tok and tok not in parts:
+            parts.append(tok)
+    for tok in _NO_PROXY_EXTRA:
+        if tok not in parts:
+            parts.append(tok)
+    val = ",".join(parts)
+    os.environ["NO_PROXY"] = os.environ["no_proxy"] = val
+
+
+_sanitize_no_proxy()
+
+
 def _bundled_samples_dir() -> Path:
     if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
         return Path(sys._MEIPASS) / "agent_core" / "samples"
