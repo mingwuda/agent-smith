@@ -32,6 +32,22 @@ _SNAPSHOT_CANDIDATES = (
 )
 
 
+def _snapshot_creds() -> list[tuple[Path, dict[str, Any]]]:
+    """快照文件读出的 (path, cred) 列表（与 vault 候选一起比 exp 取最新）。"""
+    out = []
+    for p in _SNAPSHOT_CANDIDATES:
+        if not p.is_file():
+            continue
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        cred = _normalize(data)
+        if cred:
+            out.append((p, cred))
+    return out
+
+
 def _vault_candidates() -> list[Path]:
     """vault 下所有 *.json。单个账号时通常只有一个；多账号时按 mtime 倒序取最新刷新的。"""
     try:
@@ -77,26 +93,46 @@ def load() -> tuple[dict[str, Any], Path]:
     """返回 (凭据, 来源文件)。
 
     WB_TOKEN_FILE 显式指定时不参与探测（尊重用户/运维的显式选择，且报错能指向真实路径）。
-    探测顺序按 :func:`candidates`（vault 优先，新的在前）。
+    按「最新有效者胜出」：vault（插件持续刷新）与快照按 exp 取最新；vault 文件过期时
+    不再盲目返回它，而是让更新鲜的快照顶上。
+
+    历史故障（2026-12-18）：11-04 插件登录后 vault 被刷到新 token，但 12-14
+    宿主换 keyId 重新登录只更新加密 auth 文件，vault 停留陈旧——本端点
+    仍取 vault（旧 token 上游 401，本地 exp 未到期）。此前 load() 是
+    vault 目录里第一个文件命中即返回，导致陈旧 vault 永远压住新快照。
+    ponytail: 仅按 exp 大小比较（同一账号同域名的 token 之间可直接比）；
+    多账号/多域名场景下「最新」不一定「可用」，届时再按 uid+domain 分组。
     """
     env = os.getenv("WB_TOKEN_FILE")
-    search = [Path(env)] if env else candidates()
-    for p in search:
+    if env:
+        p = Path(env)
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = None
+        cred = _normalize(data) if data else None
+        if cred:
+            return cred, p
+        raise FileNotFoundError(f"WB_TOKEN_FILE 指定的 {env} 无可用凭据")
+
+    pool = []  # (path, cred)
+    for p in _vault_candidates():
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         cred = _normalize(data)
         if cred:
-            return cred, p
-    # 全都不可用：报错带上「搜过哪些路径」（含不存在的候选），否则默认路径一错就无从下手
-    if env:
-        tried = str(env)
-    else:
+            pool.append((p, cred))
+    pool.extend(_snapshot_creds())
+    if not pool:
         tried = ", ".join(
             [str(_VAULT_DIR / "*.json")] + [str(p) for p in _SNAPSHOT_CANDIDATES]
         )
-    raise FileNotFoundError(f"未找到可用的 WorkBuddy 凭据，已尝试: {tried}")
+        raise FileNotFoundError(f"未找到可用的 WorkBuddy 凭据，已尝试: {tried}")
+    pool.sort(key=lambda t: jwt_exp(t[1]["accessToken"]) or 0, reverse=True)
+    p, cred = pool[0]
+    return cred, p
 
 
 def describe_source() -> str:

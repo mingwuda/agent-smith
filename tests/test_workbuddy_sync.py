@@ -151,6 +151,26 @@ def test_cred_prefers_vault_over_snapshot(tmp_path, monkeypatch):
     assert cred["uid"] == "u1"
 
 
+def test_cred_prefers_fresher_snapshot_over_stale_vault(tmp_path, monkeypatch):
+    """核心回归（2026-12-18）：vault 陈旧（exp 更早）时必须让更新鲜的快照顶上。
+
+    实际故障：宿主换 keyId 重新登录只更新了加密 auth 文件，vault 停在旧 token——
+    旧 token 上游 401 而本地 exp 未到；旧 load() 命中 vault 第一个文件即返回，
+    陈旧 vault 永远压住新快照。
+    """
+    import workbuddy_cred as wc
+
+    vault_dir = tmp_path / "vault"
+    _write_vault(vault_dir / "stale.json", time.time() + 86400 * 5)
+    snap = _write_snapshot(tmp_path / "snap.json", time.time() + 86400 * 30)
+    monkeypatch.setattr(wc, "_VAULT_DIR", vault_dir)
+    monkeypatch.setattr(wc, "_SNAPSHOT_CANDIDATES", (snap,))
+    monkeypatch.delenv("WB_TOKEN_FILE", raising=False)
+
+    cred, src = wc.load()
+    assert src == snap
+
+
 def test_cred_falls_back_to_snapshot(tmp_path, monkeypatch):
     """vault 不存在时回退快照（老机器/未装插件的场景）。"""
     import workbuddy_cred as wc
