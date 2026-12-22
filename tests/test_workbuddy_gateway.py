@@ -89,7 +89,9 @@ def shim(token_files, monkeypatch):
             raise up
         return up
 
-    monkeypatch.setattr(gw.urllib.request, "urlopen", fake_urlopen)
+    # 网关所有上游请求统一走 gw._urlopen（内部用无代理 opener），故在这里换掉它，
+    # 而不是 patch 全局 urllib.request.urlopen。
+    monkeypatch.setattr(gw, "_urlopen", fake_urlopen)
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), gw.Handler)
     server.daemon_threads = True
@@ -128,6 +130,35 @@ def _hdr(req, name):
 
 
 # ---------- 纯函数层 ----------
+
+def test_upstream_ignores_proxy_env(monkeypatch):
+    """上游请求不得走环境代理。
+
+    历史故障：网关启动时 shell 有 https_proxy，urllib 全局 opener 把代理固化，
+    代理一关所有请求 Errno 61 → 502，对话全断。两个断言守住回归：
+      1. _OPENER 里没有任何 ProxyHandler —— ProxyHandler({}) 传入空映射后不注册
+         任何 http_open/https_open，add_handler 会把它丢掉，同时 build_opener
+         又跳过了默认的 ProxyHandler 类，于是彻底没有代理路由。
+         （换成 ProxyHandler() 不带参数则会读 getproxies()，等于没修。）
+      2. 所有上游请求都经 _urlopen（唯一出口），不散落 urlopen。
+    """
+    # ProxyHandler 独有的 proxy_open，任何代理路由都必须由它驱动 —— 它不在就等于直连。
+    leaked = [type(h).__name__ for h in gw._OPENER.handlers if hasattr(h, "proxy_open")]
+    assert leaked == [], f"opener 里不该有任何代理 handler，实际有 {leaked}"
+
+    # _urlopen 必须委派给 _OPENER，而不是绕过它去用全局 urlopen
+    sentinel = object()
+    calls = []
+
+    class _Recorder:
+        def open(self, req, timeout=None):
+            calls.append((req, timeout))
+            return sentinel
+
+    monkeypatch.setattr(gw, "_OPENER", _Recorder())
+    monkeypatch.setattr(gw.urllib.request, "urlopen", lambda *a, **k: pytest.fail("上游走了全局 urlopen"))
+    assert gw._urlopen("req", 5) is sentinel
+    assert calls == [("req", 5)]
 
 def test_load_ctx_derives_stable_fingerprints(token_files):
     acct, uid, machine, session = gw.load_ctx()

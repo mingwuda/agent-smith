@@ -53,6 +53,19 @@ NS = "workbuddy-device-id"
 # 里的名字，其余一律 400。默认落到 WB_DEFAULT_MODEL。
 DEFAULT_MODEL = os.getenv("WB_DEFAULT_MODEL", "hy4flash-free")
 
+# ponytail: 上游固定直连，不再让 urllib 从环境变量推断代理。
+# 历史故障：进程启动时 shell 里有 https_proxy，urllib 的全局 opener 在首次
+# 请求时把代理固化下来（之后删环境变量也不生效），代理一关就全量
+# Errno 61 → 502，对话直接断掉。copilot.tencent.com 本身直连可达。
+# 天花板：需要靠代理才能访问该域名的环境用不了（出口 IP 被墙等）。
+# 升级路径：那时读一个显式变量（如 WB_UPSTREAM_PROXY）构造 ProxyHandler。
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _urlopen(req, timeout):
+    """所有上游请求的唯一出口；测试通过 patch 本函数替换上游。"""
+    return _OPENER.open(req, timeout=timeout)
+
 
 def default_binds() -> str:
     """默认监听地址。Linux 上额外含 docker0 网桥（供同宿主机容器接入）；macOS 没有该网卡。
@@ -178,7 +191,7 @@ def _fetch_data_url(url):
     """下载本地图片并编码为 data URL；失败返回 None，由调用方保留原 URL。"""
     try:
         req = urllib.request.Request(url, headers={"User-Agent": UA})
-        with urllib.request.urlopen(req, timeout=_INLINE_TIMEOUT) as resp:
+        with _urlopen(req, _INLINE_TIMEOUT) as resp:
             raw = resp.read()
             mime = resp.headers.get("Content-Type", "image/png").split(";", 1)[0].strip()
         if not raw:
@@ -278,7 +291,7 @@ class Handler(BaseHTTPRequestHandler):
                 req = urllib.request.Request(GATEWAY, data=payload,
                                              headers=build_headers(acct, uid, machine, session),
                                              method="POST")
-            return urllib.request.urlopen(req, timeout=TIMEOUT), None
+            return _urlopen(req, TIMEOUT), None
         except urllib.error.HTTPError as e:
             return None, (e.code, e.read())
         except Exception as e:
