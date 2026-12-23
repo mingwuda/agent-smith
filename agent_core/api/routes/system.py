@@ -63,6 +63,8 @@ class SettingsRequest(BaseModel):
     llm_idle_timeout_seconds: float = 60.0
     llm_idle_max_retries: int = 2
     llm_hard_timeout_seconds: float = 600.0
+    # 单轮输出上限（0 = 不下发，沿用 SDK 默认）；默认 8192 与 AgentConfig 默认一致
+    llm_max_output_tokens: int = 8192
 
 
 class UserInfo(BaseModel):
@@ -256,6 +258,7 @@ def save_settings(req: SettingsRequest, request: Request):
     cfg.llm_idle_timeout_seconds = max(5.0, float(req.llm_idle_timeout_seconds or 60.0))
     cfg.llm_idle_max_retries = max(0, int(req.llm_idle_max_retries or 2))
     cfg.llm_hard_timeout_seconds = max(30.0, float(req.llm_hard_timeout_seconds or 600.0))
+    cfg.llm_max_output_tokens = max(0, int(req.llm_max_output_tokens or 0))
     cfg.api_host_ips = req.api_host_ips or cfg.api_host_ips
     cfg.context_window_tokens = max(0, int(req.context_window_tokens or 0))
     try:

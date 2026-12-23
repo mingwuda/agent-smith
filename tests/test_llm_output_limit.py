@@ -104,6 +104,20 @@ def test_claude_channel_zero_limit_unsets_env():
     assert "CLAUDE_CODE_MAX_OUTPUT_TOKENS" not in env
 
 
+def test_settings_route_accepts_max_output_tokens():
+    """设置页参数必须能落库到 llm_max_output_tokens（前端调参入口回归）。
+
+    事故形态（2026-12-23）：第三方网关报「exceeded the 8192 output token maximum」，
+    该值就是本配置注入的，但设置页此前没有这个字段，用户只能改文件。
+    """
+    from agent_core.api.routes.system import SettingsRequest
+
+    req = SettingsRequest()
+    assert req.llm_max_output_tokens == 8192  # 默认与 AgentConfig 一致，不会悄悄变 0
+    req2 = SettingsRequest(llm_max_output_tokens=32000)
+    assert req2.llm_max_output_tokens == 32000
+
+
 def _self_stub(config):
     """最小 stub：_build_llm 依赖 self.config 与 self._resolve_provider_config。
 
@@ -124,4 +138,5 @@ if __name__ == "__main__":
     test_max_output_tokens_reaches_llm()
     test_zero_limit_keeps_sdk_default()
     test_default_config_has_a_limit()
+    test_settings_route_accepts_max_output_tokens()
     print("✅ 全部断言通过")

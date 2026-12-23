@@ -715,6 +715,7 @@ async function saveSettings() {
         llm_idle_timeout_seconds: Number(document.getElementById('s-llm-idle-timeout').value || 60),
         llm_idle_max_retries: Number(document.getElementById('s-llm-idle-retries').value || 2),
         llm_hard_timeout_seconds: Number(document.getElementById('s-llm-hard-timeout').value || 600),
+        llm_max_output_tokens: Number(document.getElementById('s-llm-max-output-tokens').value || 0),
         claude_thinking_budget: Number(document.getElementById('s-claude-thinking-budget').value || 0),
         claude_effort_level: document.getElementById('s-claude-effort-level').value || '',
         provider_order: settingsData?.provider_order || Object.keys(settingsData?.providers || {}),
@@ -1023,6 +1024,8 @@ function renderParamsFields(data) {
   if (idle) idle.value = data.llm_idle_timeout_seconds ?? 60;
   if (retries) retries.value = data.llm_idle_max_retries ?? 2;
   if (hard) hard.value = data.llm_hard_timeout_seconds ?? 600;
+  const maxOut = document.getElementById('s-llm-max-output-tokens');
+  if (maxOut) maxOut.value = data.llm_max_output_tokens ?? 8192;
 
   // ── claude 桥接调参 ──
   const clBudget = document.getElementById('s-claude-thinking-budget');
