@@ -106,7 +106,17 @@ function appendMetaLine(el, model = '', timestamp = '', usage = null) {
   }
 }
 
-// ponytail: 给任意消息元素挂右下角复制按钮，复制消息纯文本（bot 用 textContent 避免带 HTML 标签）。
+// ponytail: 复制时剔除消息元素里的 UI 附属节点（复制按钮/👍👎反馈条/模型·时间元信息/
+// 附件徽章grid/展开内容面板/KaTeX MathML 副本），只取正文纯文本 ——
+// 直接用 el.textContent 会把这些一起复制出去（模型名·时间混进正文）。
+const COPY_EXCLUDE_SELECTOR = '.msg-copy-btn, .msg-feedback, .msg-time, .msg-attachments, .text-expand-panel, .katex-mathml';
+function collectCopyText(el) {
+  const clone = el.cloneNode(true);
+  clone.querySelectorAll(COPY_EXCLUDE_SELECTOR).forEach(n => n.remove());
+  return clone.textContent || '';
+}
+
+// ponytail: 给任意消息元素挂右下角复制按钮，复制消息正文纯文本（collectCopyText 剔除 UI 节点）。
 // 抽成独立函数，供 addMessage 与流式/重放路径的 bot 消息复用，避免重复逻辑。
 function attachCopyButton(el) {
   const copyBtn = document.createElement('button');
@@ -116,7 +126,7 @@ function attachCopyButton(el) {
   copyBtn.title = currentLanguage === 'en' ? 'Copy message' : '复制消息';
   copyBtn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>';
   copyBtn.addEventListener('click', () => {
-    const plain = el.textContent || '';
+    const plain = collectCopyText(el);
     const done = () => {
       copyBtn.classList.add('copied');
       copyBtn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>';
@@ -272,7 +282,10 @@ function addUserMessage(text, attachments = [], index) {
         grid.appendChild(img);
       }
     });
-    div.appendChild(grid);
+    // ponytail: 附件徽章挂 .msg-attachments 类，复制时随 collectCopyText 剔除（徽章里的
+  // 附件文件名不该混进复制正文）
+  grid.classList.add('msg-attachments');
+  div.appendChild(grid);
   }
   return div;
 }
