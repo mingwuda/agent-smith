@@ -13,7 +13,7 @@ run_stream.finally 直接 proc.kill() 杀掉 CLI → 整轮作废且不落 assis
 断言：
   1. run_stream 生成器被提前关闭时必须杀进程（无 keep_alive 逃逸）
   2. keep_alive_on_close 参数已移除
-  3. _claude_stream 不再在 SSE 生成器里同步消费 CLI，且不传 keep_alive_on_close
+  3. _cli_stream 不再在 SSE 生成器里同步消费 CLI，且不传 keep_alive_on_close
 
 跑法：.venv/bin/python tests/check_claude_decouple.py
 """
@@ -45,14 +45,14 @@ async def main() -> int:
     # 3) 结构断言：_claude_stream 里不得再有同步消费 CLI 的 yield，也不传逃逸开关
     from api.routes import agent as route_mod
 
-    route_src = inspect.getsource(route_mod._claude_stream)
+    route_src = inspect.getsource(route_mod._cli_stream)
     if 'yield f"data: {json.dumps(payload' in route_src:
-        failures.append("_claude_stream 仍在 SSE 生成器里同步消费 CLI（耦合未解除）")
+        failures.append("_cli_stream 仍在 SSE 生成器里同步消费 CLI（耦合未解除）")
     for need in ("asyncio.create_task(_drive())", "hub.subscribe()", "hub.unsubscribe(q)"):
         if need not in route_src:
-            failures.append(f"_claude_stream 缺少解耦要素: {need}")
+            failures.append(f"_cli_stream 缺少解耦要素: {need}")
     if "keep_alive_on_close" in route_src:
-        failures.append("_claude_stream 仍在传 keep_alive_on_close（停止时 CLI 不杀）")
+        failures.append("_cli_stream 仍在传 keep_alive_on_close（停止时 CLI 不杀）")
 
     if failures:
         print("FAIL:")

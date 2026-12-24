@@ -200,57 +200,67 @@ def _session_agent(uid: str, session_id: str, req_agent: str = "") -> str:
     return (req_agent or sess.get("agent") or "desktop-agent").strip()
 
 
-def _claude_prepare_message(uid: str, req_message: str,
-                            attachments: list[Any]) -> tuple[str, str]:
-    """claude 分支的附件预处理：保存图片/文档，返回 (发给 claude 的消息, 落库展示文本)。
+# 走 CLI 子进程的 agent 白名单（各自模块见 agent_core/claude_agent.py / codex_agent.py）
+CLI_AGENTS = {"claude", "codex"}
+
+
+def _cli_prepare_message(uid: str, cli: str, req_message: str,
+                         attachments: list[Any]) -> tuple[str, str]:
+    """CLI 分支的附件预处理：保存图片/文档，返回 (发给 CLI 的消息, 落库展示文本)。
 
     图片以本地绝对路径注入消息，claude 用 Read 工具读图（原生视觉能力，实测 2.1.337
-    可解析 png 截图）；display_text 与 desktop-agent 分支同构（JSON 含 images 路径），
-    session_store 回放时转 data_url，历史里缩略图可见。
+    可解析 png 截图），codex 用其文件读取能力读同一路径；display_text 与 desktop-agent
+    分支同构（JSON 含 images 路径），session_store 回放时转 data_url，历史里缩略图可见。
     """
     atts = _safe_attachments(attachments)
     display_text = _display_user_message(uid, req_message, atts)
-    claude_msg = req_message
+    cli_msg = req_message
     try:
         parsed = json.loads(display_text)
         if isinstance(parsed, dict):
-            claude_msg = parsed.get("text") or req_message
+            cli_msg = parsed.get("text") or req_message
             img_paths = parsed.get("images") or []
             if img_paths:
                 path_lines = "\n".join(f"- {p}" for p in img_paths)
-                claude_msg += (
+                cli_msg += (
                     f"\n\n[用户上传了图片，已保存在服务器本地，请用 Read 工具读取并解析：]\n{path_lines}"
                 )
             doc_files = parsed.get("doc_files") or []
             if doc_files:
                 doc_lines = "\n".join(
                     f"- {d.get('name', '')} 已保存到 {d.get('path', '')}" for d in doc_files)
-                claude_msg += f"\n\n[用户上传了文档附件，可用 Read 工具查看：]\n{doc_lines}"
+                cli_msg += f"\n\n[用户上传了文档附件，可用 Read 工具查看：]\n{doc_lines}"
             manifest = parsed.get("zip_manifest")
             if manifest:
-                claude_msg += f"\n\n{manifest}"
+                cli_msg += f"\n\n{manifest}"
     except (json.JSONDecodeError, TypeError):
         pass
-    return claude_msg, display_text
+    return cli_msg, display_text
 
 
-async def _claude_stream(uid: str, session_id: str, message: str, workdir: str,
-                         req_agent: str = "", display_text: str = "",
-                         model: str = "", provider: str = ""):
-    """claude 会话的 SSE 流：跑 claude CLI（stream-json），逐事件映射成现有 SSE 协议。
+async def _cli_stream(uid: str, session_id: str, message: str, workdir: str,
+                      cli: str = "claude", display_text: str = "",
+                      model: str = "", provider: str = ""):
+    """CLI agent（claude / codex）会话的 SSE 流：跑 CLI，逐事件映射成现有 SSE 协议。
 
-    事件映射：claude text 块（过程叙述）→narration；thinking 块→thought；tool_use→tool_start；
-    tool_result→tool_result；result→done。全部事件落 stream_log，历史回放可见
-    工具卡片（与 desktop-agent 分支同款体验）。多轮 id 存 session 的 agent_session_id。
+    事件映射：过程叙述→narration；thinking→thought；tool_use→tool_start；
+    tool_result→tool_result；最终回答→done。全部事件落 stream_log，历史回放可见
+    工具卡片（与 desktop-agent 分支同款体验）。多轮 id 存 session 的 agent_session_id
+    （claude=session_id，codex=thread_id）。
     display_text：附件预处理后的落库文本（含图片路径 JSON），空则退回 message。
 
     ponytail: 2026-12-08 修正——执行与订阅解耦（与桌面 agent 分支同款 hub 机制）。
     旧实现把 CLI 的 stdout 消费直接写在 SSE 生成器里，浏览器一次闲时 abort
-    （claude 连续跑工具时后端没有任何字节可发）就会 cancel gen() → async for 停止
+    （CLI 连续跑工具时后端没有任何字节可发）就会 cancel gen() → async for 停止
     → run_stream 的 finally 杀掉 CLI，整轮工作全废且因 text_blocks 为空连兜底落库都不走。
     现在 CLI 消费在后台 driver 里跑，HTTP 连接只是 hub 的一个订阅者。
+    2026-12-24：claude/codex 两条 CLI 链路共用本函数——模块选择、上游端点解析与
+    个别事件差异按 cli 分支，其余（hub/落库/兜底/取消）完全同构。
     """
-    import claude_agent
+    if cli == "codex":
+        import codex_agent as cli_mod
+    else:
+        import claude_agent as cli_mod
 
     message_id = str(uuid.uuid4())
     hub = _StreamHub()
@@ -267,8 +277,8 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str,
             stream_log.append_event(uid, session_id, message_id, payload)
             hub.publish(sse(payload))
 
-        if not claude_agent.available():
-            emit({"type": "error", "content": "claude CLI 未安装，请在 Agent 管理页安装后再试"})
+        if not cli_mod.available():
+            emit({"type": "error", "content": f"{cli} CLI 未安装，请在 Agent 管理页安装后再试"})
             hub.publish("data: [DONE]\n\n")
             hub.finish()
             return
@@ -281,16 +291,24 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str,
         # 问题1修复：--resume 会把 claude 转录全量重放（353 条历史每轮重发）。
         # 改为每轮全新 CLI 会话 + 只注入最近 N 条桌面历史摘要（HISTORY_LIMIT）。
         full_session = session_store.get_session(uid, session_id) or {}
-        history_text = claude_agent.build_history_context(full_session.get("messages") or [])
-        wire_message = claude_agent.compose_message(history_text, message)
-        # 问题2修复：按模型归属路由上游——workbuddy 白名单走 shim，其他 provider
-        # （如 lightvela 原生 Anthropic）直连，模型名不再被 shim 白名单兜底成 hy4-flash。
-        base_url, api_key, _m = claude_agent.resolve_endpoint(model, provider)
+        history_text = cli_mod.build_history_context(full_session.get("messages") or [])
+        wire_message = cli_mod.compose_message(history_text, message)
+        # 上游路由：claude 按 provider 归属解析端点（workbuddy 白名单走 shim，其他
+        # provider 直连/前缀）；codex 一律走 shim 的 /v1/responses 桥（provider 由
+        # shim 剥 /p/<pid> 前缀路由）。
+        run_kwargs = {"workdir": workdir, "model": model, "resume": False}
+        direct = False
+        if cli == "claude":
+            base_url, api_key, _m = cli_mod.resolve_endpoint(model, provider)
+            run_kwargs.update({"base_url": base_url, "api_key": api_key})
+            direct = bool(base_url)
+        else:
+            run_kwargs.update({"provider": provider})
         stream_log.mark_running(uid, session_id, message_id)
         logger.info(
-            "[claude] stream start uid=%s sid=%s resume=%s history=%d direct=%s model=%s msg_len=%d",
-            uid, session_id, bool(native_id), len(history_text.splitlines()),
-            bool(base_url), model or "(shim默认)", len(message))
+            "[%s] stream start uid=%s sid=%s resume=%s history=%d direct=%s model=%s msg_len=%d",
+            cli, uid, session_id, bool(native_id), len(history_text.splitlines()),
+            direct, model or "(shim默认)", len(message))
         tool_started_at = {}  # step -> monotonic 起点，算 tool_result 耗时
         tool_args = {}        # step -> tool_start 的 args，tool_result 回填给前端标签
         text_blocks = []      # 过程性 text 块，result 为空时兜底拼接
@@ -300,9 +318,7 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str,
         thought_streamed = False  # 本轮 thinking 已通过 thought_delta 逐块发给前端
         new_native_id = native_id  # init 事件会刷新；失败时至少保住上一轮的 id
         try:
-            async for ev in claude_agent.run_stream(
-                    wire_message, native_id, workdir, model=model,
-                    resume=False, base_url=base_url, api_key=api_key):
+            async for ev in cli_mod.run_stream(wire_message, native_id, **run_kwargs):
                 kind = ev["kind"]
                 payload = None
                 if kind == "ping":
@@ -318,7 +334,9 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str,
                 # 工具轮之间的过程叙述，不是最终回答（最终回答走 result→done）。前端按
                 # narration 渲染在「当前执行」区，done 时收进执行历史；不落 steps，
                 # 历史回放不再复现这些过程文本（内容已在最终回答里）。
-                if kind in ("text", "narration"):
+                if kind in ("text", "narration", "error_item"):
+                    # error_item（codex 的 CLI 级 warning/error，如重连提示）按过程叙述
+                    # 展示：不是终态错误，不该中断整轮。
                     text_blocks.append(ev["text"])
                     payload = {"type": "narration", "content": ev["text"]}
                     if ev.get("id") is not None:
@@ -355,8 +373,13 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str,
                     if ev.get("session_id"):
                         new_native_id = ev["session_id"]
                     if ev.get("is_error"):
-                        raise RuntimeError(final_text or "claude 返回错误")
+                        raise RuntimeError(final_text or f"{cli} 返回错误")
                     continue
+                elif kind == "turn_done":
+                    # codex 终态（usage 已在 result/done 里体现），无 payload
+                    continue
+                elif kind == "turn_failed":
+                    raise RuntimeError(ev.get("text") or "codex turn failed")
                 if payload:
                     emit(payload)
             if not final_text:
@@ -364,15 +387,15 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str,
             if not final_text:
                 raise RuntimeError("claude 无返回内容")
             _save_assistant_result(uid, session_id, display_text or message, final_text,
-                                   steps=collected_steps or None, model="claude")
+                                   steps=collected_steps or None, model=cli)
             saved = True
-            emit({"type": "done", "content": final_text, "model": "claude"})
+            emit({"type": "done", "content": final_text, "model": cli})
         except asyncio.CancelledError:
-            logger.info("[claude] driver cancelled: uid=%s session=%s message=%s steps=%d text_blocks=%d",
-                        uid, session_id, message_id, len(collected_steps), len(text_blocks))
+            logger.info("[%s] driver cancelled: uid=%s session=%s message=%s steps=%d text_blocks=%d",
+                        cli, uid, session_id, message_id, len(collected_steps), len(text_blocks))
         except Exception as e:
-            logger.exception("[claude] run failed")
-            err = f"claude 调用失败: {e}"
+            logger.exception("[%s] run failed", cli)
+            err = f"{cli} 调用失败: {e}"
             # ponytail: 与 _save_assistant_result 的守卫一致——❌ 纯错误文本不落 assistant，
             # 否则下轮回灌 LLM 触发级联 400（2026-10-02 事故）。错误只走 SSE 给用户看。
             emit({"type": "error", "content": err})
@@ -391,9 +414,9 @@ async def _claude_stream(uid: str, session_id: str, message: str, workdir: str,
             elif not saved:
                 # 2026-12-08 新增：只跑了工具、一个字都没输出就结束（模型空转 / 中途被杀），
                 # 旧实现什么都不写，用户看到的是彻底空白。补一条说明，至少让回放有据可查。
-                logger.info("[claude] stream closed without text: uid=%s session=%s steps=%d",
-                            uid, session_id, len(collected_steps))
-                emit({"type": "done", "model": "claude", "interrupted": True,
+                logger.info("[%s] stream closed without text: uid=%s session=%s steps=%d",
+                            cli, uid, session_id, len(collected_steps))
+                emit({"type": "done", "model": cli, "interrupted": True,
                       "content": "本轮已结束，但没有生成最终回答（只执行了工具步骤）。可直接重试。"})
             stream_log.clear_running(uid, session_id, message_id, finished=True)
             hub.publish("data: [DONE]\n\n")
@@ -437,10 +460,10 @@ async def run_agent(req: RunRequest, request: Request):
     """发送消息给 Agent 并获取回复"""
     uid = _resolve_user(request)
     session_id = req.thread_id
-    if _session_agent(uid, session_id, req.agent) == "claude":
-        # claude 只保留流式一条路：steps 落库/断连兜底/事件回放都在 _claude_stream，
+    if _session_agent(uid, session_id, req.agent) in CLI_AGENTS:
+        # CLI agent 只保留流式一条路：steps 落库/断连兜底/事件回放都在 _cli_stream，
         # 非流式分支（曾丢 steps 导致刷新后轨迹回放不出来）已删除
-        raise HTTPException(400, "claude 会话仅支持流式接口 /run/stream")
+        raise HTTPException(400, f"{_session_agent(uid, session_id, req.agent)} 会话仅支持流式接口 /run/stream")
     if not agent:
         init_agent(caller="route.agent.run")
     if not agent:
@@ -556,14 +579,16 @@ async def run_agent_stream(req: RunRequest, request: Request):
     """流式处理消息（SSE）"""
     uid = _resolve_user(request)
     session_id = req.thread_id
-    # claude 会话不依赖内置 agent 初始化，先分流（避免无 key 时 503）
-    if _session_agent(uid, session_id, req.agent) == "claude":
+    # CLI agent 会话不依赖内置 agent 初始化，先分流（避免无 key 时 503）
+    cli = _session_agent(uid, session_id, req.agent)
+    if cli in CLI_AGENTS:
         _reject_if_session_busy(uid, session_id, req.message)
-        # 请求级选择写回会话绑定：刷新/重开页面后选择器能恢复 claude（否则丢回 desktop-agent）
-        if req.agent == "claude":
-            session_store.set_agent(uid, session_id, "claude")
-        claude_msg, _display = _claude_prepare_message(uid, req.message, req.attachments)
-        return await _claude_stream(uid, session_id, claude_msg, _resolve_workdir(uid, session_id, req.project_id), req.agent, display_text=_display, model=req.model, provider=req.provider)
+        # 请求级选择写回会话绑定：刷新/重开页面后选择器能恢复（否则丢回 desktop-agent）
+        if req.agent in CLI_AGENTS:
+            session_store.set_agent(uid, session_id, req.agent)
+        cli_msg, _display = _cli_prepare_message(uid, cli, req.message, req.attachments)
+        return await _cli_stream(uid, session_id, cli_msg, _resolve_workdir(uid, session_id, req.project_id),
+                                 cli=cli, display_text=_display, model=req.model, provider=req.provider)
     if not agent:
         init_agent(caller="route.agent.stream")
     if not agent:

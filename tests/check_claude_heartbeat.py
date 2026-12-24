@@ -97,8 +97,8 @@ async def main() -> int:
         claude_agent.HEARTBEAT_INTERVAL, claude_agent.IDLE_TIMEOUT = orig_hb, orig_idle
 
     from api.routes import agent as route_mod
-    if 'kind == "ping"' not in inspect.getsource(route_mod._claude_stream):
-        failures.append("_claude_stream 未处理 ping 事件（心跳到不了前端）")
+    if 'kind == "ping"' not in inspect.getsource(route_mod._cli_stream):
+        failures.append("_cli_stream 未处理 ping 事件（心跳到不了前端）")
 
     if failures:
         print("FAIL:")

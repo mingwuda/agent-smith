@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""
+OpenAI Responses API <-> OpenAI chat.completions 协议转换。
+==========================================================
+给 workbuddy_gateway.py 用：Codex CLI 只发 Responses 协议（POST /v1/responses，
+SSE 事件是 response.created / response.output_item.* / response.completed），
+而本 shim 的上游（WorkBuddy 网关 / 各直连 provider）是 chat.completions 协议。
+与 anthropic_compat.py 同定位：只做协议翻译，不做业务逻辑；标准库拼装。
+
+覆盖 Codex CLI 实际会发的形状（0.180 实测，tests/check_codex_responses.py 有样例）：
+  - input: [{type:message, role:user|developer|assistant, content:[{type:input_text|output_text|input_image}]}]
+           [{type:function_call, name, arguments, call_id}]
+           [{type:function_call_output, call_id, output(str|list)}]
+           [{type:reasoning, ...}] → 上游不认，丢弃
+  - tools: [{type:function, name, description, parameters, strict}] + web_search 等
+           非 function 工具 → 丢弃（上游无服务端检索，与 anthropic_compat 处理一致）
+  - reasoning: {summary: ...} → 丢弃；store/include 等上游不认的字段 → 丢弃
+流式方向：chat SSE chunk → Responses SSE 事件（逐行边转边吐，不缓冲）。
+  文本 delta → response.output_text.delta；reasoning_content → response.reasoning_summary_text.delta；
+  tool_calls → response.function_call_arguments.delta；结尾补 output_item.done + response.completed。
+"""
+import json
+import uuid
+
+
+def _items_text(content):
+    """Responses message content（str | block 数组）压平成纯文本。"""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            b.get("text", "") for b in content
+            if isinstance(b, dict) and b.get("type") in ("input_text", "output_text", "text"))
+    return ""
+
+
+def _image_data_url(block):
+    """input_image → OpenAI image_url part。"""
+    url = block.get("image_url") or block.get("url") or ""
+    if not url:
+        return None
+    return {"type": "image_url", "image_url": {"url": url}}
+
+
+def to_chat(body):
+    """Responses 请求体 -> chat.completions 请求体。"""
+    out = {"model": body.get("model"), "stream": True}
+    for k in ("temperature", "top_p"):
+        if body.get(k) is not None:
+            out[k] = body[k]
+    # Responses 的 max_output_tokens 对齐 chat 的 max_tokens
+    if body.get("max_output_tokens") is not None:
+        out["max_tokens"] = body["max_output_tokens"]
+
+    msgs = []
+    # developer/system 消息归并为首条 system；Responses 的 instructions 字段也是 system 语义
+    sys_parts = [_items_text(body.get("instructions"))]
+    for item in body.get("input") or []:
+        itype = item.get("type")
+        if itype == "message":
+            role = item.get("role") or "user"
+            content = item.get("content")
+            if role == "developer":
+                sys_parts.append(_items_text(content))
+                continue
+            if role == "system":
+                sys_parts.append(_items_text(content))
+                continue
+            if isinstance(content, str):
+                msgs.append({"role": role, "content": content})
+                continue
+            parts, texts = [], []
+            for b in content or []:
+                if not isinstance(b, dict):
+                    continue
+                bt = b.get("type")
+                if bt in ("input_text", "output_text", "text"):
+                    parts.append({"type": "text", "text": b.get("text", "")})
+                    texts.append(b.get("text", ""))
+                elif bt == "input_image":
+                    p = _image_data_url(b)
+                    if p:
+                        parts.append(p)
+            if parts and all(p["type"] == "text" for p in parts):
+                msgs.append({"role": role, "content": "".join(texts)})
+            else:
+                msgs.append({"role": role, "content": parts or ""})
+        elif itype == "function_call":
+            msgs.append({
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": item.get("call_id") or item.get("id") or f"call_{len(msgs)}",
+                    "type": "function",
+                    "function": {"name": item.get("name") or "",
+                                 "arguments": item.get("arguments") or "{}"},
+                }],
+            })
+        elif itype == "function_call_output":
+            oc = item.get("output")
+            if isinstance(oc, list):
+                oc = "".join(
+                    b.get("text", "") or json.dumps(b.get("output") or "", ensure_ascii=False)
+                    for b in oc if isinstance(b, dict))
+            elif not isinstance(oc, str):
+                oc = json.dumps(oc or "", ensure_ascii=False)
+            msgs.append({"role": "tool",
+                         "tool_call_id": item.get("call_id") or item.get("id") or "",
+                         "content": oc or "(empty)"})
+        # reasoning / web_search_call / local_shell_call 等上游不认的 item：丢弃
+
+    sys_text = "\n\n".join(p for p in sys_parts if p)
+    if sys_text:
+        msgs.insert(0, {"role": "system", "content": sys_text})
+    out["messages"] = msgs
+
+    tools = [t for t in (body.get("tools") or [])
+             if isinstance(t, dict) and t.get("type") == "function"]
+    if tools:
+        out["tools"] = [{
+            "type": "function",
+            "function": {
+                "name": t.get("name"),
+                "description": t.get("description", ""),
+                "parameters": t.get("parameters") or {"type": "object", "properties": {}},
+            },
+        } for t in tools]
+    if body.get("tool_choice"):
+        out["tool_choice"] = "auto"
+    out["parallel_tool_calls"] = True
+    return out
+
+
+def _ev(t, d):
+    return f"event: {t}\ndata: {json.dumps(d, ensure_ascii=False)}\n\n"
+
+
+class ChatToResponsesStream:
+    """chat.completions SSE 增量 → Responses SSE 事件的有状态转换器。
+
+    Codex 依赖事件序：response.created → (每个 item: output_item.added → deltas →
+    output_item.done) → response.completed。文本/思考/工具调用交错时按块顺序开合。
+    feed(chunk_dict) 逐 chunk 喂入，finish() 收尾；返回值都是事件字符串列表。
+    """
+
+    def __init__(self, model, resp_id=None):
+        self.model = model
+        self.resp_id = resp_id or ("resp_" + uuid.uuid4().hex[:24])
+        self.started = False
+        self.item_index = -1          # 当前 output_index
+        self.item_type = None         # message | reasoning | function_call
+        self.item_id = None
+        self.call_id = None
+        self.call_name = None
+        self.finish_reason = None
+        self.acc_text = ""    # 当前 message item 已累积文本（done 事件回填）
+        self.acc_args = ""    # 当前 function_call item 已累积参数
+        self.tool_items = {}  # chat tool_calls index -> {call_id,name,args,out}
+        self.usage = {}
+
+    def _start(self):
+        if not self.started:
+            self.started = True
+            return [_ev("response.created", {"type": "response.created", "response": {
+                "id": self.resp_id, "model": self.model}})]
+        return []
+
+    def _open_item(self, itype, item_id):
+        self.item_index += 1
+        self.item_type = itype
+        self.item_id = item_id
+        return [_ev("response.output_item.added", {
+            "type": "response.output_item.added", "output_index": self.item_index,
+            "item": {"id": item_id, "type": itype}})]
+
+    def _close_item(self):
+        if self.item_type is None:
+            return []
+        item = {"id": self.item_id, "type": self.item_type}
+        if self.item_type == "message":
+            item.update({"role": "assistant", "content": [
+                {"type": "output_text", "text": self.acc_text}], "status": "completed"})
+        elif self.item_type == "function_call":
+            item.update({"call_id": self.call_id, "name": self.call_name,
+                         "arguments": self.acc_args, "status": "completed"})
+        elif self.item_type == "reasoning":
+            item.update({"summary": [{"type": "summary_text", "text": self.acc_text}]})
+        evs = [_ev("response.output_item.done", {
+            "type": "response.output_item.done", "output_index": self.item_index,
+            "item": item})]
+        self.item_type = None
+        self.item_id = None
+        self.tc_index = None
+        self.acc_text = ""
+        self.acc_args = ""
+        return evs
+
+    def feed(self, chunk):
+        """喂一个 chat.completion.chunk dict，返回 Responses 事件字符串列表。"""
+        if chunk.get("usage"):
+            self.usage = chunk["usage"]
+        evs = self._start()
+        for ch in chunk.get("choices") or []:
+            d = ch.get("delta") or {}
+            fr = ch.get("finish_reason")
+            if fr:
+                self.finish_reason = fr
+            # 1) tool_calls：chat 的并行 index 流 → 各自独立的 Responses item。
+            # ponytail: 每个 index 开一个 item，delta 按 index 路由，done 在 finish()
+            # 按 index 顺序统一补发（OpenAI Responses 语义里 done 才是权威，codex 逐
+            # item 执行；done 顺序化不损失信息，只失去并行度——上游本就按 index 并行）。
+            for tc in d.get("tool_calls") or []:
+                fn = tc.get("function") or {}
+                idx = tc.get("index", 0)
+                st = self.tool_items.get(idx)
+                if st is None:
+                    for e in self._close_item():
+                        evs.append(e)
+                    self.item_index += 1
+                    call_id = tc.get("id") or f"call_{self.item_index + 1}"
+                    st = {"call_id": call_id, "name": fn.get("name") or "",
+                          "args": "", "out": self.item_index}
+                    self.tool_items[idx] = st
+                    evs.append(_ev("response.output_item.added", {
+                        "type": "response.output_item.added",
+                        "output_index": self.item_index,
+                        "item": {"id": call_id, "type": "function_call",
+                                 "call_id": call_id, "name": st["name"],
+                                 "arguments": ""}}))
+                if fn.get("name"):
+                    st["name"] = fn["name"]
+                if fn.get("arguments"):
+                    st["args"] += fn["arguments"]
+                    evs.append(_ev("response.function_call_arguments.delta", {
+                        "type": "response.function_call_arguments.delta",
+                        "item_id": st["call_id"], "output_index": st["out"],
+                        "delta": fn["arguments"]}))
+            # 2) reasoning_content：thinking 块（上游返回深度思考内容时）
+            if d.get("reasoning_content"):
+                if self.item_type != "reasoning":
+                    for e in self._close_item():
+                        evs.append(e)
+                    evs.extend(self._open_item("reasoning", f"rs_{self.item_index + 1}"))
+                evs.append(_ev("response.reasoning_summary_text.delta", {
+                    "type": "response.reasoning_summary_text.delta",
+                    "item_id": self.item_id, "output_index": self.item_index,
+                    "summary_index": 0, "delta": d["reasoning_content"]}))
+                self.acc_text += d["reasoning_content"]
+            # 3) 文本
+            if d.get("content"):
+                if self.item_type != "message":
+                    for e in self._close_item():
+                        evs.append(e)
+                    evs.extend(self._open_item("message", f"msg_{self.item_index + 1}"))
+                evs.append(_ev("response.output_text.delta", {
+                    "type": "response.output_text.delta",
+                    "item_id": self.item_id, "output_index": self.item_index,
+                    "content_index": 0, "delta": d["content"]}))
+                self.acc_text += d["content"]
+        return evs
+
+    def finish(self):
+        """收尾：闭合最后一个 item + 按序补发工具 item.done + response.completed。"""
+        evs = []
+        evs.extend(self._close_item())
+        for idx in sorted(self.tool_items):
+            st = self.tool_items[idx]
+            evs.append(_ev("response.output_item.done", {
+                "type": "response.output_item.done", "output_index": st["out"],
+                "item": {"id": st["call_id"], "type": "function_call",
+                         "call_id": st["call_id"], "name": st["name"],
+                         "arguments": st["args"], "status": "completed"}}))
+        evs.append(_ev("response.completed", {
+            "type": "response.completed", "response": {
+                "id": self.resp_id, "model": self.model,
+                "usage": {
+                    "input_tokens": (self.usage or {}).get("prompt_tokens", 0),
+                    "output_tokens": (self.usage or {}).get("completion_tokens", 0),
+                    "total_tokens": (self.usage or {}).get("total_tokens", 0),
+                }}}))
+        return evs

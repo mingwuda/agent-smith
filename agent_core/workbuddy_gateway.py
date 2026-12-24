@@ -558,6 +558,68 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             upstream.close()
 
+    def handle_responses(self, body, route=None, fallback_model=""):
+        """POST /v1/responses：Codex CLI 的 Responses 协议进来，chat.completions 出去。
+
+        codex_responses 只做协议翻译；上游路由/模型兜底/图片内联复用 OpenAI 路由
+        同一套机制（_upstream + provider_route）。WorkBuddy 上游不支持非流式 →
+        Responses 侧也强制流式再翻译（codex 本来就只发 stream=true）。
+        """
+        import codex_responses
+        oa = codex_responses.to_chat(body)
+        model = oa.get("model") or ""
+        if not route:
+            oa["model"] = normalize_model(model)
+        elif fallback_model and model not in MODELS:
+            oa["model"] = fallback_model
+        payload = json.dumps(oa, ensure_ascii=False).encode("utf-8")
+        payload = inline_local_images(payload)
+        started = time.time()
+        log(f"[responses] -> model={oa.get('model', '(default)')} msgs={len(oa.get('messages') or [])} "
+            f"tools={len(oa.get('tools') or [])} via={'direct' if route else 'gateway'}")
+
+        upstream, err = self._upstream(payload, route)
+        if err:
+            code, raw = err
+            log(f"[responses] <- HTTP {code} {raw[:200]!r}")
+            return self._send_json(code, json.loads(raw or b"{}") if raw[:1] in (b"{", b"[") else
+                                   {"error": {"message": raw.decode("utf-8", "replace")}})
+        log(f"[responses] <- {upstream.status} ({time.time() - started:.1f}s)")
+
+        conv = codex_responses.ChatToResponsesStream(oa.get("model") or model)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        try:
+            n = 0
+            for line in anthropic_compat.sse_lines(upstream):
+                s = line.decode("utf-8", "replace").strip()
+                if not s.startswith("data:"):
+                    continue
+                d = s[5:].strip()
+                if d == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(d)
+                except json.JSONDecodeError:
+                    continue
+                for ev in conv.feed(chunk):
+                    self.wfile.write(ev.encode("utf-8"))
+                    n += 1
+            for ev in conv.finish():
+                self.wfile.write(ev.encode("utf-8"))
+                n += 1
+            self.wfile.flush()
+            log(f"[responses] done events={n} total={time.time() - started:.1f}s")
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            upstream.close()
+
     def do_POST(self):
         # 路径可能是 /p/<pid>/v1/messages（指定直连 provider），先剥前缀再匹配路由。
         pid, url = split_pid(self.path.split("?", 1)[0])
@@ -565,6 +627,8 @@ class Handler(BaseHTTPRequestHandler):
             mode = "openai"
         elif url in ("/v1/messages", "/v1/messages/"):
             mode = "anthropic"
+        elif url in ("/v1/responses", "/v1/responses/"):
+            mode = "responses"
         else:
             return self._send_json(404, {"error": {"message": f"no such route: POST {self.path}"}})
         route = provider_route(pid, self.server.server_port)
@@ -578,6 +642,8 @@ class Handler(BaseHTTPRequestHandler):
         fallback_model = route[2] if route and len(route) > 2 else ""
         if mode == "anthropic":
             return self.handle_anthropic(body, route, fallback_model)
+        if mode == "responses":
+            return self.handle_responses(body, route, fallback_model)
 
         # 上游不支持非流式请求（实测 code 11101）→ 强制 stream=true。
         client_stream = body.get("stream") is True

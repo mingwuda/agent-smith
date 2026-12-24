@@ -1116,11 +1116,12 @@ var composerAgent = 'desktop-agent';
 function refreshAgentSelect() {
   const select = document.getElementById('composer-agent-select');
   if (!select) return;
-  // 与 session-center 的 AGENTS 同一组 id；这里只需 builtin + claude 两个，
-  // codex/hermes 后端白名单会 400，先不放进来（与 agent-center.js 拦截逻辑一致）。
+  // 与 session-center 的 AGENTS 同一组 id；builtin + 已接真实后端的 CLI agent。
+  // hermes 后端白名单会 400，先不放进来（与 agent-center.js 拦截逻辑一致）。
   const agents = [
     { id: 'desktop-agent', name: 'Desktop Agent', icon: '🤖' },
     { id: 'claude', name: 'Claude', icon: '🟠' },
+    { id: 'codex', name: 'Codex', icon: '🔷' },
   ];
   select.innerHTML = agents.map(a =>
     '<option value="' + a.id + '">' + a.icon + ' ' + a.name + '</option>').join('');
@@ -1137,8 +1138,10 @@ function refreshAgentSelect() {
     composerAgent = this.value || 'desktop-agent';
     if (typeof currentSessionAgent !== 'undefined') currentSessionAgent = composerAgent;
     if (typeof showToast === 'function') {
-      showToast((composerAgent === 'claude' ? '🟠 ' : '🤖 ') +
-        (composerAgent === 'claude' ? '本会话后续消息将由 Claude 响应' : '已切回 Desktop Agent'), 'info', 2500);
+      const icons = { 'claude': '🟠 ', 'codex': '🔷 ' };
+      const names = { 'claude': '本会话后续消息将由 Claude 响应', 'codex': '本会话后续消息将由 Codex 响应' };
+      showToast(icons[composerAgent] || '🤖 ' +
+        (names[composerAgent] || '已切回 Desktop Agent'), 'info', 2500);
     }
   });
 })();

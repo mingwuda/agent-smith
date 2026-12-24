@@ -19,7 +19,7 @@ const ok = (name, cond, extra) => {
 
 console.log('\n[1] 后端 _agents_status 带 updateTo');
 ok('检测后调用 _attach_update', PY.includes('_attach_update(item, detected)'));
-ok('只对 claude 附加更新提示', PY.includes("d[\"id\"] != \"claude\""));
+ok('只对 npm 分发的 agent 附加更新提示', PY.includes('pkg = _NPM_PACKAGES.get(d["id"])'));
 ok('版本比较用 _ver_key（数值比较，0.1.9 < 0.1.352）', PY.includes('_ver_key(latest) > _ver_key(cur)'));
 ok('查不到 latest 不附加（宁可不提示）', PY.includes('if latest and cur and'));
 

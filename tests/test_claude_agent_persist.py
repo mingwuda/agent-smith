@@ -23,24 +23,26 @@ def _route_source() -> str:
     return inspect.getsource(agent_route)
 
 
-def test_claude_stream_branch_persists_agent():
+def test_cli_stream_branch_persists_agent():
     src = _route_source()
-    # 流式分支：分流判断与写回调用必须成对出现
-    assert 'if _session_agent(uid, session_id, req.agent) == "claude":' in src, (
-        "claude 分流判断缺失"
+    # 流式分支：CLI agent（claude/codex）分流判断与写回调用必须成对出现
+    assert "CLI_AGENTS" in src, "CLI agent 白名单缺失"
+    assert "if cli in CLI_AGENTS:" in src, (
+        "claude/codex 分流判断缺失"
     )
-    assert 'session_store.set_agent(uid, session_id, "claude")' in src, (
-        "claude 分支缺少 set_agent 写回——刷新页面后用户选择会丢回 desktop-agent"
+    assert 'session_store.set_agent(uid, session_id, req.agent)' in src, (
+        "CLI 分支缺少 set_agent 写回——刷新页面后用户选择会丢回 desktop-agent"
     )
 
 
-def test_run_route_has_no_claude_branch():
-    """claude 只保留流式一条路：/run 遇到 claude 会话应明确拒绝而非跑纯文本路径。"""
+def test_run_route_has_no_cli_branch():
+    """CLI agent 只保留流式一条路：/run 遇到 claude/codex 会话应明确拒绝而非跑纯文本路径。"""
     src = _route_source()
     run_fn = next(f for f in [agent_route.run_agent] if f.__name__ == "run_agent")
     body = inspect.getsource(run_fn)
-    assert "claude" in body, "run_agent 应显式拒绝 claude 会话（否则静默走错分支）"
+    assert "CLI_AGENTS" in body, "run_agent 应显式拒绝 CLI agent 会话（否则静默走错分支）"
     assert "claude_agent.run(" not in src, "非流式 claude 调用应已删除"
+    assert "codex_agent.run(" not in src, "非流式 codex 调用应已删除"
 
 
 def test_set_agent_normalizes_empty():

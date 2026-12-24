@@ -72,7 +72,7 @@ const AgentCenter = (function () {
   function setAgents(list) { agents = list || []; loaded = true; render(); }
 
   // 安装/更新按钮点击后的真实动作：POST /agents/install|update，成功后重读版本。
-  // ponytail: 只给 claude 接真实逻辑；codex/hermes 后端白名单会 400，前端先行拦掉省一次请求。
+  // ponytail: claude/codex 走后端白名单（npm 分发）；hermes 后端会 400，前端先行拦掉省一次请求。
   async function _runInstall(id, act) {
     const btn = document.querySelector('#ac-body .ac-act[data-id="' + id + '"][data-act="' + act + '"]');
     const oldText = btn ? btn.textContent : '';
@@ -94,7 +94,7 @@ const AgentCenter = (function () {
 
   function action(id, act) {
     if (act === 'install' || act === 'update') {
-      if (id !== 'claude') {
+      if (id !== 'claude' && id !== 'codex') {
         if (typeof showToast === 'function') showToast(t('acPending', { name: id, act: act }) || (id + ' · ' + act));
         return;
       }
