@@ -357,6 +357,7 @@ const I18N = {
     wbTermDisconnected: '已断开', wbTermError: '错误', wbTermExited: '已退出',
     wbTermNoLib: '终端组件未加载', wbTermConnFailed: '连接失败',
     wbToggleWorkbench: '展开/收起工作台',
+    wbShowTree: '展开文件树', wbHideTree: '收起文件树',
   },
   en: {
     appTitle: 'Moss Agent',
@@ -706,6 +707,7 @@ const I18N = {
     wbTermDisconnected: 'Disconnected', wbTermError: 'Error', wbTermExited: 'Exited',
     wbTermNoLib: 'Terminal component missing', wbTermConnFailed: 'Connection failed',
     wbToggleWorkbench: 'Toggle workbench',
+    wbShowTree: 'Show file tree', wbHideTree: 'Hide file tree',
     // ===== Context compaction card =====
     contextCompaction: '上下文压缩',
     compactionAuto: '自动',

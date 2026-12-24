@@ -74,14 +74,25 @@ body.wb-open .scroll-to-bottom-btn { left: calc(140px + (100vw - var(--wb-width)
 .wb-empty { padding: 28px 16px; color: #6e6e73; font-size: 12px; text-align: center; }
 
 /* ── 文件 tab：树 | 分隔 | 预览 ──
-   ponytail: 文件列表栏默认收起，把整块宽度让给 diff/预览；仅当用户点右上角
-   放大按钮（dock 获得 .wb-maximized）时才展开。CSS-only，复用现有 state.maximized。 */
+   文件树默认展开；查看 diff 时 workbench.js 给 dock 加 .wb-tree-hidden 收起树、
+   把宽度让给 diff/预览。左侧竖条按钮可随时展开/收回（state.treeVisible 持久化）。 */
 #wb-panel-files { flex-direction: row; }
 .wb-files-left { width: 240px; min-width: 150px; display: flex; flex-direction: column; border-right: 1px solid #2c2c2e; }
-#wb-panel-files .wb-files-left,
-#wb-panel-files .wb-files-split { display: none; }
-.workbench-dock.wb-maximized #wb-panel-files .wb-files-left { display: flex; }
-.workbench-dock.wb-maximized #wb-panel-files .wb-files-split { display: block; }
+/* JS 会把 state.treeWidth 写成行内 width，这里只是初始/回退值 */
+/* 树收起（wb-tree-hidden）时隐藏树面板和分隔条，把宽度让给预览/diff */
+.workbench-dock.wb-tree-hidden #wb-panel-files .wb-files-left,
+.workbench-dock.wb-tree-hidden #wb-panel-files .wb-files-split { display: none; }
+/* 树收起（wb-tree-hidden）时才显示左缘展开竖条 */
+.workbench-dock:not(.wb-tree-hidden) .wb-tree-toggle { display: none; }
+/* 树收起后的展开按钮：贴在面板左缘的窄竖条 */
+.wb-tree-toggle {
+  position: absolute; left: 0; top: 50%; transform: translateY(-50%);
+  width: 14px; height: 56px; border: 1px solid #3a3a3d; border-left: none;
+  border-radius: 0 6px 6px 0; background: #2c2c2e; color: #8e8e93;
+  cursor: pointer; font-size: 11px; line-height: 1; z-index: 6;
+  display: flex; align-items: center; justify-content: center; padding: 0;
+}
+.wb-tree-toggle:hover { background: #3a3a3d; color: #f5f5f7; }
 .wb-toolbar { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-bottom: 1px solid #2c2c2e; flex-wrap: wrap; }
 .wb-select {
   flex: 1 1 110px; min-width: 0; background: #2c2c2e; color: #f5f5f7;
@@ -108,7 +119,6 @@ body.wb-open .scroll-to-bottom-btn { left: calc(140px + (100vw - var(--wb-width)
 .wb-files-split { width: 5px; flex: 0 0 5px; cursor: col-resize; background: #2c2c2e; touch-action: none; }
 .wb-files-split:hover, .wb-files-split.dragging { background: #0a84ff66; }
 .wb-files-right { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-
 .wb-file-tabs {
   flex: 0 0 auto; display: flex; align-items: stretch; gap: 2px; padding: 4px 6px 0;
   overflow-x: auto; scrollbar-width: none; min-height: 32px; background: #1c1c1e;

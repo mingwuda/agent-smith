@@ -1433,6 +1433,9 @@ function openFileDiffPreview(diffData) {
   const panel = document.querySelector('.file-preview-panel');
   if (!panel) return;
 
+  // ponytail: diff 阅读需要宽度，自动收起文件树；用户可点左缘竖条随时展开
+  if (typeof Workbench !== 'undefined' && Workbench._setTreeVisible) Workbench._setTreeVisible(false);
+
   // ponytail: 必须先切「文件」tab 再渲染。首次进入该 tab 时 WorkbenchFiles.init()
   // 会同步跑 renderActive()→hideViews()，若放在渲染之后会把刚填好的 diff 藏掉
   // （文件树默认收起后，首次初始化总是发生在点变更清单这一刻，竞态必现）。

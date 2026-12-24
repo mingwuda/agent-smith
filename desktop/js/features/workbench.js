@@ -5,7 +5,7 @@
 */
 (function () {
   var KEY = 'moss.workbench.v1';
-  var DEFAULTS = { open: false, width: 720, tab: 'files', treeWidth: 300, maximized: false };
+  var DEFAULTS = { open: false, width: 720, tab: 'files', treeWidth: 300, maximized: false, treeVisible: true };
   var state = Object.assign({}, DEFAULTS);
   var dock, toggleBtn;
 
@@ -16,6 +16,7 @@
     } catch (e) { /* 存储不可用时用默认值 */ }
     // 迁移：旧版 240px 树面板太窄导致长文件名截断，统一抬到新默认宽（仍可拖拽调整）
     if (state.treeWidth < 280) state.treeWidth = 300;
+    if (typeof state.treeVisible !== 'boolean') state.treeVisible = true;
   }
   function save() {
     try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
@@ -32,6 +33,8 @@
     document.documentElement.style.setProperty('--wb-width', state.maximized ? '100vw' : state.width + 'px');
     dock.classList.toggle('wb-maximized', state.maximized);
     document.getElementById('wb-files-left').style.width = state.treeWidth + 'px';
+    // 文件树显隐：默认可见；查看 diff 时自动隐藏，用户可手动展开
+    dock.classList.toggle('wb-tree-hidden', !state.treeVisible);
     if (state.open && state.tab === 'terminal' && window.WorkbenchTerminal) WorkbenchTerminal.fit();
   }
 
@@ -67,6 +70,18 @@
       apply();
       save();
     },
+    /* 文件树显隐：查看 diff 时 _setTreeVisible(false) 自动收起，按钮可随时展开/收回 */
+    _setTreeVisible: function (v) {
+      if (state.treeVisible === v) return;
+      state.treeVisible = v;
+      apply();
+      save();
+      // 树从隐藏展开时懒初始化（首次点开可能从没进过文件 tab）
+      if (v && window.WorkbenchFiles) WorkbenchFiles.onShow();
+      // 树面板宽度变化会影响 xterm 尺寸
+      if (state.open && state.tab === 'terminal' && window.WorkbenchTerminal) WorkbenchTerminal.fit();
+    },
+    toggleTree: function () { Workbench._setTreeVisible(!state.treeVisible); },
     setTab: function (id) { setTab(id); },
 
     /* 左侧文件浏览器 / diff 仍调用 openFilePreview()，把结果统一落到 dock 的文件 tab */
@@ -165,6 +180,7 @@
       // 用户直接点右侧清单：在当前「更改」tab 内渲染 diff（清单列始终保留）
       document.querySelectorAll('.wb-change-item').forEach(function (n) { n.classList.remove('active'); });
       if (el) el.classList.add('active');
+      Workbench._setTreeVisible(true); // 更改 tab 有自己的清单列，树保持可见
       return WorkbenchChanges._renderDiff(path);
     },
     invalidate: function () { changesLoadedPid = null; },
