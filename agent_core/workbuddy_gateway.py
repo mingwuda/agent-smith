@@ -98,10 +98,11 @@ def split_pid(path):
     return pid, "/" + rest if rest else "/"
 
 
-def provider_route(pid, port):
+def provider_route(pid, port, force_chat=False):
     """provider id → (url, headers, fallback_model, native)；None 表示该走 WorkBuddy GATEWAY。
 
     native=True 表示原生 Anthropic 协议（anthropic_native），/v1/messages 原样透传。
+    force_chat=True（Responses 路由翻译成 chat.completions 后）强制走 /chat/completions。
 
     返回 None 的两种情况：未指定 provider，或 provider 就指向本 shim 自己
     （workbuddy 的 base_url 是 http://127.0.0.1:15721/v1，照抄会自己套自己）。
@@ -132,8 +133,10 @@ def provider_route(pid, port):
         "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
     }
-    if p.get("anthropic_native"):
-        # 原生 Anthropic 协议（如 lightvela）：/v1/messages 原样透传，不走 OpenAI 翻译。
+    # ponytail: /v1/responses 翻译成 chat.completions 后再发，不能走 /messages
+    # 原生 Anthropic 端点（codex 0.180 实测返回 400002 tools[0].name invalid）。
+    # 天花板：Responses 侧没有原生协议透传，统一走 /chat/completions。
+    if p.get("anthropic_native") and not force_chat:
         # 走 shim 而非直连，是为了让 WebSearch 的 web_search 服务端工具能在入口被
         # 本地检索拦截（直连时上游不认该工具，只回空调用 → WebSearch 永远空结果）。
         url = base + "/messages" if base.endswith("/v1") else base + "/v1/messages"
@@ -631,7 +634,7 @@ class Handler(BaseHTTPRequestHandler):
             mode = "responses"
         else:
             return self._send_json(404, {"error": {"message": f"no such route: POST {self.path}"}})
-        route = provider_route(pid, self.server.server_port)
+        route = provider_route(pid, self.server.server_port, force_chat=(mode == "responses"))
         try:
             length = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(length) or b"{}")

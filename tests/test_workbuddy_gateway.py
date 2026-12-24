@@ -393,6 +393,9 @@ def test_anthropic_native_provider_passthrough(shim, monkeypatch, tmp_path):
 
     route = gw.provider_route("lv", 15721)
     assert route[0] == "https://lv.example/v1/messages" and route[3] is True
+    # Responses 路由翻译成 chat.completions 后不能发 /messages（实测 400002 tools 无效）
+    chat_route = gw.provider_route("lv", 15721, force_chat=True)
+    assert chat_route[0] == "https://lv.example/v1/chat/completions" and chat_route[3] is False
 
     sse_body = b'event: message_start\ndata: {"type":"message_start"}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n'
     cap["upstream"] = FakeUpstream([sse_body], content_type="text/event-stream")

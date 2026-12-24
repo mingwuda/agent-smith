@@ -8,6 +8,7 @@
   turn.failed→turn_failed / 非 JSON 行容错 / 命令构造（resume 位置、prompt 收尾）
 跑法：python3 tests/check_codex_stream_parse.py
 """
+import json
 import os
 import sys
 
@@ -62,7 +63,7 @@ def main():
 
     # 命令构造：resume 子命令插在参数之后、prompt 收尾
     cmd = ca._build_cmd("hi")
-    assert cmd[0] == "codex" and cmd[1] == "exec" and cmd[2] == "--json"
+    assert cmd[0].endswith("codex") and cmd[1] == "exec" and cmd[2] == "--json"
     assert "--skip-git-repo-check" in cmd
     assert "--dangerously-bypass-approvals-and-sandbox" in cmd
     assert cmd[-1] == "hi"
@@ -98,6 +99,13 @@ def main():
             ca.write_config("ark", "m2")
             cfg2 = open(os.path.join(td, "config.toml"), encoding="utf-8").read()
             assert "/p/ark/v1" in cfg2
+            # 0.180：disable_response_storage 已移除（写了会被忽略+警告），
+            # model_catalog.json 必须存在且含本次模型（否则 metadata 警告）
+            assert "disable_response_storage" not in cfg2
+            assert 'model_catalog_json' in cfg2
+            catalog = json.load(open(os.path.join(td, "model_catalog.json"), encoding="utf-8"))
+            slugs = {m.get("slug") for m in catalog["models"]}
+            assert {"m-test", "m2"} <= slugs
     finally:
         ca.CODEX_HOME = old_home
 

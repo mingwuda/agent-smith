@@ -72,19 +72,64 @@ def _provider_base_url(provider: str) -> str:
     return f"{SHIM_BASE_URL}/p/{provider}"
 
 
+def _ensure_model_catalog(m: str) -> str:
+    """保证 model_catalog.json 存在且含模型 m，返回其路径。
+
+    codex 0.180 起模型元数据（context_window / reasoning 档位 / 系统提示词模板）
+    改由模型目录提供，未收录模型会打 "Model metadata not found" 警告并用兜底
+    元数据。已有条目不动（codex 自己写回的完整元数据优先）；缺 slug 时克隆首个
+    现有条目改名，目录为空则写最小条目。
+    ponytail: 克隆/最小条目的元数据（context_window 等）是模板值非实测值；要精确
+    可手工编辑 model_catalog.json，或升级为 shim 提供 model_catalog_url 端点。
+    """
+    path = os.path.join(CODEX_HOME, "model_catalog.json")
+    data = {"models": []}
+    if os.path.exists(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (json.JSONDecodeError, OSError, ValueError):
+            pass  # 损坏文件直接重建（codex 遇到同样会报 parse error）
+    models = [x for x in data.setdefault("models", []) if isinstance(x, dict)]
+    data["models"] = models
+    if not any(x.get("slug") == m for x in models):
+        if models:
+            entry = dict(models[0])
+            entry["slug"] = m
+            entry["display_name"] = m
+        else:
+            # 0.180 catalog 条目的必填字段（逐字段实测探出的最小集）
+            entry = {
+                "slug": m, "display_name": m, "visibility": "none",
+                "supported_reasoning_levels": [{"effort": "medium", "description": "medium"}],
+                "shell_type": "shell_command", "supported_in_api": True,
+                "priority": 99, "support_verbosity": False,
+                "truncation_policy": {"mode": "tokens", "limit": 10000},
+                "experimental_supported_tools": [],
+                "base_instructions": "You are Codex, a coding agent. Be precise, safe, and helpful.",
+            }
+        models.append(entry)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    return path
+
+
 def write_config(provider: str = "", model: str = "") -> None:
     """写 codex config.toml：指向本机 shim 的 Responses 桥。
 
     每次调用前重写（provider/model 可能随请求变化）；requires_openai_auth=false
     表示自定义 provider 不需要 ChatGPT 登录，配 CODEX_API_KEY 即可。
+    0.180 已移除 disable_response_storage（写了即警告），也不再生效；
+    模型元数据改由 model_catalog.json 提供（见 _ensure_model_catalog）。
     """
     os.makedirs(CODEX_HOME, exist_ok=True)
     base = _provider_base_url(provider)
     m = model or DEFAULT_MODEL
+    catalog = _ensure_model_catalog(m)
     cfg = (
         f'model = "{m}"\n'
         f'model_provider = "desktop-shim"\n'
-        f'disable_response_storage = true\n'
+        f'model_catalog_json = "{catalog}"\n'
         f'\n'
         f'[model_providers.desktop-shim]\n'
         f'name = "Desktop Agent Shim"\n'
