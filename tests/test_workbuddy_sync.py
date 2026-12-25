@@ -244,6 +244,7 @@ def test_shim_default_binds_are_platform_aware(monkeypatch):
 def test_ensure_shim_running_systemd_restart(monkeypatch):
     """systemd 托管时必须走 systemctl restart，绝不碰 start-shim.sh（pkill 会打架）。"""
     calls = []
+    monkeypatch.setattr(wbs, "_launchd_managed", lambda: False)
     monkeypatch.setattr(wbs, "_systemd_managed", lambda: True)
     monkeypatch.setattr(wbs, "_shim_alive", lambda: True)
     monkeypatch.setattr(
@@ -257,6 +258,7 @@ def test_ensure_shim_running_systemd_restart(monkeypatch):
 
 
 def test_ensure_shim_running_systemd_failure(monkeypatch):
+    monkeypatch.setattr(wbs, "_launchd_managed", lambda: False)
     monkeypatch.setattr(wbs, "_systemd_managed", lambda: True)
     monkeypatch.setattr(
         "subprocess.run",
@@ -265,6 +267,57 @@ def test_ensure_shim_running_systemd_failure(monkeypatch):
     ok, msg = wbs._ensure_shim_running(restart=True)
     assert ok is False
     assert "systemctl 异常" in msg
+
+
+# ---------- _ensure_shim_running：launchd 路径 ----------
+
+def test_ensure_shim_running_launchd_restart(monkeypatch):
+    """launchd 托管时必须走 launchctl kickstart -k，绝不碰 start-shim.sh（pkill 会与 KeepAlive 抢端口）。"""
+    calls = []
+    monkeypatch.setattr(wbs, "_launchd_managed", lambda: True)
+    monkeypatch.setattr(wbs, "_shim_alive", lambda: True)
+    monkeypatch.setattr(
+        "subprocess.run",
+        lambda cmd, **kw: calls.append(cmd) or subprocess.CompletedProcess(cmd, 0, "", ""),
+    )
+    ok, msg = wbs._ensure_shim_running(restart=True)
+    assert ok is True
+    assert len(calls) == 1
+    assert calls[0][:2] == ["launchctl", "kickstart"]
+    assert calls[0][-1] == f"gui/{__import__('os').getuid()}/com.mingo.workbuddy-shim"
+    assert "launchd" in msg
+
+
+def test_ensure_shim_running_launchd_no_restart_when_alive(monkeypatch):
+    monkeypatch.setattr(wbs, "_launchd_managed", lambda: True)
+    monkeypatch.setattr(wbs, "_shim_alive", lambda: True)
+    monkeypatch.setattr("subprocess.run", lambda cmd, **kw: pytest.fail("不应调用 subprocess"))
+    ok, msg = wbs._ensure_shim_running(restart=False)
+    assert ok is True and "已就绪" in msg
+
+
+def test_ensure_shim_running_launchd_failure(monkeypatch):
+    monkeypatch.setattr(wbs, "_launchd_managed", lambda: True)
+    monkeypatch.setattr(
+        "subprocess.run",
+        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "Could not find service"),
+    )
+    ok, msg = wbs._ensure_shim_running(restart=True)
+    assert ok is False and "launchd 异常" in msg
+
+
+def test_launchd_managed_detection(monkeypatch):
+    def fake_run(cmd, **kw):
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    assert wbs._launchd_managed() is True
+
+    def fail_run(cmd, **kw):
+        raise FileNotFoundError("launchctl")
+
+    monkeypatch.setattr("subprocess.run", fail_run)
+    assert wbs._launchd_managed() is False
 
 
 def test_wait_shim_alive_retries_until_ready():
@@ -288,6 +341,7 @@ def test_wait_shim_alive_timeout():
 def test_ensure_shim_running_script_path(monkeypatch):
     """无 systemd 时回落 start-shim.sh（仓库里该脚本真实存在）。"""
     calls = []
+    monkeypatch.setattr(wbs, "_launchd_managed", lambda: False)
     monkeypatch.setattr(wbs, "_systemd_managed", lambda: False)
     monkeypatch.setattr(wbs, "_shim_alive", lambda: True)
     monkeypatch.setattr(
@@ -303,6 +357,7 @@ def test_ensure_shim_running_script_path(monkeypatch):
 
 
 def test_ensure_shim_running_no_script_no_systemd(monkeypatch):
+    monkeypatch.setattr(wbs, "_launchd_managed", lambda: False)
     monkeypatch.setattr(wbs, "_systemd_managed", lambda: False)
     monkeypatch.setattr(wbs, "WB_START_SHIM", Path("/nonexistent/start-shim.sh"))
     ok, msg = wbs._ensure_shim_running(restart=False)

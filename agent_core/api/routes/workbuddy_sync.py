@@ -118,6 +118,22 @@ def _systemd_managed() -> bool:
         return False
 
 
+def _launchd_managed() -> bool:
+    """本机是否由 launchd 托管 shim（job 已加载）。
+
+    macOS 下 launchd KeepAlive 会与 start-shim.sh 的 pkill/nohup 无限抢端口，
+    托管权归一：已加载时只能走 launchctl kickstart，绝不碰 start-shim.sh。
+    """
+    try:
+        r = subprocess.run(
+            ["launchctl", "print", f"gui/{os.getuid()}/com.mingo.workbuddy-shim"],
+            capture_output=True, text=True, timeout=10,
+        )
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
 def _wait_shim_alive(
     timeout: float = 8.0, interval: float = 0.3, _sleep=None, _alive=None,
 ) -> bool:
@@ -140,11 +156,25 @@ def _wait_shim_alive(
 def _ensure_shim_running(restart: bool = False) -> tuple[bool, str]:
     """确保 shim 存活。restart=True 时强制重启（让它重读凭据）。返回 (ok, msg)。
 
-    两条路径：
-      - systemd 托管（本机现状）：systemctl restart，绝不 pkill（会与 Restart=always 打架）
+    三条路径（按优先级）：
+      - launchd 托管（macOS）：launchctl kickstart -k，绝不碰 start-shim.sh（pkill 会与 KeepAlive 抢端口）
+      - systemd 托管：systemctl restart，绝不 pkill（会与 Restart=always 打架）
       - 脚本托管：start-shim.sh（内部自带 pkill 兜底，仅作用于它自己 nohup 起的进程）
     """
     try:
+        if _launchd_managed():
+            if not restart and _shim_alive():
+                return True, "launchd: shim 已就绪"
+            cmd = [
+                "launchctl", "kickstart", "-k",
+                f"gui/{os.getuid()}/com.mingo.workbuddy-shim",
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            if proc.returncode != 0:
+                return False, f"launchd 异常: {(proc.stderr or proc.stdout or '').strip()}"
+            if _wait_shim_alive():
+                return True, "launchd: kickstart -k 完成，/health 正常"
+            return False, "launchd kickstart 已执行但 /health 未就绪"
         if _systemd_managed():
             cmd = ["systemctl", "restart", _SYSTEMD_UNIT] if restart else ["systemctl", "start", _SYSTEMD_UNIT]
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)

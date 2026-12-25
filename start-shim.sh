@@ -37,6 +37,9 @@ case "${1:-}" in
 esac
 
 if [[ "$ACTION" == "status" ]]; then
+  if launchctl print "gui/$(id -u)/com.mingo.workbuddy-shim" >/dev/null 2>&1; then
+    rm -f "$PIDFILE"   # launchd 托管时不读手动模式残留的旧 PID
+  fi
   if alive; then
     PID=$(pid_in_file)
     echo "✅ shim 正在运行 ${PID:+(PID: $PID)}  http://127.0.0.1:$PORT/v1"
@@ -44,6 +47,33 @@ if [[ "$ACTION" == "status" ]]; then
   else
     echo "❌ shim 未运行"
   fi
+  exit 0
+fi
+
+# launchd 已托管本 shim 时绝不能 pkill 或 nohup 起第二份：
+# KeepAlive 会与手动实例每 10s 无限抢 $PORT（Address already in use）。
+LAUNCHD_DOMAIN="gui/$(id -u)/com.mingo.workbuddy-shim"
+if launchctl print "$LAUNCHD_DOMAIN" >/dev/null 2>&1; then
+  rm -f "$PIDFILE"   # 清理手动模式残留的旧 PID，避免 status 误报
+  case "$ACTION" in
+    restart)
+      launchctl kickstart -k "$LAUNCHD_DOMAIN" || exit 1
+      for _ in $(seq 1 12); do alive && break; sleep 0.5; done
+      alive && echo "✅ launchd 已重启 shim ($LAUNCHD_DOMAIN)" || { echo "❌ launchd 重启后 /health 未就绪"; exit 1; }
+      ;;
+    start)
+      if alive; then
+        echo "✅ shim 由 launchd 托管，运行中 ($LAUNCHD_DOMAIN)"
+      else
+        launchctl kickstart -k "$LAUNCHD_DOMAIN" || exit 1
+        for _ in $(seq 1 12); do alive && break; sleep 0.5; done
+        alive || { echo "❌ launchd 启动后 /health 未就绪"; exit 1; }
+      fi
+      ;;
+    stop)
+      echo "⚠ shim 由 launchd 托管；停止请执行: launchctl bootout $LAUNCHD_DOMAIN"
+      ;;
+  esac
   exit 0
 fi
 
