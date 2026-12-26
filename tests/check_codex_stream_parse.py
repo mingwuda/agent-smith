@@ -69,6 +69,9 @@ def main():
     assert cmd[-1] == "hi"
     cmd2 = ca._build_cmd("next", "tid-9", resume=True, model="m1", workdir="/tmp")
     assert cmd2[cmd2.index("-m") + 1] == "m1"
+    cmd_effort = ca._build_cmd("hi", effort="low")
+    assert cmd_effort[cmd_effort.index("--effort") + 1] == "low"
+    assert "--effort" not in ca._build_cmd("hi")
     assert cmd2[cmd2.index("-C") + 1] == "/tmp"
     assert cmd2[cmd2.index("resume") + 1] == "tid-9"
     assert cmd2[-1] == "next"

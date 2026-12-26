@@ -156,6 +156,10 @@ class AgentConfig:
     # per-model 策略（context_manager.MODEL_COMPACTION_POLICIES）优先于该全局值。
     compaction_ratio: float = 0.0
 
+    # 主模型 reasoning.effort：空 = 不下发（跟随上游默认）。Ark Responses API
+    # 支持 none/minimal/low/medium/high/xhigh/max；是否实际生效取决于模型。
+    reasoning_effort: str = ""
+
     # claude 桥接（CLI 子进程）调参：仅 claude 会话生效。
     # claude_thinking_budget：注入 MAX_THINKING_TOKENS。0 = 不注入（CLI 自适应思考）；
     #   >0 = 限制思考 token 预算（2026-12-10 实测 glm-5.3-flash 同题：4100→2000 思考字符、35s→23s）。
@@ -238,6 +242,7 @@ class AgentConfig:
             "AGENT_CONTEXT_WINDOW_TOKENS": ("context_window_tokens", int),
             "AGENT_LLM_MAX_OUTPUT_TOKENS": ("llm_max_output_tokens", int),
             "AGENT_COMPACTION_RATIO": ("compaction_ratio", float),
+            "AGENT_REASONING_EFFORT": ("reasoning_effort", str),
             "TAVILY_SEARCH_ENABLED": ("tavily_search_enabled", _env_bool),
             "TAVILY_API_KEY": ("tavily_api_key", str),
             "TAVILY_SEARCH_URL": ("tavily_search_url", str),
@@ -270,6 +275,11 @@ class AgentConfig:
             config.compaction_ratio = cr if 0 < cr <= 0.95 else 0.0
         except (ValueError, TypeError):
             config.compaction_ratio = 0.0
+
+        effort = (config.reasoning_effort or "").strip().lower()
+        config.reasoning_effort = effort if effort in (
+            "", "none", "minimal", "low", "medium", "high", "xhigh", "max"
+        ) else ""
 
         # claude 桥接调参：思考预算非负（负数视为不注入）；effort 档位白名单外回落空（跟随 CLI 默认）
         try:
@@ -493,6 +503,7 @@ class AgentConfig:
             "context_window_tokens": self.context_window_tokens,
             "llm_max_output_tokens": self.llm_max_output_tokens,
             "compaction_ratio": self.compaction_ratio,
+            "reasoning_effort": self.reasoning_effort,
             "claude_thinking_budget": self.claude_thinking_budget,
             "claude_effort_level": self.claude_effort_level,
             "tavily_search_enabled": self.tavily_search_enabled,

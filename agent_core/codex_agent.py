@@ -195,7 +195,7 @@ def _env() -> dict:
 
 
 def _build_cmd(message: str, thread_id: str = "", resume: bool = False,
-               model: str = "", workdir: str = "") -> list:
+               model: str = "", workdir: str = "", effort: str = "") -> list:
     """构造 codex CLI 命令。--json 是 JSONL 事件流的开关。
 
     resume=True 时用 `codex exec resume <thread_id>` 子命令续接（thread_id 必填）。
@@ -210,6 +210,8 @@ def _build_cmd(message: str, thread_id: str = "", resume: bool = False,
            "--dangerously-bypass-approvals-and-sandbox"]
     if model:
         cmd += ["-m", model]
+    if effort:
+        cmd += ["--effort", effort]
     if workdir:
         cmd += ["-C", workdir]
     if resume and thread_id:
@@ -296,9 +298,14 @@ async def run_stream(message: str, thread_id: str = "", workdir: str = "",
     """
     if not available():
         raise RuntimeError("codex CLI 未安装")
+    try:
+        from config import AgentConfig
+        effort = (getattr(AgentConfig.load(), "reasoning_effort", "") or "").strip().lower()
+    except Exception:
+        effort = ""
     write_config(provider, model)
     cmd = _build_cmd(message, thread_id, resume=resume and bool(thread_id), model=model,
-                     workdir=workdir)
+                     workdir=workdir, effort=effort)
     proc = await asyncio.create_subprocess_exec(
         *cmd, cwd=workdir or None, env=_env(),
         stdin=asyncio.subprocess.DEVNULL,

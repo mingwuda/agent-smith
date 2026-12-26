@@ -44,6 +44,7 @@ class SettingsRequest(BaseModel):
     context_window_tokens: int = 0
     # 全局压缩触发阈值比例（占窗口比例，0~1）。0 = 自动（回落 per-model 策略 / COMPACTION_RATIO）。
     compaction_ratio: float = 0.0
+    reasoning_effort: str = ""
     # claude 桥接调参：思考预算（MAX_THINKING_TOKENS，0=不注入/CLI 自适应）+ effort 档位
     claude_thinking_budget: int = 0
     claude_effort_level: str = ""
@@ -266,6 +267,10 @@ def save_settings(req: SettingsRequest, request: Request):
         cfg.compaction_ratio = cr if 0 < cr <= 0.95 else 0.0
     except (ValueError, TypeError):
         cfg.compaction_ratio = 0.0
+    effort = (req.reasoning_effort or "").strip().lower()
+    cfg.reasoning_effort = effort if effort in (
+        "", "none", "minimal", "low", "medium", "high", "xhigh", "max"
+    ) else ""
     # claude 桥接调参（归一化失败静默回落：load 侧 clamp 是最终防线，这里只挡明显错值）
     try:
         cfg.claude_thinking_budget = max(0, int(req.claude_thinking_budget or 0))

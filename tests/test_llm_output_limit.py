@@ -118,6 +118,20 @@ def test_settings_route_accepts_max_output_tokens():
     assert req2.llm_max_output_tokens == 32000
 
 
+def test_reasoning_effort_reaches_llm():
+    """配置 effort → 主模型必须携带 reasoning.effort；空值不得下发。"""
+    from agent_core.agent_init import AgentInitMixin
+
+    cfg = _config_with_limit(4096)
+    cfg.reasoning_effort = "LOW"
+    llm = AgentInitMixin._build_llm(_self_stub(cfg), "deepseek-chat", "test")
+    assert getattr(llm, "reasoning", None) == {"effort": "low"}
+
+    cfg.reasoning_effort = ""
+    llm = AgentInitMixin._build_llm(_self_stub(cfg), "deepseek-chat", "test")
+    assert getattr(llm, "reasoning", None) is None
+
+
 def _self_stub(config):
     """最小 stub：_build_llm 依赖 self.config 与 self._resolve_provider_config。
 
@@ -139,4 +153,5 @@ if __name__ == "__main__":
     test_zero_limit_keeps_sdk_default()
     test_default_config_has_a_limit()
     test_settings_route_accepts_max_output_tokens()
+    test_reasoning_effort_reaches_llm()
     print("✅ 全部断言通过")

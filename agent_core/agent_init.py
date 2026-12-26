@@ -238,6 +238,9 @@ class AgentInitMixin:
             host = urlparse(base_url).hostname
             if host:
                 configure_host_resolution(host, self.config.api_host_ips)
+        reasoning_effort = (getattr(self.config, "reasoning_effort", "") or "").strip().lower()
+        if reasoning_effort:
+            kwargs["reasoning"] = {"effort": reasoning_effort}
         if is_anthropic:
             anthropic_kwargs = {
                 "model": model,
@@ -264,6 +267,8 @@ class AgentInitMixin:
         base_url = prov.get("base_url", "") or ""
         if not model:
             return None
+        reasoning_effort = (getattr(self.config, "reasoning_effort", "") or "").strip().lower()
+        reasoning_kwargs = {"reasoning": {"effort": reasoning_effort}} if reasoning_effort else {}
         if pid == "anthropic":
             return ChatAnthropic(
                 model=model,
@@ -280,6 +285,7 @@ class AgentInitMixin:
             temperature=0,
             max_retries=self.config.api_max_retries,
             timeout=self.config.api_timeout_seconds,
+            **reasoning_kwargs,
         )
 
 

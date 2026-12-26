@@ -682,6 +682,20 @@
             <div class="hint">单轮模型回复的 token 硬上限。默认 8192（防止单轮无限输出导致卡死）。第三方网关报「exceeded the 8192 output token maximum」时调大此值（如 32000）；0 = 不下发（沿用各 SDK 默认）。langchain 与 claude 两个通道共用。</div>
           </div>
           <div class="form-group">
+            <label for="s-reasoning-effort">思考档位</label>
+            <select id="s-reasoning-effort">
+              <option value="">默认（跟随模型）</option>
+              <option value="none">none（关闭）</option>
+              <option value="minimal">minimal（关闭）</option>
+              <option value="low">low（轻量）</option>
+              <option value="medium">medium（均衡）</option>
+              <option value="high">high（深入）</option>
+              <option value="xhigh">xhigh（更高）</option>
+              <option value="max">max（最高）</option>
+            </select>
+            <div class="hint">下发 reasoning.effort，控制模型思考工作量：低档更快、省 token，高档更适合复杂推理。仅支持该参数的模型会生效。</div>
+          </div>
+          <div class="form-group">
             <label for="s-llm-idle-timeout">模型空闲超时（秒）</label>
             <input id="s-llm-idle-timeout" type="number" min="5" max="300" step="5" />
             <div class="hint">单轮 LLM 调用内，连续无有效进展（token / 工具 / 推理）超过该时长则触发重试。建议 30~90；过小会误杀慢速模型。</div>
