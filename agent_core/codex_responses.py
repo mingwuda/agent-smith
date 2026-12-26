@@ -22,6 +22,8 @@ SSE 事件是 response.created / response.output_item.* / response.completed）�
 import json
 import uuid
 
+from anthropic_compat import _merge_adjacent_assistants
+
 
 def _items_text(content):
     """Responses message content（str | block 数组）压平成纯文本。"""
@@ -40,6 +42,47 @@ def _image_data_url(block):
     if not url:
         return None
     return {"type": "image_url", "image_url": {"url": url}}
+
+
+def _normalize_tool_history(msgs):
+    """合并相邻 assistant（并行 tool_calls），并修复 tool_call ↔ tool 配对。
+
+    上游 chat.completions 校验「assistant(tool_calls) 后紧跟每个 tool_call_id 的
+    tool 消息」。Codex 的 Responses history 把并行工具调用拆成多条相邻的
+    function_call item，不合并就会变成 assistant(tool_calls) → assistant(tool_calls)
+    → tool，上游直接 400 insufficient tool messages（2026-12-26 DeepSeek 实测）。
+    取消/截断留下的缺结果 tool_call、孤儿 tool 消息也在这里丢弃。
+    """
+    merged = _merge_adjacent_assistants(msgs)
+    out = []
+    i = 0
+    while i < len(merged):
+        m = merged[i]
+        if m.get("role") != "assistant" or not m.get("tool_calls"):
+            if m.get("role") != "tool":  # 孤儿 tool（前面没有待配对的 tool_call）丢弃
+                out.append(m)
+            i += 1
+            continue
+        calls = m["tool_calls"]
+        pending = {}
+        for idx, c in enumerate(calls):
+            pending.setdefault(c.get("id"), []).append(idx)
+        results, j = {}, i + 1
+        while j < len(merged) and merged[j].get("role") == "tool":
+            q = pending.get(merged[j].get("tool_call_id"))
+            if q:
+                results[q.pop(0)] = merged[j]
+            j += 1
+        if results:
+            # 残缺块只保留有结果的 tool_call，结果按 call 顺序紧跟 assistant
+            m = dict(m)
+            m["tool_calls"] = [c for k, c in enumerate(calls) if k in results]
+            out.append(m)
+            out.extend(results[k] for k in sorted(results))
+        elif m.get("content"):
+            out.append({"role": "assistant", "content": m["content"]})
+        i = j
+    return out
 
 
 def to_chat(body):
@@ -112,7 +155,7 @@ def to_chat(body):
     sys_text = "\n\n".join(p for p in sys_parts if p)
     if sys_text:
         msgs.insert(0, {"role": "system", "content": sys_text})
-    out["messages"] = msgs
+    out["messages"] = _normalize_tool_history(msgs)
 
     tools = [t for t in (body.get("tools") or [])
              if isinstance(t, dict) and t.get("type") == "function"]

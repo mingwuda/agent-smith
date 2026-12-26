@@ -19,6 +19,7 @@ Moss Agent 是一个本地/私有部署的桌面 AI 工作台。它基于 FastAP
 - [文件制品](#文件制品)
 - [Python 实时输出流](#python-实时输出流)
 - [附件上传与分析](#附件上传与分析)
+- [文件读取与内容搜索](#文件读取与内容搜索)
 - [长上下文处理](#长上下文处理)
 - [Skills](#skills)
 - [子代理](#子代理)
@@ -53,15 +54,15 @@ Moss Agent 是一个本地/私有部署的桌面 AI 工作台。它基于 FastAP
 | 多行与图片输入 | 输入框支持多行文本、粘贴图片；图片只用于当轮分析，不把 base64 写入历史 |
 | 文件与 ZIP 上传 | 支持上传图片（分析视觉内容）和 ZIP 压缩包（自动解压到工作区，生成文件清单供 AI 分析项目结构） |
 | 多模态模型切换 | MiMo 系列发图时，如果当前模型不支持图片，会本轮临时切换到 `mimo-v2.5` |
-| 文件工具 | 读写/追加/删除/列出/搜索工作区文件，大文件只返回摘要和路径，避免撑爆上下文 |
+| 文件工具 | `read_file` 支持文本分段和 PDF / DOCX / XLSX / iPython Notebook / JSON / CSV / 图片读取；`edit_ipynb` 可按 cell 修改 notebook；`search_files` 基于 ripgrep/grep 支持正则、文件名 glob、多模式输出、修改时间排序和分页 |
 | 文件制品 | AI 生成工作区文件后自动追加下载链接；Markdown 文件支持弹窗预览 |
 | 文件 Diff 可视化 | Agent 修改文件后，前端实时展示绿/红高亮的行级变更对比，支持折叠展开 |
-| 文件浏览器推送 | 文件浏览器头部自动检测未推送提交数量，支持一键推送当前分支到远程 |
+| 文件浏览器 Git 状态 | 提交清单显示未推送标记与落后远端提交数，支持一键推送当前分支；普通 push 放行，仅拦截强推变体 |
 | 文件预览体系 | Markdown 渲染、highlight.js 语法高亮、零依赖行号、Diff 双列行号可视化、新增文件合成 diff |
 | Git 工作流闭环 | LLM 自动生成提交信息 → 一键 commit → 一键 push，高危命令需用户确认 |
 | Agent 输出卡片 | 工作耗时 + 思考/工具过程 + 当前动作 + 进度指示，历史消息回放统一结构 |
 | 项目工作区 | 引入「项目」概念，会话归属项目，文件浏览器直接浏览项目目录 |
-| MCP 动态重载 | 切换会话按 workspace 合并配置、后台线程重载、右上角实时展示连接状态 |
+| MCP 动态重载 | 支持 stdio / Streamable HTTP / SSE 传输；切换会话按 workspace 合并配置、后台线程重载、右上角实时展示连接状态 |
 | Todo 清单 | Agent 自动将复杂任务拆解为 Todo 清单，逐项跟踪完成进度，支持批量完成和状态同步 |
 | Python 执行 | 运行 Python 代码并返回输出；超大输出只返回摘要、开头和结尾；**支持实时流式输出**，避免用户空等 |
 | 网页能力 | `web_search` 搜索网页（Bing → 搜狗 → DuckDuckGo 逐级 fallback），`web_fetch` 抓取正文 |
@@ -76,26 +77,29 @@ Moss Agent 是一个本地/私有部署的桌面 AI 工作台。它基于 FastAP
 | 多用户 | 登录保护、管理员用户管理、每个用户独立工作区、会话、用量和记忆；支持 `AGENT_USERS` 环境变量批量配置 |
 | 上下文管理 | 按模型上下文窗口估算长度，达到阈值时压缩历史；大日志/大文件不直接塞全文 |
 | 用量统计 | 按用户、会话、Provider、模型和工具统计调用与 token |
-| 会话消息管理 | 支持删除单条消息、历史消息图片点击放大、图片懒加载（lite 接口不传 base64） |
+| 会话消息管理 | 支持删除单条消息、历史消息图片点击放大、图片懒加载（lite 接口不传 base64）；复制消息只提取正文纯文本，剔除复制按钮、反馈条、元信息、附件徽章、展开面板和 KaTeX MathML 副本 |
 | 系统守护与自愈 | Guardian 守护进程：boot 自愈、健康巡检、崩溃自动重启；主进程 + 守护进程双 systemd unit 管理 |
 | 工具卡片 | 步骤卡片带绿色左边框、工具名 + 耗时 + 状态圆点、参数/结果分栏展示，支持折叠 |
 | 多页签 | 单界面同时打开多个会话页签；页签状态持久化到 localStorage，刷新浏览器自动还原；正在请求的页签标题带扫光 loading 效果 |
+| 主视图导航 | 左侧图标栏切换聊天、工作区、会话中心与 Agent 管理；新建会话可在会话中心或项目菜单触发 |
 | 定时任务 | 侧边栏「定时任务」面板，按项目管理 cron 任务，支持表达式解析、创建/编辑/删除、手动立即执行、自动打开执行轨迹会话 |
 | 征询用户 | `ask_user` 工具在决策边界主动弹出选项让用户拍板，阻塞等待用户答复后再继续；多页签不串台（弹窗绑定当前会话） |
 | SSE 持久化 | 流式消息实时落盘，刷新浏览器/关闭重开后可从文件恢复已生成的轨迹，不丢失上下文 |
 | 自进化记忆 | 借鉴 EverOS：Agent 完成任务 → reflect 提炼 technique → 累积 Case → 达阈值蒸馏候选 SKILL → 半自动审批生效 |
 | 插件系统 | 插件加载器 + 事件钩子 + 设置页管理，支持自定义 SSE 事件推送和前端注入；参数变更自动热重载 |
 | Jev 决策 | 通用 LLM 决策库：表单字段自动填充、shell 风险门控、验证码置信度交叉校验、判别式上下文压缩 |
-| 右侧工作台 | 右上角一键展开的文件/更改/终端/浏览器四合一面板，宽度可拖拽、可最大化，状态存 localStorage |
+| 右侧工作台 | 右上角一键展开的文件/更改/终端/浏览器四合一面板，宽度可拖拽、可最大化；文件树支持显隐切换和图片预览，查看 diff 自动收起，状态存 localStorage |
 | 交互式终端 | 基于真 PTY 的 `/ws/terminal`，xterm.js 前端，vim/top 可用，cwd 跟随当前项目，并发上限 8 |
 | 实时干预队列 | 执行中输入进入队列，可 ↑ 立即干预或 × 移除；授权后重试被拦步骤，无 active run 时明确返回而非静默入桶 |
+| 同会话并发护栏 | 同一会话已有 run 时，新消息转入 turn 队列，当前任务结束后自动续跑，避免并发请求交错历史与工具状态 |
 | Todo 收尾守卫 | `enable_todo_guard` 默认开启，模型准备结束但 todo 未完成时注入提醒再走一轮，最终如实追加未完成项 |
 | 工具状态分类 | `tool_result.py` 的 `classify()` 按开头显式前缀分 ok/empty/error/timeout 四类，SSE 与历史回放都带 status/error |
 | 图片压缩与视觉识别 | 大图压缩后送模型，checkpoint 按模型视觉能力剥离图片，纯文本模型 400 自动重试，OCR 统一走视觉模型 |
 | 文档附件 | 支持 PDF / Word / Excel（20MB）与图片（8MB）附件，落盘到工作区，由文件工具/视觉模型处理 |
 | 异步任务跟进 | `run_shell` 长任务自动转后台，配合 `get_async_task` / `wait_async_task` / `cancel_async_task` / `list_async_tasks` 跟进（自适应轮询，进程级内存态） |
-| WorkBuddy 网关 | 内置 OpenAI 兼容 shim，把 Agent 接到 WorkBuddy CN 网关；设置页一键同步 Token 并做端到端健康检查，同时提供 Anthropic 兼容入口供 Claude Code 接入 |
-| Claude Agent | 会话可绑定 Claude（CLI `stream-json` 驱动），仅支持流式 `/run/stream`：思考/工具调用/图片附件实时透出，工具轨迹随回复落库，刷新后可回放 |
+| WorkBuddy 网关 | 内置 OpenAI 兼容 shim，把 Agent 接到 WorkBuddy CN 网关，并提供 Codex Responses 协议桥；设置页一键同步 Token 并做端到端健康检查，macOS 下优先由 launchd 托管，同时提供 Anthropic 兼容入口供 Claude Code 接入 |
+| CLI Agents | Agent 管理页检测 Claude / Codex / Hermes 版本，Claude 与 Codex 支持 npm 一键安装或更新；聊天区可为当前会话绑定 Claude 或 Codex（仅流式 `/run/stream`），思考、命令执行、图片附件与工具轨迹实时透出并随回复落库，刷新后可回放 |
+| 交付保障 | 设置页支持单轮输出上限（LangChain / Claude 共用）、主模型思考档位（LangChain / Codex 共用）及 Claude 思考预算 / 努力档位；内置 Agent 另有空闲超时重试、硬超时与早停续跑守卫。启动时后台检查应用更新，Agent 管理页提示 CLI 更新 |
 
 ---
 
@@ -211,6 +215,14 @@ python generate_login_url.py --host 127.0.0.1 --port 8899 --expires 300 --user a
 | 请求重试次数 | 模型连接错误重试次数，默认 `3` |
 | 请求超时 | 模型读取超时，默认 `120` 秒（下限 60 秒） |
 | 上下文窗口 | 当前模型最大上下文长度；留空时按模型名内置估算 |
+| 压缩触发阈值 | 全局上下文压缩触发比例（占窗口），`0` = 自动；合法区间 `(0, 0.95]`，per-model 策略优先 |
+| 单轮输出上限 | 每次 LLM 回复的 token 硬上限，默认 `8192`；`0` 不下发，LangChain 与 Claude 通道共用 |
+| 思考档位 | 主模型 `reasoning.effort`，可选 `none/minimal/low/medium/high/xhigh/max`；留空跟随模型，Codex 透传为 `--effort` |
+| 模型空闲超时 | 单轮 LLM 连续无有效进展多少秒后触发重试，默认 `60` |
+| 模型空闲重试次数 | 空闲超时后最多重试次数，默认 `3`；`0` 不重试 |
+| 单轮硬超时 | 单次 LLM 调用累计超过该秒数强制终止（即使仍有进展或重试），默认 `600` |
+| Claude 思考预算 | 仅 Claude CLI 会话：限制思考 token 预算；`0` 不注入（跟随 CLI 自适应思考） |
+| Claude 努力档位 | 仅 Claude CLI 会话：`low/medium/high/xhigh/max`；留空跟随 CLI 默认 |
 
 配置保存到：
 
@@ -236,7 +248,12 @@ python generate_login_url.py --host 127.0.0.1 --port 8899 --expires 300 --user a
 | `AGENT_RECURSION_LIMIT` | 最大推理步数 | `60` | 可选 |
 | `AGENT_API_MAX_RETRIES` | 模型连接错误重试次数 | `3` | 可选 |
 | `AGENT_API_TIMEOUT_SECONDS` | 模型请求超时秒数 | `120` | 可选 |
+| `AGENT_LLM_IDLE_TIMEOUT_SECONDS` | 单轮 LLM 无有效进展超时秒数 | `60` | 可选 |
+| `AGENT_LLM_IDLE_MAX_RETRIES` | 空闲超时后最大重试次数 | `3` | 可选 |
+| `AGENT_LLM_HARD_TIMEOUT_SECONDS` | 单次 LLM 调用硬超时秒数 | `600` | 可选 |
 | `AGENT_CONTEXT_WINDOW_TOKENS` | 手动指定模型上下文窗口 | 自动识别 | 可选 |
+| `AGENT_LLM_MAX_OUTPUT_TOKENS` | 单轮模型输出 token 上限，`0` 不下发 | `8192` | 可选 |
+| `AGENT_REASONING_EFFORT` | 主模型思考档位，非法值回落为空 | 空 | 可选 |
 | `AGENT_API_HOST_IPS` | 自定义模型网关 DNS 兜底 IP 列表 | 空 | 可选 — 仅网络排障时使用 |
 | `DESKTOP_AGENT_AUTH_COOKIE_SECURE` | Cookie 是否仅 HTTPS 发送 | `0` | 可选 — 公网 HTTPS 部署建议设为 `1` |
 | `AGENT_IMAGE_COMPRESS` | 图片压缩开关（0 关闭） | `1` | 可选 |
@@ -246,6 +263,8 @@ python generate_login_url.py --host 127.0.0.1 --port 8899 --expires 300 --user a
 | `AGENT_COMPACTION_RATIO` | 全局上下文压缩触发阈值比例（`0` = 自动，合法区间 `(0, 0.95]`；per-model 策略优先） | `0` | 可选 |
 
 `AGENT_API_HOST_IPS` 只用于 DNS/网络排障，服务不会内置任何厂商 IP。多个 IP 用英文逗号分隔。
+
+服务启动时会自动补全 `NO_PROXY` / `no_proxy`（`127.0.0.1`、`localhost`、`::1`、`.cn`、`deepseek.com`、`volces.com`、`opencode.ai`）并保留已有配置，避免关代理后本机与国内模型端点连接失败。
 
 `MOSS_RLIMIT*`、`MOSS_PERSISTABLE_BROWSER`、`MOSS_BROWSER_PROFILE_DIR`、`OBSCURA_CDP_URL` 见对应能力章节；唯一配置文件是 `~/.desktop_agent/config.json`（项目没有 `config.yaml`），`enable_todo_guard` 未接入配置文件与环境变量，只能在代码中调整。
 
@@ -275,9 +294,11 @@ MiMo 系列模型有特殊处理：当本轮包含图片，且当前模型名包
 - 直接粘贴图片
 - 上传文档附件（PDF / Word / Excel）与图片
 - 执行中输入的文字进入干预队列，可点 ↑ 立即干预或 × 移除
+- 同一会话已有任务执行时，新消息自动进入 turn 队列，当前任务结束后继续处理
 - 设置入口在右上角用户菜单（不再是顶部 ⚙️ 按钮）
 - 右上角开关可展开/收起右侧工作台
 - 执行中点击“停止”终止当前任务
+- 底部发送区可为当前会话选择 Desktop Agent / Claude / Codex；模型选择器相互独立。左侧 Agent 管理页可检测并安装 / 更新 Claude、Codex；Claude 使用“Claude 思考预算 / 努力档位”，Codex 使用主模型“思考档位”（`--effort`）并依赖本机 WorkBuddy shim
 
 示例问题：
 
@@ -491,7 +512,7 @@ MOSS_BROWSER_PROFILE_DIR=/path/to/profile       # 可选用指定 profile 目录
 如需编辑工作区外的文件，前端工具卡片会显示 **「授权写入」** 按钮：
 
 1. 点击后授权该文件路径（同时自动授权其父目录）
-2. 授权仅当前进程有效，重启后需要重新授权
+2. 授权按用户持久化到 `~/.desktop_agent/users/{user_id}/permissions.json`，重启后仍生效；高危命令的确认执行授权也写入同一文件
 3. 也可通过设置会话工作目录来扩大允许范围
 
 ### 会话工作目录
@@ -512,7 +533,9 @@ MOSS_BROWSER_PROFILE_DIR=/path/to/profile       # 可选用指定 profile 目录
 
 ## 右侧工作台
 
-右上角 `#workbench-toggle` 按钮可一键展开/收起右侧工作台。面板宽度可拖拽、可最大化，展开时聊天区自动让位。面板状态（开关、宽度、当前 tab 等）持久化在 `localStorage` 的 `moss.workbench.v1`，结构为 `{open, width, tab, treeWidth, maximized}`，默认 `width=720` / `treeWidth=240`。
+右上角 `#workbench-toggle` 按钮可一键展开/收起右侧工作台。面板宽度可拖拽、可最大化，展开时聊天区自动让位。面板状态（开关、宽度、当前 tab 等）持久化在 `localStorage` 的 `moss.workbench.v1`，结构为 `{open, width, tab, treeWidth, maximized, treeVisible}`，默认 `width=720` / `treeWidth=300` / `treeVisible=true`。旧状态缺失 `treeVisible` 时自动按可见处理，旧默认 `treeWidth=240` 会迁移到 `300`。
+
+文件树支持显隐切换，默认可见；查看 diff 时自动收起，用户可随时展开。文件 tab 的图片预览复用同一套多文件标签体系。
 
 工作台内置 4 个 tab：
 
@@ -611,6 +634,12 @@ LLM 会直接看到项目结构，可以据此分析代码、给出建议或执�
 
 除 ZIP 外，输入框还支持 PDF / Word / Excel 文档附件（`.pdf` / `.doc` / `.docx` / `.xls` / `.xlsx`，上限 20MB）与图片附件（8MB），上传后落盘到 `~/agent_workspace/.agent_uploads/`。后端只保存文件、不解析内容，交由文件工具或视觉模型按需处理（见 `agent_core/services/workspace.py`）。
 
+## 文件读取与内容搜索
+
+`read_file` 按扩展名自动分派：文本按 `start_line` / `max_lines` 分段（上限 5000 行），超长内容保留头尾并把完整原文转存 `.agent_overflow/`；PDF / DOCX 按页抽取文本，XLSX 读取各 sheet，iPython Notebook 转纯文本并支持分段，JSON 自动美化，图片在视觉模型可用时直接附带给模型。DOC 与 XLS 旧版二进制格式需要先转换。
+
+`search_files` 内容搜索优先使用 ripgrep，回退 GNU/BSD grep；支持 `content` / `files` / `count` 输出、上下文行、正则、跨行匹配、glob 过滤、分页，以及按文件名 glob 搜索和修改时间排序。
+
 ---
 
 
@@ -618,7 +647,7 @@ LLM 会直接看到项目结构，可以据此分析代码、给出建议或执�
 
 ## 长上下文处理
 
-系统会估算 LangGraph checkpoint 中的消息长度，并根据模型最大上下文窗口的 80% 作为压缩阈值。
+系统会估算 LangGraph checkpoint 中的消息长度，并按模型最大上下文窗口的配置比例触发压缩：默认 `40%`（设置页或 `AGENT_COMPACTION_RATIO` 可调），`qwen-long`、`mimo-v2.5-pro`、`gpt-4.1`、`agnes` 等大窗口模型优先使用 `85%` 策略；消息数超过 50 条时也会强制压缩。
 
 内置识别示例：
 
@@ -974,9 +1003,9 @@ http://localhost:8899/wechat/qrcode
 
 ## WorkBuddy 网关
 
-内置一个**无第三方依赖（仅标准库）**的 WorkBuddy OpenAI 兼容 shim 网关（`agent_core/workbuddy_gateway.py`），把 Moss Agent 接到 WorkBuddy CN 网关：
+内置一个**无第三方依赖（仅标准库）**的 WorkBuddy OpenAI 兼容 shim 网关（`agent_core/workbuddy_gateway.py`），把 Moss Agent 接到 WorkBuddy CN 网关，并通过 `/v1/responses` 协议桥支持 Codex CLI：
 
-- 凭据读取 `~/.workbuddy-tokens/workbuddy-cn-tokens.json` 的 `accounts[0].accessToken`（每请求现读，WorkBuddy 桌面端刷新后可自动生效）
+- 凭据优先读取 dsh 插件持续刷新的 `~/.dsh/workbuddy-vault/cn/*.json`，回退 `~/workbuddy-tokens/workbuddy-cn-tokens.json` / `~/.workbuddy-tokens/workbuddy-cn-tokens.json`；候选文件按 JWT `exp` 取最大值，`WB_TOKEN_FILE` 可显式覆盖
 - 设备指纹来自 `~/.dsh/.workbuddy-device.json` 的 salt，与 WorkBuddy 桌面端共享同一台机器标识
 - 上游强制 `stream=true`，shim 逐块原样透传标准 OpenAI SSE（`chat.completion.chunk`），保证打字机体验
 - 同时提供 **Anthropic 兼容**入口（`agent_core/anthropic_compat.py`），可供 Claude Code 等客户端接入
@@ -988,7 +1017,7 @@ http://localhost:8899/wechat/qrcode
 nohup .venv/bin/python agent_core/workbuddy_gateway.py 15721 \
   >> ~/.desktop_agent/logs/workbuddy-shim.log 2>&1 &
 
-# 或用项目根的 start-shim.sh（systemd 环境下会自动走 systemctl 重启 workbuddy-gateway.service）
+# 或用项目根的 start-shim.sh（systemd 环境下会自动走 systemctl 重启 workbuddy-gateway.service；macOS 由 launchd 托管时优先走 launchctl）
 ./start-shim.sh
 ```
 
@@ -997,7 +1026,7 @@ nohup .venv/bin/python agent_core/workbuddy_gateway.py 15721 \
 | 变量 | 说明 | 默认 |
 |------|------|------|
 | `WB_SHIM_PORT` | shim 监听端口 | `15721` |
-| `WB_TOKEN_FILE` | 明文 token 文件路径 | `~/.workbuddy-tokens/workbuddy-cn-tokens.json` |
+| `WB_TOKEN_FILE` | 显式指定凭据文件；不设时从 vault / 快照中按 JWT `exp` 择优 | 自动选择 |
 | `WB_DEFAULT_MODEL` | 不在上游白名单内的模型名统一映射到此模型 | `hy4flash-free` |
 
 ### 设置页「同步 WorkBuddy Token」
@@ -1005,11 +1034,13 @@ nohup .venv/bin/python agent_core/workbuddy_gateway.py 15721 \
 `POST /settings/workbuddy/sync-token`（管理员）一键完成：
 
 1. 解析 token JWT 的 `exp`，判断是否缺失/过期/即将过期，返回剩余天数
-2. 确保 shim 存活——未运行则拉起；本机由 systemd 托管时走 `systemctl restart workbuddy-gateway.service`，避免与 `Restart=always` 打架
+2. 确保 shim 存活——未运行则拉起；本机由 systemd 托管时走 `systemctl restart workbuddy-gateway.service`，macOS 由 launchd 托管时走 `launchctl kickstart -k`。两类托管方式都避免与 KeepAlive 抢端口
 3. 重启后轮询 `/health`（最多 8s）等待真正就绪，避免「刚重启就查」误报未启动
 4. 打一次真实 `/v1/chat/completions` 请求做端到端健康检查，返回结构化结果
 
 > **注意**：「同步」只做 **校验 + 拉起 shim + 健康检查**，不逆向解密 WorkBuddy 桌面端的加密 auth 文件。token 过期时的正确恢复路径是：**先在 WorkBuddy 桌面端重新登录（会重新生成明文副本），再点同步**。
+
+Codex CLI 通过 shim 的 `/v1/responses` 桥使用当前 provider / model（非 WorkBuddy Provider 走 `/p/<provider>` 前缀转发到其配置的上游）；配置中的思考档位会透传为 Codex `--effort`。使用 Codex 前需确保 shim 已启动。
 
 ---
 
@@ -1416,6 +1447,13 @@ desktop-agent/
 │   ├── agent_chat.py           # 模型调用/反思
 │   ├── agent_helpers.py        # 上下文压缩/todo 守卫
 │   ├── tool_result.py          # 工具结果状态分类
+│   ├── claude_agent.py         # Claude CLI stream-json 通道
+│   ├── codex_agent.py          # Codex CLI exec --json 通道
+│   ├── codex_responses.py      # Responses → chat.completions 协议桥
+│   ├── anthropic_compat.py     # Anthropic ↔ OpenAI 协议兼容
+│   ├── workbuddy_gateway.py    # WorkBuddy OpenAI / Anthropic / Responses shim
+│   ├── workbuddy_cred.py       # WorkBuddy 凭据候选与按 exp 择优
+│   ├── updater.py              # 应用更新检查与安装
 │   ├── config.py               # Provider、模型、环境变量和配置持久化
 │   ├── context_manager.py      # 上下文估算、阈值和压缩
 │   ├── subagents.py            # coder/reviewer/debugger/searcher 子代理 + 并行支持
@@ -1443,6 +1481,8 @@ desktop-agent/
 │   │       ├── projects.py     # 项目相关路由
 │   │       ├── terminal.py     # 终端 WebSocket 路由
 │   │       ├── update.py       # 更新相关路由
+│   │       ├── agents.py       # Agent 状态检测与 CLI 安装 / 更新
+│   │       ├── workbuddy_sync.py # WorkBuddy Token 校验与健康检查
 │   │       └── monitoring.py   # 用量统计与健康检查
 │   ├── services/
 │   │   ├── workspace.py        # 工作区与 ZIP 解压工具
@@ -1526,7 +1566,8 @@ desktop-agent/
 
 ## 安全边界
 
-- 工具默认限制在当前用户工作区内，编辑工作区外文件需显式授权（点击「授权写入」按钮或设置会话工作目录）。
+- 工具默认限制在当前用户工作区内；编辑工作区外文件需显式授权，授权按用户持久化到 `permissions.json`（重启后仍生效），也可通过设置会话工作目录扩大允许范围。
+- Claude CLI 会话使用结构化权限（`dontAsk` + allow/deny），不再全局跳过权限检查；删除、磁盘/关机、权限变更、强推、重置等破坏性操作默认拒绝。
 - 文件下载和预览只能访问当前用户工作区内的文件。
 - Git 高风险命令默认不开放。
 - Shell 命令禁止提权、格式化磁盘、fork bomb 等危险操作。
@@ -1554,14 +1595,15 @@ http://127.0.0.1:8899/docs
 | `/auth/login` | POST | 登录 |
 | `/auth/logout` | POST | 退出 |
 | `/auth/token-login` | GET | 短期 Token 登录 |
-| `/run` | POST | 非流式执行（仅内置 desktop-agent；claude 会话只走 `/run/stream`） |
-| `/run/stream` | POST | SSE 流式执行（desktop-agent 与 claude 会话统一入口） |
+| `/run` | POST | 非流式执行（仅内置 desktop-agent；Claude / Codex 会话只走 `/run/stream`） |
+| `/run/stream` | POST | SSE 流式执行（desktop-agent 与 Claude / Codex CLI 会话统一入口） |
 | `/sessions` | GET/POST | 列出或创建会话 |
 | `/sessions/{id}` | GET/DELETE | 获取或删除会话 |
 | `/sessions/{id}/rename` | PUT | 重命名会话 |
 | `/sessions/{id}/workspace` | GET/PUT | 获取或设置会话工作目录 |
 | `/permissions/grant-path` | POST | 授权工作区外路径写入 |
 | `/permissions/granted-paths` | GET | 查看已授权的路径列表 |
+| `/permissions/grant-command` | POST | 授权当前用户执行已确认的高危命令 |
 | `/skills` | GET | 列出 Skills |
 | `/skills/reload` | POST | 热加载 Skills |
 | `/subagents` | GET | 列出子代理类型 |
@@ -1591,6 +1633,11 @@ http://127.0.0.1:8899/docs
 | `/wechat/sessions` | GET | 微信会话列表 |
 | `/wechat/sessions/{id}` | GET | 微信会话消息 |
 | `/settings/workbuddy/sync-token` | POST | 校验并同步 WorkBuddy Token，拉起/重启 shim 并做端到端健康检查（管理员） |
+| `/agents/status` | GET | 检测内置 Agent 与 Claude / Codex / Hermes CLI 版本 |
+| `/agents/install` | POST | 通过 npm 安装 Claude / Codex CLI |
+| `/agents/update` | POST | 通过 npm 更新 Claude / Codex CLI |
+| `/update/check` / `/update/status` | GET | 检查或读取应用更新状态 |
+| `/update/install` | POST | 下载并安装应用更新 |
 | `/plugins` | GET | 列出已加载插件 |
 | `/plugin-state/{plugin_id}` | GET | 读取插件的持久化设置 |
 | `/plugin-state/{plugin_id}` | POST | 保存插件的持久化设置 |
@@ -1619,7 +1666,7 @@ http://127.0.0.1:8899/docs
 | `/files/stash-list` | GET | 列出 stash |
 | `/files/stash-pop` | POST | 恢复 stash |
 | `/files/unpushed-count` | GET | 未推送提交数量 |
-| `/files/commits` | GET | 提交历史 |
+| `/files/commits` | GET | 提交历史，含 `unpushed_count` 与落后远端的 `behind_count` |
 | `/files/commit-diff` | GET | 某次提交的 diff |
 | `/files/commit-files` | GET | 某次提交涉及的文件 |
 | `/files/track` | POST | 跟踪文件 |

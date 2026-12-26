@@ -95,7 +95,36 @@ def main():
     assert comp["response"]["usage"]["input_tokens"] == 5
     assert comp["response"]["usage"]["output_tokens"] == 7
 
-    print("ALL PASS (7/7)")
+    # 8. 并行 function_call 合并为一条 assistant + 对应 tool（2026-12-26 DeepSeek 400 回归）
+    par = cr.to_chat({"model": "m1", "input": [
+        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "go"}]},
+        {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "我先核对"}]},
+        {"type": "function_call", "call_id": "c0", "name": "exec_command", "arguments": "{}"},
+        {"type": "function_call", "call_id": "c1", "name": "exec_command", "arguments": "{}"},
+        {"type": "function_call", "call_id": "c2", "name": "exec_command", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "c0", "output": "o0"},
+        {"type": "function_call_output", "call_id": "c1", "output": "o1"},
+        {"type": "function_call_output", "call_id": "c2", "output": "o2"},
+    ]})["messages"]
+    assert [m["role"] for m in par] == ["user", "assistant", "tool", "tool", "tool"], par
+    assert par[1]["content"] == "我先核对"
+    assert [t["id"] for t in par[1]["tool_calls"]] == ["c0", "c1", "c2"]
+    assert [m["tool_call_id"] for m in par[2:]] == ["c0", "c1", "c2"]
+
+    # 9. 缺结果的 tool_call 与孤儿 tool 消息被丢弃，不留半截配对
+    bad = cr.to_chat({"model": "m1", "input": [
+        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "x"}]},
+        {"type": "function_call", "call_id": "a", "name": "f", "arguments": "{}"},
+        {"type": "function_call", "call_id": "b", "name": "f", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "a", "output": "ok"},
+        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "next"}]},
+        {"type": "function_call_output", "call_id": "a", "output": "orphan"},
+    ]})["messages"]
+    assert [m["role"] for m in bad] == ["user", "assistant", "tool", "user"], bad
+    assert [t["id"] for t in bad[1]["tool_calls"]] == ["a"]
+    assert bad[2]["tool_call_id"] == "a"
+
+    print("ALL PASS (9/9)")
 
 
 if __name__ == "__main__":
