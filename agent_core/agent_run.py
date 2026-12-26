@@ -107,7 +107,7 @@ _COMPACTION_ENHANCE_TIMEOUT = 60.0
 
 class AgentRunMixin:
     async def _llm_enhance_summary(self, rules_summary: str, model_override: str = "",
-                                   provider_override: str = "") -> str:
+                                   provider_override: str = "", reasoning_effort: str = "") -> str:
         """用 LLM 把规则摘要改写为结构化 checkpoint（复用用户本次所选模型）。
 
         成功返回增强后的文本；任何失败（异常 / 空输出 / 构建失败）返回空串，
@@ -118,7 +118,7 @@ class AgentRunMixin:
             return ""
         started_at = time.time()
         try:
-            llm = self._build_llm(model_override, provider_override)
+            llm = self._build_llm(model_override, provider_override, reasoning_effort)
             # wait_for 取消的是整个 ainvoke（含 SDK 内部的串行重试），所以这是真正的墙钟上限
             resp = await asyncio.wait_for(
                 llm.ainvoke([HumanMessage(content=_COMPACTION_LLM_TEMPLATE.format(summary=text))]),
@@ -138,7 +138,8 @@ class AgentRunMixin:
             )
             return ""
 
-    async def _maybe_llm_enhance(self, compacted, report, model_override, provider_override):
+    async def _maybe_llm_enhance(self, compacted, report, model_override, provider_override,
+                                 reasoning_effort: str = ""):
         """若压缩产出了规则摘要且可用，则用 LLM 改写成结构化 checkpoint。
 
         增强成功：把 compacted 中那条摘要 AIMessage 换成 LLM 输出，并同步 report.summary。
@@ -148,7 +149,7 @@ class AgentRunMixin:
         if report is None or not getattr(report, "summary", ""):
             return compacted, report
         enhanced = await self._llm_enhance_summary(
-            report.summary, model_override, provider_override,
+            report.summary, model_override, provider_override, reasoning_effort,
         )
         if not enhanced:
             return compacted, report
@@ -170,7 +171,7 @@ class AgentRunMixin:
         return out, report
 
     async def _force_compact_checkpoint(self, run_config: dict, model_override: str = "",
-                                        provider_override: str = "") -> bool:
+                                        provider_override: str = "", reasoning_effort: str = "") -> bool:
         """上下文溢出时的强制压缩：无论是否达到常规阈值都压缩一次 checkpoint。
 
         供 _inject_overflow_handler 用作 RetryableLLM 的 overflow handler。
@@ -202,7 +203,7 @@ class AgentRunMixin:
             return False
         # LLM 摘要增强（可选，复用本次模型；失败回退规则摘要）
         compacted, report = await self._maybe_llm_enhance(
-            compacted, report, model_override, provider_override,
+            compacted, report, model_override, provider_override, reasoning_effort,
         )
         await graph.aupdate_state(run_config, {"messages": checkpoint_replacement(compacted)})
         logger.info(
@@ -213,16 +214,17 @@ class AgentRunMixin:
         return True
 
     def _bind_overflow_handler(self, run_config: dict, model_override: str,
-                               provider_override: str) -> None:
+                               provider_override: str, reasoning_effort: str = "") -> None:
         """把「overflow → 强制压缩 checkpoint」的 async 回调注入当前请求上下文。"""
         async def _handler() -> bool:
             return await self._force_compact_checkpoint(
-                run_config, model_override, provider_override,
+                run_config, model_override, provider_override, reasoning_effort,
             )
         set_overflow_compact_handler(_handler)
 
     async def _compact_checkpoint_if_needed(self, run_config: dict, trigger: str = "auto", reason: str = "",
-                                            model_override: str = "", provider_override: str = "") -> Optional[dict]:
+                                            model_override: str = "", provider_override: str = "",
+                                            reasoning_effort: str = "") -> Optional[dict]:
         """LLM 调用前按需压缩 checkpoint。
 
         返回本次压缩的报告 dict（`context_compacted` SSE 事件载荷）；
@@ -264,7 +266,7 @@ class AgentRunMixin:
             return None
         # LLM 摘要增强：把规则摘要改写成结构化 checkpoint（复用用户本次所选模型；失败回退）
         compacted, report = await self._maybe_llm_enhance(
-            compacted, report, model_override, provider_override,
+            compacted, report, model_override, provider_override, reasoning_effort,
         )
         await graph.aupdate_state(run_config, {"messages": checkpoint_replacement(compacted)})
         after = estimate_messages_tokens(compacted)
@@ -282,7 +284,8 @@ class AgentRunMixin:
         return report.to_dict()
 
     async def _compact_checkpoint_before_tool(self, run_config: dict, trigger: str = "before_tool", reason: str = "",
-                                              model_override: str = "", provider_override: str = "") -> Optional[dict]:
+                                              model_override: str = "", provider_override: str = "",
+                                              reasoning_effort: str = "") -> Optional[dict]:
         """工具执行前按需压缩（用户需求：工具链中达到阈值即压缩，不等下次 LLM 调用）。
 
         与 `_compact_checkpoint_if_needed`（LLM 调用前压缩）的区别：
@@ -330,7 +333,7 @@ class AgentRunMixin:
             return None
         # LLM 摘要增强：把规则摘要改写成结构化 checkpoint（复用用户本次所选模型；失败回退）
         compacted, report = await self._maybe_llm_enhance(
-            compacted, report, model_override, provider_override,
+            compacted, report, model_override, provider_override, reasoning_effort,
         )
         await graph.aupdate_state(run_config, {"messages": checkpoint_replacement([*compacted, *tail])})
         after = estimate_messages_tokens(compacted)
@@ -429,20 +432,23 @@ class AgentRunMixin:
         self._graphs.clear()
 
 
-    def _get_graph(self, model_override: str = "", provider_override: str = "", scene: str = ""):
+    def _get_graph(self, model_override: str = "", provider_override: str = "", scene: str = "",
+                   reasoning_effort: str = ""):
         """获取当前用户+场景对应的编译图（缓存按 (user_id, scene) 分键）。
 
         system prompt 与 inbox pre_hook 闭包都固化了 user_id，缓存跨用户复用会
         把 A 用户的经验注入给 B 用户、并让实时干预静默失效（见 agent_init 注释）。
-        - model_override / provider_override 给定时总是重新编译（按请求切换模型/provider），不缓存。
+        - model_override / provider_override / reasoning_effort 给定时总是重新编译（按请求覆盖），不缓存。
         - 否则按 (当前 user_id, scene) 取缓存；set_tools/set_workspace 时全量失效。
         - P0-1：缓存键不再带日期/记忆版本号。日期与学习经验已从 system prompt
           移到 prompt callable 按次注入（见 agent_init._make_volatile_prompt），
           图保持字节稳定——记忆写入、跨天都不再重建图，provider prefix cache
           不失效；新经验在下一次 LLM 调用即生效，比旧的「重建图」更快。
         """
-        if model_override or provider_override:
-            return self._create_graph(model_override, provider_override, scene=scene)
+        if model_override or provider_override or reasoning_effort:
+            return self._create_graph(
+                model_override, provider_override, scene=scene, reasoning_effort=reasoning_effort
+            )
         key = (self._user_id, scene)
         # 顺手清掉同用户/场景的旧键残留（P0-1 前的四元组键），避免缓存 dict 无限增长；
         # 每次调用都扫（而非仅 miss 时），进程热升级后旧键才会被真正清掉
@@ -465,19 +471,23 @@ class AgentRunMixin:
         model_override: str = "",
         thread_id: str = "",
         provider_override: str = "",
+        reasoning_effort: str = "",
     ) -> tuple[str, list[dict]]:
         """处理用户消息，返回 (最终回复, 中间步骤列表)
 
         参数:
           thread_id: 当前会话 ID，取代全局 self._thread_id（支持并发）
           provider_override: 可选的 provider id，覆盖本次请求使用的模型后端（不改动全局 active_provider）
+          reasoning_effort: 可选的思考档位，覆盖本次请求的全局 reasoning_effort
         """
         tid = thread_id or self._thread_id
         config = self._run_config(tid)
         # 场景检测提前：命中场景时取「按白名单过滤工具」的场景图（见 _get_graph）
         scene = _detect_scene(message, history)
         # 取可用 graph：model_override / provider_override 时重建，缺失时惰性重建（见 _get_graph）
-        graph = self._get_graph(model_override, provider_override, scene=scene)
+        graph = self._get_graph(
+            model_override, provider_override, scene=scene, reasoning_effort=reasoning_effort
+        )
         # 为本请求建立独立的 LLM 重试通知队列（非流式调用也会走 RetryableLLM）
         _retry_notif_token = _retry_notifications_ctx.set([])
         # 限流等待窗口同样按请求隔离：可变容器跨 context 共享，RetryableLLM 写、is_busy 读
@@ -527,10 +537,13 @@ class AgentRunMixin:
 
         try:
             # 上下文溢出时自动压缩 checkpoint 并重试（RetryableLLM 内通过 ContextVar 取到该 handler）
-            self._bind_overflow_handler(config, model_override, provider_override)
+            self._bind_overflow_handler(config, model_override, provider_override, reasoning_effort)
             # 在 LLM 调用前按需压缩 checkpoint，记录压缩报告以便历史回放时展示
             compaction_step = None
-            _compact_report = await self._compact_checkpoint_if_needed(config, model_override=model_override, provider_override=provider_override)
+            _compact_report = await self._compact_checkpoint_if_needed(
+                config, model_override=model_override, provider_override=provider_override,
+                reasoning_effort=reasoning_effort,
+            )
             if _compact_report:
                 compaction_step = {"type": "context_compacted", **_compact_report}
             result = await graph.ainvoke(
@@ -729,19 +742,23 @@ class AgentRunMixin:
         model_override: str = "",
         thread_id: str = "",
         provider_override: str = "",
+        reasoning_effort: str = "",
     ) -> AsyncGenerator[str, None]:
         """流式处理用户消息，yield SSE 格式事件
 
         参数:
           thread_id: 当前会话 ID，取代全局 self._thread_id（支持并发）
           provider_override: 可选的 provider id，覆盖本次请求使用的模型后端（不改动全局 active_provider）
+          reasoning_effort: 可选的思考档位，覆盖本次请求的全局 reasoning_effort
         """
         tid = thread_id or self._thread_id
         run_config = self._run_config(tid)
         # 场景检测提前：命中场景时取「按白名单过滤工具」的场景图（与 run() 保持一致）
         scene = _detect_scene(message, history)
         # 取可用 graph：model_override / provider_override 时重建，缺失时惰性重建（见 _get_graph）
-        graph = self._get_graph(model_override, provider_override, scene=scene)
+        graph = self._get_graph(
+            model_override, provider_override, scene=scene, reasoning_effort=reasoning_effort
+        )
         # 为本请求建立独立的 LLM 重试通知队列（并发安全：每个会话各自隔离）
         _retry_notif_list: list = []
         _retry_notif_token = _retry_notifications_ctx.set(_retry_notif_list)
@@ -870,8 +887,11 @@ class AgentRunMixin:
                 self.config.api_timeout_seconds,
                 len(message),
             )
-            self._bind_overflow_handler(run_config, model_override, provider_override)
-            _compact_report = await self._compact_checkpoint_if_needed(run_config, model_override=model_override, provider_override=provider_override)
+            self._bind_overflow_handler(run_config, model_override, provider_override, reasoning_effort)
+            _compact_report = await self._compact_checkpoint_if_needed(
+                run_config, model_override=model_override, provider_override=provider_override,
+                reasoning_effort=reasoning_effort,
+            )
             if _compact_report:
                 yield _sse({"type": "context_compacted", **_compact_report})
             # 方案A：OCR 降级动作以 synthetic 工具卡片先行发出。纯文本模型收到图片时，
@@ -1108,7 +1128,10 @@ class AgentRunMixin:
                         try:
                             # 压缩耗时不可预知且期间零图事件 → 标「忙」，避免被外层空闲看门狗误杀
                             with OpBusy():
-                                _report = await self._compact_checkpoint_if_needed(run_config, model_override=model_override, provider_override=provider_override)
+                                _report = await self._compact_checkpoint_if_needed(
+                                    run_config, model_override=model_override, provider_override=provider_override,
+                                    reasoning_effort=reasoning_effort,
+                                )
                             if _report:
                                 yield _sse({"type": "context_compacted", **_report})
                         except Exception as exc:
@@ -1242,7 +1265,10 @@ class AgentRunMixin:
                             _compacted_batches.add(_batch_key)
                             # 压缩耗时不可预知且期间零图事件 → 标「忙」，避免被外层空闲看门狗误杀
                             with OpBusy():
-                                _report = await self._compact_checkpoint_before_tool(run_config, model_override=model_override, provider_override=provider_override)
+                                _report = await self._compact_checkpoint_before_tool(
+                                    run_config, model_override=model_override, provider_override=provider_override,
+                                    reasoning_effort=reasoning_effort,
+                                )
                             if _report:
                                 yield _sse({"type": "context_compacted", **_report})
                     except Exception as exc:

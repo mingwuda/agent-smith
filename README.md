@@ -217,7 +217,7 @@ python generate_login_url.py --host 127.0.0.1 --port 8899 --expires 300 --user a
 | 上下文窗口 | 当前模型最大上下文长度；留空时按模型名内置估算 |
 | 压缩触发阈值 | 全局上下文压缩触发比例（占窗口），`0` = 自动；合法区间 `(0, 0.95]`，per-model 策略优先 |
 | 单轮输出上限 | 每次 LLM 回复的 token 硬上限，默认 `8192`；`0` 不下发，LangChain 与 Claude 通道共用 |
-| 思考档位 | 主模型 `reasoning.effort`，可选 `none/minimal/low/medium/high/xhigh/max`；留空跟随模型，Codex 透传为 `--effort` |
+| 思考档位 | 主模型 `reasoning.effort`，可选 `none/minimal/low/medium/high/xhigh/max`；留空跟随模型，Codex 透传为 `--effort`。发送区模型浮层也可按当前请求选择档位，无需重启 Agent |
 | 模型空闲超时 | 单轮 LLM 连续无有效进展多少秒后触发重试，默认 `60` |
 | 模型空闲重试次数 | 空闲超时后最多重试次数，默认 `3`；`0` 不重试 |
 | 单轮硬超时 | 单次 LLM 调用累计超过该秒数强制终止（即使仍有进展或重试），默认 `600` |
@@ -298,7 +298,7 @@ MiMo 系列模型有特殊处理：当本轮包含图片，且当前模型名包
 - 设置入口在右上角用户菜单（不再是顶部 ⚙️ 按钮）
 - 右上角开关可展开/收起右侧工作台
 - 执行中点击“停止”终止当前任务
-- 底部发送区可为当前会话选择 Desktop Agent / Claude / Codex；模型选择器相互独立。左侧 Agent 管理页可检测并安装 / 更新 Claude、Codex；Claude 使用“Claude 思考预算 / 努力档位”，Codex 使用主模型“思考档位”（`--effort`）并依赖本机 WorkBuddy shim
+- 底部发送区可为当前会话选择 Desktop Agent / Claude / Codex；模型与思考档位使用同一个可展开的浮动树形面板（不再使用原生下拉框），分别选择后随当前请求生效。左侧 Agent 管理页可检测并安装 / 更新 Claude、Codex；Claude 使用“Claude 思考预算 / 努力档位”，Codex 使用主模型“思考档位”（`--effort`）并依赖本机 WorkBuddy shim
 
 示例问题：
 
@@ -1671,7 +1671,7 @@ http://127.0.0.1:8899/docs
 | `/files/commit-files` | GET | 某次提交涉及的文件 |
 | `/files/track` | POST | 跟踪文件 |
 | `/files/untrack` | POST | 取消跟踪文件 |
-| `/files/generate-commit-message` | POST | 生成提交信息 |
+| `/files/generate-commit-message` | POST | 生成提交信息（使用当前用户选择的模型与思考档位，失败降级规则文案） |
 | `/files/commit` | POST | 提交改动 |
 | `/files/commit-and-push` | POST | 提交并推送 |
 | `/files/push` | POST | 推送到远程 |

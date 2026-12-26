@@ -92,3 +92,12 @@ def test_env_wiring_in_claude_env(tmp_path, monkeypatch):
     assert env["CLAUDE_CODE_EFFORT_LEVEL"] == "low"
     # 原有注入不受影响
     assert env["IS_SANDBOX"] == "1"
+
+
+def test_effort_override_wins_over_config(tmp_path, monkeypatch):
+    """发送区请求级档位覆盖 Claude 全局 effort；none/minimal 视为不注入。"""
+    _load_cfg(tmp_path, monkeypatch, 0, "low")
+    env = ca._env("", "http://127.0.0.1:1", "k", "m", effort_override="high")
+    assert env["CLAUDE_CODE_EFFORT_LEVEL"] == "high"
+    env = ca._env("", "http://127.0.0.1:1", "k", "m", effort_override="none")
+    assert "CLAUDE_CODE_EFFORT_LEVEL" not in env

@@ -20,7 +20,11 @@ for (const [needle, label] of must) {
 // 断言这些规则确实在媒体查询内部（不会泄漏到桌面端）
 const closeIdx = mq.indexOf('@media (min-width');
 const scoped = closeIdx === -1 ? mq : mq.slice(0, closeIdx);
-for (const needle of ['.toolbar-spacer { display:none', '#composer-agent-select, #composer-provider-select { flex:1 1 0']) {
+for (const needle of [
+  '.toolbar-spacer { display:none',
+  '#composer-agent-select, .composer-model-picker { flex:1 1 0',
+  '.composer-model-popover { right:-38px',
+]) {
   const ok = scoped.includes(needle);
   console.log((ok ? 'PASS' : 'FAIL') + '  规则限定在 ≤768px 内: ' + needle.slice(0, 30));
   if (!ok) fail++;

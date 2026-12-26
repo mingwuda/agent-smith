@@ -15,8 +15,14 @@ if (newSessionBtn) newSessionBtn.onclick = newSession;
 
 // ---------- Provider 工具函数 ----------
 
-// 底部发送区当前选中的 provider（仅本地状态，随消息作为参数传给后端，不切换全局 active_provider）
+// 底部发送区当前选中的 provider / 思考档位（仅本地状态，随消息传给后端，不切换全局设置）
 var composerProvider = '';
+var composerReasoningEffort = '';
+try {
+  composerProvider = localStorage.getItem('desktop_composer_provider') || '';
+  composerReasoningEffort = localStorage.getItem('desktop_composer_effort') || '';
+} catch (e) {}
+const COMPOSER_EFFORT_VALUES = ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
 function providerLabel(provider, id) {
   const name = provider.name || id;
@@ -68,17 +74,129 @@ function populateProviderSelect(data) {
   reviewSelect.value = data.review_provider_id || curVal || '';
 }
 
-// ── 底部发送区 Provider 选择器 ──
-// 模型选择已从头部的"已连接"下拉迁移到输入框底部工具栏。
+// ── 底部发送区模型 / 思考档位浮动面板 ──
+// 原生 select 已替换为可展开的浮动树形面板，模型和档位可在同一层内分别选择。
+
+function composerModelLabel(value) {
+  if (!value) return t('modelNotConfigured');
+  const slash = value.indexOf('/');
+  const pid = slash > 0 ? value.slice(0, slash) : value;
+  const model = slash > 0 ? value.slice(slash + 1) : '';
+  const provider = settingsData && settingsData.providers ? settingsData.providers[pid] : null;
+  if (!provider) return value;
+  return (provider.name || pid) + (model ? ' · ' + model : '');
+}
+
+function composerEffortEffective() {
+  return composerReasoningEffort || (settingsData && settingsData.reasoning_effort) || '';
+}
+
+function composerEffortOptionLabel(value) {
+  if (!value) {
+    const inherited = (settingsData && settingsData.reasoning_effort) || '';
+    return inherited
+      ? t('composerEffortDefaultWithValue', { effort: inherited })
+      : t('composerEffortDefault');
+  }
+  return t('composerEffortOption_' + value);
+}
+
+function appendComposerOption(list, opts) {
+  const label = document.createElement('label');
+  label.className = 'cmp-option' + (opts.checked ? ' checked' : '');
+  const radio = document.createElement('input');
+  radio.type = 'radio';
+  radio.name = opts.name;
+  radio.value = opts.value;
+  radio.checked = !!opts.checked;
+  const body = document.createElement('span');
+  body.className = 'cmp-option-body';
+  const title = document.createElement('span');
+  title.className = 'cmp-option-title';
+  title.textContent = opts.title;
+  body.appendChild(title);
+  if (opts.subtitle) {
+    const sub = document.createElement('span');
+    sub.className = 'cmp-option-sub';
+    sub.textContent = opts.subtitle;
+    body.appendChild(sub);
+  }
+  const check = document.createElement('span');
+  check.className = 'cmp-check';
+  check.setAttribute('aria-hidden', 'true');
+  check.textContent = '✓';
+  label.append(radio, body, check);
+  list.appendChild(label);
+}
+
+function renderComposerEffortList() {
+  const list = document.getElementById('composer-effort-list');
+  if (!list) return;
+  list.innerHTML = '';
+  COMPOSER_EFFORT_VALUES.forEach(function(value) {
+    appendComposerOption(list, {
+      name: 'composer-effort-option',
+      value: value,
+      title: composerEffortOptionLabel(value),
+      checked: value === composerReasoningEffort,
+    });
+  });
+}
+
+function updateComposerModelTrigger() {
+  const trigger = document.getElementById('composer-model-trigger');
+  const labelEl = document.getElementById('composer-model-trigger-label');
+  const effortEl = document.getElementById('composer-model-trigger-effort');
+  const modelCurrent = document.getElementById('cmp-model-current');
+  const effortCurrent = document.getElementById('cmp-effort-current');
+  const popover = document.getElementById('composer-model-popover');
+  if (!trigger || !labelEl) return;
+  const modelLabel = composerModelLabel(composerProvider);
+  const effectiveEffort = composerEffortEffective();
+  labelEl.textContent = modelLabel;
+  if (effortEl) {
+    effortEl.hidden = false;
+    effortEl.textContent = effectiveEffort
+      ? t('composerEffortBadge', { effort: effectiveEffort })
+      : t('composerEffortDefaultShort');
+    effortEl.classList.toggle('is-override', !!composerReasoningEffort);
+  }
+  if (modelCurrent) {
+    const slash = (composerProvider || '').indexOf('/');
+    modelCurrent.textContent = slash > 0 ? composerProvider.slice(slash + 1) : '';
+  }
+  if (effortCurrent) {
+    effortCurrent.textContent = effectiveEffort || t('composerEffortDefaultShort');
+  }
+  trigger.title = t('composerPickerTitle') + ' · ' + modelLabel +
+    (effectiveEffort ? ' · ' + t('composerEffortBadge', { effort: effectiveEffort }) : '');
+  if (popover) {
+    popover.setAttribute('aria-label', t('composerPickerTitle'));
+    const modelGroup = document.getElementById('composer-model-list');
+    const effortGroup = document.getElementById('composer-effort-list');
+    if (modelGroup) modelGroup.setAttribute('aria-label', t('composerModelSection'));
+    if (effortGroup) effortGroup.setAttribute('aria-label', t('composerEffortSection'));
+  }
+}
+
+function refreshComposerModelPicker() {
+  if (settingsData) refreshProviderSelects(settingsData);
+  else {
+    renderComposerEffortList();
+    updateComposerModelTrigger();
+  }
+}
 
 function refreshProviderSelects(data) {
   settingsData = data;
-  const select = document.getElementById('composer-provider-select');
-  if (!select) return;
-  select.innerHTML = '';
+  const modelList = document.getElementById('composer-model-list');
+  if (!modelList) return;
   const active = data.active_provider || '';
   const providers = data.providers || {};
   const entries = Object.entries(providers);
+  if (composerReasoningEffort && !COMPOSER_EFFORT_VALUES.includes(composerReasoningEffort)) {
+    composerReasoningEffort = '';
+  }
 
   // 首次加载跟随激活项；本函数会被重复调用（打开设置页、调整顺序后同步），
   // 此时必须保留用户当前选择，否则会把选择重置回 active_provider。
@@ -96,7 +214,7 @@ function refreshProviderSelects(data) {
   // 按 provider_order 排序（与设置页一致）
   const order = data.provider_order || [];
   filtered.sort((a, b) => {
-    const ia = order.indexOf(a[0]);  // a[0] = provider id
+    const ia = order.indexOf(a[0]);
     const ib = order.indexOf(b[0]);
     if (ia === -1 && ib === -1) return 0;
     if (ia === -1) return 1;
@@ -112,6 +230,7 @@ function refreshProviderSelects(data) {
     if (def) currentFull = currentFull + '/' + def;
   }
 
+  const groups = [];
   const seenValues = new Set();
   filtered.forEach(([id, provider]) => {
     const name = provider.name || id;
@@ -124,40 +243,59 @@ function refreshProviderSelects(data) {
     const noKey = !provider.api_key_configured
       ? ' ' + (currentLanguage === 'en' ? '(no key)' : '(未配置 Key)')
       : '';
-    models.forEach((model) => {
-      const option = document.createElement('option');
-      option.value = id + '/' + model;
-      option.textContent = name + ' · ' + model + noKey;
-      if (option.value === currentFull) option.selected = true;
-      seenValues.add(option.value);
-      select.appendChild(option);
-    });
+    models.forEach(model => seenValues.add(id + '/' + model));
+    groups.push({ id: id, name: name, noKey: noKey, models: models });
   });
 
-  // 选项重建后，旧选择可能已不存在（provider 被删 / 模型被移除或改属别的 provider）。
-  // 此时浏览器会默默把 <select> 停在第一项，但 composerProvider 变量仍是那个幽灵值 →
-  // 之后每条消息都带着「不存在的 pid/model」发出，后端拿人家的 model 配这家的 base_url，
-  // 上游直接 400（如 deepseek 网关收到 hy4flash-free）。这里显式回落并同步变量。
+  // 选项重建后，旧选择可能已失效（provider 被删 / 模型被移除或改属别的 provider）。
+  // 不能把幽灵值继续发给后端：后端会拿别的模型配这家的 base_url，上游直接 400。
   if (seenValues.size) {
     if (!currentFull || !seenValues.has(currentFull)) {
-      const fallbackValue = select.options[0] ? select.options[0].value : '';
+      const firstGroup = groups.find(group => group.models.length);
+      const fallbackValue = firstGroup ? firstGroup.id + '/' + firstGroup.models[0] : '';
       console.warn('[composer] 模型选择已失效: ' + (currentFull || '(空)') + ' → 回落 ' + (fallbackValue || '(空)'));
       composerProvider = fallbackValue;
     } else {
       composerProvider = currentFull;
     }
-    select.value = composerProvider;
   } else if (currentFull) {
     composerProvider = '';
   }
+  try {
+    localStorage.setItem('desktop_composer_provider', composerProvider || '');
+    localStorage.setItem('desktop_composer_effort', composerReasoningEffort || '');
+  } catch (e) {}
 
-  // 没有可选项时给出占位提示
-  if (!filtered.length) {
-    const option = document.createElement('option');
-    option.value = '';
-    option.textContent = t('statusConfiguredMissing');
-    select.appendChild(option);
+  modelList.innerHTML = '';
+  if (!seenValues.size) {
+    const empty = document.createElement('div');
+    empty.className = 'cmp-empty';
+    empty.textContent = t('statusConfiguredMissing');
+    modelList.appendChild(empty);
+  } else {
+    groups.forEach(group => {
+      if (!group.models.length) return;
+      const groupEl = document.createElement('div');
+      groupEl.className = 'cmp-group';
+      const groupLabel = document.createElement('div');
+      groupLabel.className = 'cmp-group-label';
+      groupLabel.textContent = group.name + group.noKey;
+      groupEl.appendChild(groupLabel);
+      group.models.forEach(model => {
+        const value = group.id + '/' + model;
+        appendComposerOption(groupEl, {
+          name: 'composer-model-option',
+          value: value,
+          title: model,
+          checked: value === composerProvider,
+        });
+      });
+      modelList.appendChild(groupEl);
+    });
   }
+
+  renderComposerEffortList();
+  updateComposerModelTrigger();
 
   // 旧版顶部下拉已废弃：如果还存在则清空隐藏
   const dropdown = document.getElementById('header-provider-dropdown');
@@ -795,10 +933,8 @@ async function restartBackend() {
     }
   }
   if (recovered) {
-    showToast('✅ ' + t('restartBackendSuccess'), 'success');
-    await checkHealth();
-    await loadSettingsForSwitcher();
-    closeSettings();
+    location.reload();
+    return;
   } else {
     showToast('⚠️ ' + (currentLanguage === 'en' ? 'Backend did not recover in time' : '后端未在预期时间内恢复'), 'error');
   }
@@ -1101,14 +1237,70 @@ function switchSettingsTab(tabId) {
   document.querySelectorAll('.settings-tab-panel').forEach(p => p.classList.toggle('active', p.id === 'panel-' + tabId));
 }
 
-// ── 底部发送区模型选择器事件绑定 ──
-(function initComposerProviderSelect() {
-  const select = document.getElementById('composer-provider-select');
-  if (!select) return;
-  // 仅本地记录选择，随消息以 provider 参数传给后端；不切换全局 active_provider，也不弹提示
-  select.addEventListener('change', function() {
-    composerProvider = this.value || '';
+// ── 底部发送区模型 / 思考档位浮动面板事件绑定 ──
+(function initComposerModelPicker() {
+  const picker = document.getElementById('composer-model-picker');
+  const trigger = document.getElementById('composer-model-trigger');
+  const popover = document.getElementById('composer-model-popover');
+  if (!picker || !trigger || !popover) return;
+
+  function close() {
+    popover.hidden = true;
+    trigger.setAttribute('aria-expanded', 'false');
+  }
+
+  trigger.addEventListener('click', function(e) {
+    e.stopPropagation();
+    const opening = popover.hidden;
+    popover.hidden = !opening;
+    trigger.setAttribute('aria-expanded', String(opening));
   });
+
+  popover.addEventListener('click', function(e) {
+    const toggle = e.target.closest('.cmp-section-toggle');
+    if (!toggle) return;
+    const body = document.getElementById(toggle.dataset.target);
+    if (!body) return;
+    const expanded = toggle.getAttribute('aria-expanded') !== 'false';
+    toggle.setAttribute('aria-expanded', String(!expanded));
+    body.hidden = expanded;
+  });
+
+  popover.addEventListener('change', function(e) {
+    const name = e.target && e.target.name;
+    if (name === 'composer-model-option') {
+      composerProvider = e.target.value || '';
+    } else if (name === 'composer-effort-option') {
+      composerReasoningEffort = e.target.value || '';
+    } else {
+      return;
+    }
+    try {
+      localStorage.setItem('desktop_composer_provider', composerProvider || '');
+      localStorage.setItem('desktop_composer_effort', composerReasoningEffort || '');
+    } catch (e) {}
+    const list = e.target.closest('[role="radiogroup"]');
+    if (list) {
+      list.querySelectorAll('.cmp-option').forEach(function(option) {
+        const radio = option.querySelector('input[type="radio"]');
+        option.classList.toggle('checked', !!(radio && radio.checked));
+      });
+    }
+    updateComposerModelTrigger();
+  });
+
+  document.addEventListener('click', function(e) {
+    if (!popover.hidden && !picker.contains(e.target)) close();
+  });
+  document.addEventListener('keydown', function(e) {
+    if (e.key === 'Escape' && !popover.hidden) {
+      close();
+      trigger.focus();
+    }
+  });
+
+  renderComposerEffortList();
+  updateComposerModelTrigger();
 })();
 
 // ── 底部发送区 Agent 选择器（desktop-agent / claude 等已安装 CLI） ──

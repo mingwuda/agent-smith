@@ -45,7 +45,9 @@
        base.css 的 space-between 会把余量摊进间隙造成大空档），间隙恒为 gap 值。 */
     .toolbar-spacer { display:none; }
     #composer-toolbar { gap:6px; }
-    #composer-agent-select, #composer-provider-select { flex:1 1 0; width:auto; min-width:56px; }
+    #composer-agent-select, .composer-model-picker { flex:1 1 0; width:auto; min-width:56px; }
+    /* 触发按钮右侧还有 32px 发送键 + 6px 间距；负 right 把浮层右缘贴到发送键外侧，避免小屏左溢出 */
+    .composer-model-popover { right:-38px; width:min(340px, calc(100vw - 20px)); max-height:min(68vh, 480px); }
     .modal { width:95vw; padding:16px; }
     .msg.bot pre { font-size:12px; padding:8px; }
     .steps-container { max-width:98%; }

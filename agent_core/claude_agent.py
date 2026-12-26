@@ -85,7 +85,7 @@ def available() -> bool:
     return bool(shutil.which("claude"))
 
 
-def _claude_tuning_env(env: dict) -> dict:
+def _claude_tuning_env(env: dict, effort_override: str = "") -> dict:
     """注入 claude 调参环境变量（设置页「claude 思考预算 / effort 档位」）。
 
     - MAX_THINKING_TOKENS：预算>0 时设置。CLI 语义（2.1.337 实测反汇编 + 抓包）：
@@ -94,19 +94,26 @@ def _claude_tuning_env(env: dict) -> dict:
       思考字符 4100→2000、耗时 35s→23s。
     - CLAUDE_CODE_EFFORT_LEVEL：low/medium/high/xhigh/max，下发 output_config.effort；
       "" = 跟随 CLI 默认。上游是否感知取决于模型。
-    两者都从 AgentConfig.load() 现读——设置保存后无需重启，下一轮 claude 子进程即生效。
+    两者默认从 AgentConfig.load() 现读——设置保存后无需重启，下一轮 claude 子进程即生效。
+    effort_override 非空时优先使用发送区本次请求的档位（none/minimal 视为不注入）。
     """
+    override = (effort_override or "").strip().lower()
     try:
         from config import AgentConfig
         cfg = AgentConfig.load()
     except Exception:
-        return env
-    budget = getattr(cfg, "claude_thinking_budget", 0) or 0
+        cfg = None
+    budget = (getattr(cfg, "claude_thinking_budget", 0) or 0) if cfg else 0
     if budget > 0:
         env["MAX_THINKING_TOKENS"] = str(budget)
     else:
         env.pop("MAX_THINKING_TOKENS", None)
-    effort = (getattr(cfg, "claude_effort_level", "") or "").strip().lower()
+    if override in ("low", "medium", "high", "xhigh", "max"):
+        effort = override
+    elif override in ("none", "minimal"):
+        effort = ""
+    else:
+        effort = (getattr(cfg, "claude_effort_level", "") or "").strip().lower() if cfg else ""
     if effort in ("low", "medium", "high", "xhigh", "max"):
         env["CLAUDE_CODE_EFFORT_LEVEL"] = effort
     else:
@@ -115,7 +122,7 @@ def _claude_tuning_env(env: dict) -> dict:
     # 单轮输出失控（实测 chunk 10258 / 310s，且上游一直在发数据导致空闲看门狗永不触发）。
     # CLI 2.1.337 二进制中确认存在 CLAUDE_CODE_MAX_OUTPUT_TOKENS 支持，与 langchain
     # 通道共用同一个配置项，两个通道口径一致。
-    max_out = int(getattr(cfg, "llm_max_output_tokens", 0) or 0)
+    max_out = int(getattr(cfg, "llm_max_output_tokens", 0) or 0) if cfg else 0
     if max_out > 0:
         env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = str(max_out)
     else:
@@ -123,7 +130,8 @@ def _claude_tuning_env(env: dict) -> dict:
     return env
 
 
-def _env(workdir: str, base_url: str = "", api_key: str = "", model: str = "") -> dict:
+def _env(workdir: str, base_url: str = "", api_key: str = "", model: str = "",
+         effort_override: str = "") -> dict:
     """构造 claude 子进程环境。base_url/api_key 为空时走 WorkBuddy shim 默认值。
 
     直连模式（base_url 非空）只设 ANTHROPIC_AUTH_TOKEN，不设 ANTHROPIC_API_KEY：
@@ -159,7 +167,7 @@ def _env(workdir: str, base_url: str = "", api_key: str = "", model: str = "") -
     # P0 更新：已改用 --permission-mode dontAsk + permissions.deny 结构化权限，
     # 不再需要 --dangerously-skip-permissions，IS_SANDBOX 仅保留为容器环境标记。
     env["IS_SANDBOX"] = "1"
-    return _claude_tuning_env(env)
+    return _claude_tuning_env(env, effort_override)
 
 
 # 运行时 settings 文件：覆盖用户全局 ~/.claude/settings.json 里的 env。
@@ -550,7 +558,7 @@ def compose_message(history_text: str, message: str) -> str:
 
 async def run_stream(message: str, session_id: str = "", workdir: str = "",
                      model: str = "", resume: bool = True,
-                     base_url: str = "", api_key: str = ""):
+                     base_url: str = "", api_key: str = "", effort: str = ""):
     """跑一轮 claude，逐事件 yield 统一事件 dict；最后 yield {"kind": "result", ...}。
 
     异常向上抛，由调用方转 SSE error。空闲超时（IDLE_TIMEOUT 秒无任何 stdout 行）
@@ -561,7 +569,7 @@ async def run_stream(message: str, session_id: str = "", workdir: str = "",
     cmd = _build_cmd(message, session_id, model, workdir, resume=resume,
                      base_url=base_url, api_key=api_key)
     proc = await asyncio.create_subprocess_exec(
-        *cmd, cwd=workdir or None, env=_env(workdir, base_url, api_key, model),
+        *cmd, cwd=workdir or None, env=_env(workdir, base_url, api_key, model, effort),
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         limit=CLAUDE_STREAM_LIMIT,
     )

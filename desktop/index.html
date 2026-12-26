@@ -330,7 +330,36 @@
         <button id="attach-btn" title="上传文件或图片" data-i18n-title="attachButton">+</button>
         <div class="toolbar-spacer"></div>
         <select id="composer-agent-select" title="选择 Agent"></select>
-        <select id="composer-provider-select" title="选择模型"></select>
+        <div class="composer-model-picker" id="composer-model-picker">
+          <button type="button" id="composer-model-trigger" class="composer-model-trigger"
+                  aria-haspopup="dialog" aria-expanded="false" aria-controls="composer-model-popover"
+                  data-i18n-title="composerPickerTitle" title="选择模型与思考档位">
+            <span class="cmt-label" id="composer-model-trigger-label">未配置模型</span>
+            <span class="cmt-effort" id="composer-model-trigger-effort" hidden></span>
+            <span class="cmt-caret" aria-hidden="true">▾</span>
+          </button>
+          <div id="composer-model-popover" class="composer-model-popover" role="dialog"
+               aria-modal="false" aria-label="模型与思考档位" hidden>
+            <div class="cmp-section">
+              <button type="button" class="cmp-section-toggle" data-target="composer-model-list"
+                      aria-expanded="true" aria-controls="composer-model-list">
+                <span class="cmp-caret" aria-hidden="true">▾</span>
+                <span class="cmp-section-title" data-i18n="composerModelSection">模型</span>
+                <span class="cmp-section-current" id="cmp-model-current"></span>
+              </button>
+              <div class="cmp-section-body" id="composer-model-list" role="radiogroup" aria-label="模型"></div>
+            </div>
+            <div class="cmp-section">
+              <button type="button" class="cmp-section-toggle" data-target="composer-effort-list"
+                      aria-expanded="true" aria-controls="composer-effort-list">
+                <span class="cmp-caret" aria-hidden="true">▾</span>
+                <span class="cmp-section-title" data-i18n="composerEffortSection">思考档位</span>
+                <span class="cmp-section-current" id="cmp-effort-current"></span>
+              </button>
+              <div class="cmp-section-body" id="composer-effort-list" role="radiogroup" aria-label="思考档位"></div>
+            </div>
+          </div>
+        </div>
         <button id="send" data-i18n="sendButton">
           <svg width="18" height="18" viewBox="0 0 18 18" fill="none"><path d="M2 9l14-7-7 14-2-5-5-2z" fill="currentColor"/></svg>
         </button>

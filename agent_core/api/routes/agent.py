@@ -28,7 +28,7 @@ from services.agent_service import (
     _request_effective_model,
 )
 from logger import set_log_context, get_logger
-from config import AgentConfig
+from config import AgentConfig, normalize_reasoning_effort
 from sse_schema import sse
 from agent import DesktopAgent
 import session_store
@@ -57,6 +57,7 @@ class RunRequest(BaseModel):
     project_id: str = ""
     provider: str = ""  # 可选：指定本次请求使用的 provider id（覆盖全局 active_provider，仅本次生效）
     model: str = ""  # 可选：指定本次请求使用的模型名（覆盖 provider 默认模型，仅本次生效）
+    reasoning_effort: str = ""  # 可选：指定本次请求的思考档位（覆盖全局 reasoning_effort，仅本次生效）
     agent: str = ""  # 可选：与会话绑定的 agent（空 = desktop-agent；claude = 走 claude CLI）
 
 
@@ -240,7 +241,7 @@ def _cli_prepare_message(uid: str, cli: str, req_message: str,
 
 async def _cli_stream(uid: str, session_id: str, message: str, workdir: str,
                       cli: str = "claude", display_text: str = "",
-                      model: str = "", provider: str = ""):
+                      model: str = "", provider: str = "", reasoning_effort: str = ""):
     """CLI agent（claude / codex）会话的 SSE 流：跑 CLI，逐事件映射成现有 SSE 协议。
 
     事件映射：过程叙述→narration；thinking→thought；tool_use→tool_start；
@@ -296,7 +297,8 @@ async def _cli_stream(uid: str, session_id: str, message: str, workdir: str,
         # 上游路由：claude 按 provider 归属解析端点（workbuddy 白名单走 shim，其他
         # provider 直连/前缀）；codex 一律走 shim 的 /v1/responses 桥（provider 由
         # shim 剥 /p/<pid> 前缀路由）。
-        run_kwargs = {"workdir": workdir, "model": model, "resume": False}
+        run_kwargs = {"workdir": workdir, "model": model, "resume": False,
+                      "effort": reasoning_effort}
         direct = False
         if cli == "claude":
             base_url, api_key, _m = cli_mod.resolve_endpoint(model, provider)
@@ -483,6 +485,7 @@ async def run_agent(req: RunRequest, request: Request):
     model_override = _image_model_override(attachments) or req.model
     # 解析可选的 provider 覆盖：仅当该 provider 在配置中存在时才生效（否则回退到全局 active_provider）
     provider_override = req.provider if (req.provider and agent and req.provider in (getattr(agent.config, "providers", {}) or {})) else ""
+    reasoning_effort = normalize_reasoning_effort(req.reasoning_effort)
     # 本次请求实际生效的模型名（与 LLM 构建同一个规则：override > provider.model > config.model）。
     # 回放消息展示「用户请求用的模型」，不能用全局默认模型（_current_model_name）。
     effective_model = _request_effective_model(model_override, provider_override)
@@ -544,6 +547,7 @@ async def run_agent(req: RunRequest, request: Request):
         model_override=model_override,
         thread_id=session_id,
         provider_override=provider_override,
+        reasoning_effort=reasoning_effort,
     )
     # 从 todo store 取出清单（非流式模式）。
     # 用 peek（只查内存不读盘）+ 完整 key（"uid:session_id"）：工具按 LangGraph config
@@ -579,6 +583,7 @@ async def run_agent_stream(req: RunRequest, request: Request):
     """流式处理消息（SSE）"""
     uid = _resolve_user(request)
     session_id = req.thread_id
+    reasoning_effort = normalize_reasoning_effort(req.reasoning_effort)
     # CLI agent 会话不依赖内置 agent 初始化，先分流（避免无 key 时 503）
     cli = _session_agent(uid, session_id, req.agent)
     if cli in CLI_AGENTS:
@@ -588,7 +593,8 @@ async def run_agent_stream(req: RunRequest, request: Request):
             session_store.set_agent(uid, session_id, req.agent)
         cli_msg, _display = _cli_prepare_message(uid, cli, req.message, req.attachments)
         return await _cli_stream(uid, session_id, cli_msg, _resolve_workdir(uid, session_id, req.project_id),
-                                 cli=cli, display_text=_display, model=req.model, provider=req.provider)
+                                 cli=cli, display_text=_display, model=req.model, provider=req.provider,
+                                 reasoning_effort=reasoning_effort)
     if not agent:
         init_agent(caller="route.agent.stream")
     if not agent:
@@ -677,6 +683,7 @@ async def run_agent_stream(req: RunRequest, request: Request):
         agent_message=agent_message, history=history_messages,
         attachments=attachments, model_override=model_override,
         provider_override=provider_override,
+        reasoning_effort=reasoning_effort,
         effective_model=effective_model,
         req=req, artifact_paths=artifact_paths,
         collected_steps=collected_steps,
@@ -901,6 +908,7 @@ async def _drive_agent_stream(
     attachments: list,
     model_override: str,
     provider_override: str,
+    reasoning_effort: str,
     effective_model: str,
     req: RunRequest,
     artifact_paths: list,
@@ -941,6 +949,7 @@ async def _drive_agent_stream(
             model_override=model_override,
             thread_id=session_id,
             provider_override=provider_override,
+            reasoning_effort=reasoning_effort,
         )
         # 只在「本轮真带图片 + 当前模型不支持视觉」时提示，且显示视觉路由真正会用的模型名。
         # 事故（2026-12-05）：旧代码只要 model_override 非空（用户在发送框选了模型就会非空）

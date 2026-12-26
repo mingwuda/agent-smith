@@ -131,6 +131,13 @@ def test_reasoning_effort_reaches_llm():
     llm = AgentInitMixin._build_llm(_self_stub(cfg), "deepseek-chat", "test")
     assert getattr(llm, "reasoning", None) is None
 
+    # 发送区请求级覆盖优先于全局设置；非法值回落到全局设置
+    cfg.reasoning_effort = "low"
+    llm = AgentInitMixin._build_llm(_self_stub(cfg), "deepseek-chat", "test", reasoning_effort="HIGH")
+    assert getattr(llm, "reasoning", None) == {"effort": "high"}
+    llm = AgentInitMixin._build_llm(_self_stub(cfg), "deepseek-chat", "test", reasoning_effort="bogus")
+    assert getattr(llm, "reasoning", None) == {"effort": "low"}
+
 
 def _self_stub(config):
     """最小 stub：_build_llm 依赖 self.config 与 self._resolve_provider_config。

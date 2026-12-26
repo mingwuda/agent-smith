@@ -25,10 +25,12 @@ from agent_core.agent_run import AgentRunMixin, _COMPACTION_ENHANCE_TIMEOUT
 class _Agent(AgentRunMixin):
     """只替换 _build_llm 的最小可用实例：本测试只触及 _llm_enhance_summary。"""
 
-    def __init__(self, llm):
+    def __init__(self, llm, calls=None):
         self._llm = llm
+        self._calls = calls if calls is not None else []
 
-    def _build_llm(self, model_override: str = "", provider_override: str = ""):
+    def _build_llm(self, model_override: str = "", provider_override: str = "", reasoning_effort: str = ""):
+        self._calls.append((model_override, provider_override, reasoning_effort))
         return self._llm
 
 
@@ -83,3 +85,14 @@ def test_empty_summary_skips_llm():
             raise AssertionError("空摘要不应调用模型")
 
     assert asyncio.run(_Agent(_ExplodingLLM())._llm_enhance_summary("   ")) == ""
+
+
+def test_effort_passes_to_summary_llm():
+    """请求级思考档位也必须覆盖压缩摘要这次模型调用。"""
+    class _FastLLM:
+        async def ainvoke(self, messages, **kwargs):
+            return SimpleNamespace(content="ok")
+
+    calls = []
+    asyncio.run(_Agent(_FastLLM(), calls)._llm_enhance_summary("规则摘要", "m", "p", "high"))
+    assert calls == [("m", "p", "high")]

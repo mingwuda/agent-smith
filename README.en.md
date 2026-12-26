@@ -153,7 +153,7 @@ Open **Settings** in the top-right corner to configure:
 | Context window | Max context length for the current model; inferred from model name when blank |
 | Compaction ratio | Global context-compaction trigger ratio (`0` = auto, valid `(0, 0.95]`; per-model policies take precedence) |
 | Max output tokens | Hard token limit per LLM reply, default `8192`; `0` omits it. Shared by LangChain and Claude channels |
-| Reasoning effort | Main-model `reasoning.effort`: `none/minimal/low/medium/high/xhigh/max`; leave blank to follow the model. Codex receives it as `--effort` |
+| Reasoning effort | Main-model `reasoning.effort`: `none/minimal/low/medium/high/xhigh/max`; leave blank to follow the model. Codex receives it as `--effort`. The composer model popover can also override it per request without restarting the Agent |
 | Model idle timeout | Seconds without meaningful progress before a single LLM call is retried, default `60` |
 | Model idle retries | Max retries after an idle timeout, default `3`; `0` disables retries |
 | Hard timeout | Maximum wall-clock seconds for one LLM call (even with progress or retries), default `600` |
@@ -229,7 +229,7 @@ The composer supports:
 - `Cmd/Ctrl + Enter` to send
 - Direct image paste
 - Document attachments (PDF / Word / Excel)
-- Bind Desktop Agent, Claude, or Codex for the current session in the composer; the model selector remains independent. Agent Center detects and installs / updates the CLIs; Claude uses its thinking budget / effort level, while Codex uses the main reasoning effort (`--effort`) and requires the local WorkBuddy shim
+- Bind Desktop Agent, Claude, or Codex for the current session in the composer; model and reasoning effort share one expandable floating tree popover (no native select), and both apply to the current request. Agent Center detects and installs / updates the CLIs; Claude uses its thinking budget / effort level, while Codex uses the main reasoning effort (`--effort`) and requires the local WorkBuddy shim
 - Text typed during a run is queued; `↑` promotes it to an immediate intervention, `×` removes it
 - If the session already has an active run, new messages enter the turn queue and are processed after the current task finishes
 - **Settings** now lives in the top-right user menu (no longer a top-bar ⚙️ button)
@@ -876,7 +876,7 @@ Main endpoints:
 | `GET /files/commit-files` | List files in a commit |
 | `POST /files/track` | Track (stage) a file |
 | `POST /files/untrack` | Untrack (unstage) a file |
-| `POST /files/generate-commit-message` | Generate a commit message |
+| `POST /files/generate-commit-message` | Generate a commit message (uses the current user's selected model/effort, falling back to a rule-based message) |
 | `POST /files/commit` | Create a commit |
 | `POST /files/commit-and-push` | Commit and push in one step |
 | `POST /files/push` | Push commits |

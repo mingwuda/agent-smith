@@ -3,8 +3,8 @@
  * 发送区模型下拉「幽灵值」自检（无 jsdom，最小桩）。
  *
  * 事故：后端配置改了（模型被移除/改属别的 provider），仍开着的页面里
- * composerProvider 变量还留着 "custom/hy4flash-free"，而 <select> 选项里已经没有它。
- * 浏览器会默默把下拉停到第一项，变量却不变 → 之后每条消息都带着「不存在的 pid/model」
+ * composerProvider 变量还留着 "custom/hy4flash-free"，而浮动面板里已经没有它。
+ * 之后每条消息都会带着「不存在的 pid/model」
  * 发出去，后端拿 A 的 base_url 配 B 的 model，上游直接 400。
  *
  * 断言：refreshProviderSelects 重建选项后，composerProvider 必须是选项里真实存在的值。
@@ -36,32 +36,68 @@ function extractFn(name) {
   throw new Error('函数体未闭合: ' + name);
 }
 
-const fnSrc = extractFn('refreshProviderSelects');
+const fnSrc = [
+  'composerModelLabel',
+  'composerEffortEffective',
+  'composerEffortOptionLabel',
+  'appendComposerOption',
+  'renderComposerEffortList',
+  'updateComposerModelTrigger',
+  'refreshProviderSelects',
+].map(extractFn).join('\n');
 
 // 每次 build 都拿到一份干净的作用域（composerProvider 是模块级可变状态，必须隔离）
 const build = new Function('initial', `
   let composerProvider = initial;
+  let composerReasoningEffort = '';
   let settingsData = null;
+  const COMPOSER_EFFORT_VALUES = ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
   const currentLanguage = 'zh';
   const t = function (k) { return k; };
-  const SELECT = {
-    options: [], _v: '',
-    set innerHTML(v) { if (v === '') this.options = []; },
-    appendChild: function (o) { this.options.push(o); },
-    get value() { return this._v; },
-    set value(v) { this._v = v; }
-  };
+  function makeNode(tag) {
+    const node = {
+      tagName: String(tag || '').toUpperCase(), children: [], className: '', textContent: '',
+      value: '', type: '', name: '', checked: false, hidden: false,
+      setAttribute: function (k, v) { this[k] = v; },
+      append: function () { for (const n of arguments) this.children.push(n); },
+      appendChild: function (n) { this.children.push(n); return n; },
+      querySelectorAll: function () { return []; },
+      classList: { toggle: function () {} }
+    };
+    Object.defineProperty(node, 'innerHTML', {
+      get: function () { return ''; },
+      set: function (v) { if (v === '') this.children = []; }
+    });
+    return node;
+  }
+  const MODEL_LIST = makeNode('div');
+  const EFFORT_LIST = makeNode('div');
   const document = {
-    getElementById: function (id) { return id === 'composer-provider-select' ? SELECT : null; },
-    createElement: function () { return { value: '', textContent: '' }; }
+    getElementById: function (id) {
+      if (id === 'composer-model-list') return MODEL_LIST;
+      if (id === 'composer-effort-list') return EFFORT_LIST;
+      return null;
+    },
+    createElement: function (tag) { return makeNode(tag); }
   };
   const console = { warn: function () {} };
   ${fnSrc}
+  function radios(root) {
+    const out = [];
+    (function walk(n) {
+      if (n.type === 'radio') out.push(n);
+      (n.children || []).forEach(walk);
+    })(root);
+    return out;
+  }
   return {
     refresh: refreshProviderSelects,
     getProvider: function () { return composerProvider; },
-    getOptions: function () { return SELECT.options.map(function (o) { return o.value; }); },
-    getDomValue: function () { return SELECT.value; }
+    getOptions: function () { return radios(MODEL_LIST).map(function (r) { return r.value; }); },
+    getDomValue: function () {
+      const hit = radios(MODEL_LIST).find(function (r) { return r.checked; });
+      return hit ? hit.value : '';
+    }
   };
 `);
 

@@ -18,7 +18,7 @@ from langchain_core.runnables import Runnable
 from langgraph.prebuilt import create_react_agent
 from langgraph.checkpoint.memory import MemorySaver
 
-from config import AgentConfig
+from config import AgentConfig, normalize_reasoning_effort
 from context_manager import (
     checkpoint_replacement,
     compact_messages,
@@ -95,6 +95,101 @@ def _make_volatile_prompt(agent: "AgentInitMixin"):
     return _prompt
 
 
+def _model_owner(config, model: str) -> str:
+    """返回唯一配置了该模型的 provider id；无主或歧义（多个 provider 都有）时返回 ""。"""
+    owners = [
+        pid for pid, p in (config.providers or {}).items()
+        if isinstance(p, dict) and model in (p.get("models") or [])
+    ]
+    return owners[0] if len(owners) == 1 else ""
+
+
+def resolve_provider_config(config, model_override: str = "", provider_override: str = ""):
+    """根据可选的 provider 覆盖解析本次 LLM 调用的有效参数。
+
+    不修改 config（active_provider 保持不变），仅用于本次请求临时选用指定 provider。
+    返回 (provider_id, model, api_key, base_url, is_anthropic)。
+    """
+    providers = config.providers or {}
+    pid = provider_override or config.active_provider
+    prov = providers.get(pid)
+    if not isinstance(prov, dict):
+        prov = {}
+    # 模型级选择（provider + model 两个独立参数）可能给出不一致的组合：前端可能保留了
+    # 已被移除/改属的模型，调用方也可能只传 model。若直接拼成"该 provider 的 base_url +
+    # 别人的 model"，上游只会回 400（如 deepseek 网关收到 hy4flash-free），且错误对用户
+    # 完全不可读。这里在入口把组合纠正为自洽的一对：
+    #   1) 该模型唯一归属另一个 provider → 跟随模型切换 provider（用户意图明确）
+    #   2) 否则回落该 provider 的默认模型（不改变 provider）
+    if model_override:
+        owned = (prov.get("models") or [])
+        if model_override not in owned and model_override != prov.get("model"):
+            owner = _model_owner(config, model_override)
+            if owner and owner != pid:
+                logger.warning(
+                    "[provider] 模型 %s 不属于 %s，按其归属自动改用 provider=%s",
+                    model_override, pid or "(空)", owner,
+                )
+                pid, prov = owner, providers[owner]
+            else:
+                fallback = prov.get("model") or config.model
+                logger.warning(
+                    "[provider] 模型 %s 不属于 %s，回落默认模型 %s",
+                    model_override, pid or "(空)", fallback,
+                )
+                model_override = ""
+    is_anthropic = (pid == "anthropic")
+    model = model_override or prov.get("model") or config.model
+    api_key = prov.get("api_key") or config.api_key or "sk-no-key-required"
+    base_url = prov.get("base_url") or ""
+    return pid, model, api_key, base_url, is_anthropic
+
+
+def build_llm(config, model_override: str = "", provider_override: str = "",
+              reasoning_effort: str = "", timeout: Optional[float] = None):
+    """按 provider/model/reasoning_effort 构建 LLM（主对话、压缩摘要、提交信息共用）。"""
+    pid, model, api_key, base_url, is_anthropic = resolve_provider_config(
+        config, model_override, provider_override
+    )
+    # P2 修复（2026-12-14）：单轮输出上限。ChatOpenAI 的 max_tokens 默认是 None（无上限），
+    # 实测长上下文下模型会「无限输出」（单轮 6204 tok / chunk 破万、单轮 300s+），
+    # 且 400 秒看门狗看不到空闲永不触发，用户侧表现为「卡住」。
+    # 这里显式下发上限，由上游 finish_reason=length 正常收尾（不会丢数据，只是截断点更早）。
+    max_out = int(getattr(config, "llm_max_output_tokens", 0) or 0)
+    kwargs = {
+        "model": model,
+        "api_key": api_key,
+        "temperature": 0,
+        "max_retries": config.api_max_retries,
+        "timeout": timeout if timeout is not None else config.api_timeout_seconds,
+    }
+    if max_out > 0:
+        kwargs["max_tokens"] = max_out
+    if base_url:
+        kwargs["base_url"] = base_url
+        host = urlparse(base_url).hostname
+        if host:
+            configure_host_resolution(host, config.api_host_ips)
+    reasoning_effort = normalize_reasoning_effort(reasoning_effort) or normalize_reasoning_effort(
+        getattr(config, "reasoning_effort", "")
+    )
+    if reasoning_effort:
+        kwargs["reasoning"] = {"effort": reasoning_effort}
+    if is_anthropic:
+        anthropic_kwargs = {
+            "model": model,
+            "api_key": api_key,
+            "base_url": base_url or None,
+            "temperature": kwargs["temperature"],
+            "max_retries": kwargs["max_retries"],
+            "timeout": kwargs["timeout"],
+        }
+        if max_out > 0:
+            anthropic_kwargs["max_tokens"] = max_out
+        return ChatAnthropic(**anthropic_kwargs)
+    return ChatOpenAI(**kwargs)
+
+
 class AgentInitMixin:
     def __init__(self, config: AgentConfig):
         self.config = config
@@ -169,91 +264,13 @@ class AgentInitMixin:
 
     def _model_owner(self, model: str) -> str:
         """返回唯一配置了该模型的 provider id；无主或歧义（多个 provider 都有）时返回 ""。"""
-        owners = [
-            pid for pid, p in (self.config.providers or {}).items()
-            if isinstance(p, dict) and model in (p.get("models") or [])
-        ]
-        return owners[0] if len(owners) == 1 else ""
+        return _model_owner(self.config, model)
 
     def _resolve_provider_config(self, model_override: str = "", provider_override: str = ""):
-        """根据可选的 provider 覆盖解析本次 LLM 调用的有效参数。
+        return resolve_provider_config(self.config, model_override, provider_override)
 
-        不修改 self.config（active_provider 保持不变），仅用于本次请求临时选用指定 provider。
-        返回 (provider_id, model, api_key, base_url, is_anthropic)。
-        """
-        providers = self.config.providers or {}
-        pid = provider_override or self.config.active_provider
-        prov = providers.get(pid)
-        if not isinstance(prov, dict):
-            prov = {}
-        # 模型级选择（provider + model 两个独立参数）可能给出不一致的组合：前端可能保留了
-        # 已被移除/改属的模型，调用方也可能只传 model。若直接拼成"该 provider 的 base_url +
-        # 别人的 model"，上游只会回 400（如 deepseek 网关收到 hy4flash-free），且错误对用户
-        # 完全不可读。这里在入口把组合纠正为自洽的一对：
-        #   1) 该模型唯一归属另一个 provider → 跟随模型切换 provider（用户意图明确）
-        #   2) 否则回落该 provider 的默认模型（不改变 provider）
-        if model_override:
-            owned = (prov.get("models") or [])
-            if model_override not in owned and model_override != prov.get("model"):
-                owner = self._model_owner(model_override)
-                if owner and owner != pid:
-                    logger.warning(
-                        "[provider] 模型 %s 不属于 %s，按其归属自动改用 provider=%s",
-                        model_override, pid or "(空)", owner,
-                    )
-                    pid, prov = owner, providers[owner]
-                else:
-                    fallback = prov.get("model") or self.config.model
-                    logger.warning(
-                        "[provider] 模型 %s 不属于 %s，回落默认模型 %s",
-                        model_override, pid or "(空)", fallback,
-                    )
-                    model_override = ""
-        is_anthropic = (pid == "anthropic")
-        model = model_override or prov.get("model") or self.config.model
-        api_key = prov.get("api_key") or self.config.api_key or "sk-no-key-required"
-        base_url = prov.get("base_url") or ""
-        return pid, model, api_key, base_url, is_anthropic
-
-    def _build_llm(self, model_override: str = "", provider_override: str = ""):
-        pid, model, api_key, base_url, is_anthropic = self._resolve_provider_config(
-            model_override, provider_override
-        )
-        # P2 修复（2026-12-14）：单轮输出上限。ChatOpenAI 的 max_tokens 默认是 None（无上限），
-        # 实测长上下文下模型会「无限输出」（单轮 6204 tok / chunk 破万、单轮 300s+），
-        # 且 400 秒看门狗看不到空闲永不触发，用户侧表现为「卡住」。
-        # 这里显式下发上限，由上游 finish_reason=length 正常收尾（不会丢数据，只是截断点更早）。
-        max_out = int(getattr(self.config, "llm_max_output_tokens", 0) or 0)
-        kwargs = {
-            "model": model,
-            "api_key": api_key,
-            "temperature": 0,
-            "max_retries": self.config.api_max_retries,
-            "timeout": self.config.api_timeout_seconds,
-        }
-        if max_out > 0:
-            kwargs["max_tokens"] = max_out
-        if base_url:
-            kwargs["base_url"] = base_url
-            host = urlparse(base_url).hostname
-            if host:
-                configure_host_resolution(host, self.config.api_host_ips)
-        reasoning_effort = (getattr(self.config, "reasoning_effort", "") or "").strip().lower()
-        if reasoning_effort:
-            kwargs["reasoning"] = {"effort": reasoning_effort}
-        if is_anthropic:
-            anthropic_kwargs = {
-                "model": model,
-                "api_key": api_key,
-                "base_url": base_url or None,
-                "temperature": kwargs["temperature"],
-                "max_retries": kwargs["max_retries"],
-                "timeout": kwargs["timeout"],
-            }
-            if max_out > 0:
-                anthropic_kwargs["max_tokens"] = max_out
-            return ChatAnthropic(**anthropic_kwargs)
-        return ChatOpenAI(**kwargs)
+    def _build_llm(self, model_override: str = "", provider_override: str = "", reasoning_effort: str = ""):
+        return build_llm(self.config, model_override, provider_override, reasoning_effort)
 
 
     def _build_review_llm(self):
@@ -289,8 +306,9 @@ class AgentInitMixin:
         )
 
 
-    def _create_graph(self, model_override: str = "", provider_override: str = "", scene: str = ""):
-        llm = self._build_llm(model_override, provider_override)
+    def _create_graph(self, model_override: str = "", provider_override: str = "", scene: str = "",
+                      reasoning_effort: str = ""):
+        llm = self._build_llm(model_override, provider_override, reasoning_effort)
         # P0-1：静态提示建图时求值一次并固化为字节稳定常量；日期/经验改由
         # _make_volatile_prompt 的 prompt callable 在每次 LLM 调用边界现算注入。
         self._static_prompt = self._build_system_prompt()

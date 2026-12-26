@@ -137,6 +137,10 @@ function runApplyUpdateBadge(data, badge) {
   const catchIdx = body.indexOf("} catch {");
   const elsePart = body.slice(elseIdx, catchIdx);
   ok('失败路径不调用 restartBackend', !elsePart.includes('restartBackend()'));
+
+  const restartBody = extractFn('restartBackend');
+  ok('重启恢复后刷新页面，加载新前端 JS',
+    /if \(recovered\) \{[\s\S]*?location\.reload\(\)/.test(restartBody));
 }
 
 // ---------- 测试 4：goUpdatePanel ----------

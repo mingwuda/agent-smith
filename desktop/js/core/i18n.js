@@ -195,6 +195,20 @@ const I18N = {
     deleteMessageSuccess: '已删除消息',
     deleteMessageFailed: '删除失败',
     modelNotConfigured: '未配置模型',
+    composerPickerTitle: '选择模型与思考档位',
+    composerModelSection: '模型',
+    composerEffortSection: '思考档位',
+    composerEffortBadge: '思考 {effort}',
+    composerEffortDefaultShort: '默认',
+    composerEffortDefault: '默认（跟随模型）',
+    composerEffortDefaultWithValue: '默认（跟随设置：{effort}）',
+    composerEffortOption_none: 'none · 关闭',
+    composerEffortOption_minimal: 'minimal · 关闭',
+    composerEffortOption_low: 'low · 轻量',
+    composerEffortOption_medium: 'medium · 均衡',
+    composerEffortOption_high: 'high · 深入',
+    composerEffortOption_xhigh: 'xhigh · 更高',
+    composerEffortOption_max: 'max · 最高',
     currentProvider: '当前厂商：{name}',
     apiKeySaved: '已保存：{preview}。留空则继续使用已保存的 API Key。',
     apiKeyNotSaved: '尚未保存 API Key。',
@@ -544,6 +558,20 @@ const I18N = {
     newSessionReady: 'New session created. Send a message to begin.',
     deleteSessionConfirm: 'Delete this session?',
     modelNotConfigured: 'No model configured',
+    composerPickerTitle: 'Choose model and reasoning effort',
+    composerModelSection: 'Model',
+    composerEffortSection: 'Reasoning effort',
+    composerEffortBadge: 'Effort {effort}',
+    composerEffortDefaultShort: 'Default',
+    composerEffortDefault: 'Default (follow model)',
+    composerEffortDefaultWithValue: 'Default (follow settings: {effort})',
+    composerEffortOption_none: 'none · off',
+    composerEffortOption_minimal: 'minimal · off',
+    composerEffortOption_low: 'low · light',
+    composerEffortOption_medium: 'medium · balanced',
+    composerEffortOption_high: 'high · deep',
+    composerEffortOption_xhigh: 'xhigh · higher',
+    composerEffortOption_max: 'max · maximum',
     currentProvider: 'Current provider: {name}',
     apiKeySaved: 'Saved: {preview}. Leave blank to keep the saved API key.',
     apiKeyNotSaved: 'No API key saved yet.',
@@ -759,6 +787,7 @@ function switchLanguage() {
   if (typeof AgentCenter !== 'undefined') AgentCenter.render();
   refreshSkills();
   checkHealth();
+  if (typeof refreshComposerModelPicker === 'function') refreshComposerModelPicker();
 }
 function updateLangLabel() {
   const el = document.getElementById('user-menu-lang');

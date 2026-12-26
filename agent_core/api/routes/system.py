@@ -10,7 +10,7 @@ from pydantic import BaseModel
 
 import user_manager
 from agent import DesktopAgent as agent_class
-from config import AgentConfig
+from config import AgentConfig, normalize_reasoning_effort
 from services.workspace import _workspace_for_user
 from tools import file_tools, shell_tools, browser_tools
 from api.deps import get_user_id, _require_admin
@@ -267,10 +267,7 @@ def save_settings(req: SettingsRequest, request: Request):
         cfg.compaction_ratio = cr if 0 < cr <= 0.95 else 0.0
     except (ValueError, TypeError):
         cfg.compaction_ratio = 0.0
-    effort = (req.reasoning_effort or "").strip().lower()
-    cfg.reasoning_effort = effort if effort in (
-        "", "none", "minimal", "low", "medium", "high", "xhigh", "max"
-    ) else ""
+    cfg.reasoning_effort = normalize_reasoning_effort(req.reasoning_effort)
     # claude 桥接调参（归一化失败静默回落：load 侧 clamp 是最终防线，这里只挡明显错值）
     try:
         cfg.claude_thinking_budget = max(0, int(req.claude_thinking_budget or 0))

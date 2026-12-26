@@ -812,24 +812,49 @@ def _resolve_repo_root(request: Request, project_id: str) -> Path:
     return base
 
 
-def _llm_commit_message(diff_text: str, stat_text: str, untracked: list) -> Optional[str]:
-    """用 LLM 基于 diff 生成提交信息；失败返回 None（调用方降级为规则生成）。"""
+def _commit_config_for_user(user_id: str):
+    """加载当前用户的生效配置（全局 AgentConfig + 用户级 provider/model 覆盖）。"""
     try:
         from config import AgentConfig
     except ImportError:
         from agent_core.config import AgentConfig
+    cfg = AgentConfig.load()
+    if not user_id:
+        return cfg
     try:
-        from langchain_openai import ChatOpenAI
+        try:
+            from user_config import get_user_effective_config
+        except ImportError:
+            from agent_core.user_config import get_user_effective_config
+        effective = get_user_effective_config(user_id)
+    except Exception:
+        return cfg
+    if not isinstance(effective, dict):
+        return cfg
+    providers = effective.get("providers")
+    if isinstance(providers, dict) and providers:
+        cfg.providers = providers
+    active_provider = effective.get("active_provider")
+    if active_provider and isinstance((cfg.providers or {}).get(active_provider), dict):
+        cfg.active_provider = active_provider
+    return cfg
+
+
+def _llm_commit_message(diff_text: str, stat_text: str, untracked: list,
+                        provider: str = "", model: str = "",
+                        reasoning_effort: str = "", user_id: str = "") -> Optional[str]:
+    """用 LLM 基于 diff 生成提交信息；失败返回 None（调用方降级为规则生成）。"""
+    try:
         from langchain_core.messages import HumanMessage
-        cfg = AgentConfig.load()
-        api_key = cfg.api_key or "sk-no-key-required"
-        llm = ChatOpenAI(
-            model=cfg.model,
-            api_key=api_key,
-            base_url=cfg.base_url or None,
-            temperature=0,
-            timeout=30,
-        )
+        try:
+            from agent_init import build_llm
+        except ImportError:
+            from agent_core.agent_init import build_llm
+        cfg = _commit_config_for_user(user_id)
+        providers = cfg.providers or {}
+        if provider and not isinstance(providers.get(provider), dict):
+            provider = ""
+        llm = build_llm(cfg, model, provider, reasoning_effort, timeout=30)
         diff_clip = (diff_text or "")[:8000]
         untracked_str = "\n".join("- " + u for u in (untracked or [])) or "（无）"
         prompt = (
@@ -841,10 +866,19 @@ def _llm_commit_message(diff_text: str, stat_text: str, untracked: list) -> Opti
             "diff (节选):\n" + diff_clip
         )
         resp = llm.invoke([HumanMessage(content=prompt)])
-        msg = (getattr(resp, "content", "") or "").strip().strip('"').strip("'").strip("`").strip()
+        content = getattr(resp, "content", "") or ""
+        if isinstance(content, list):
+            content = "".join(
+                (part.get("text") or "") if isinstance(part, dict) else str(part or "")
+                for part in content
+            )
+        msg = (content or "").strip().strip('"').strip("'").strip("`").strip()
         return msg or None
     except Exception as e:
-        logger.warning("[generate-commit-message] LLM 生成失败，降级规则生成: %s", e)
+        logger.warning(
+            "[generate-commit-message] LLM 生成失败（provider=%s, model=%s），降级规则生成: %s",
+            provider or "(默认)", model or "(默认)", e,
+        )
         return None
 
 
@@ -919,10 +953,24 @@ async def generate_commit_message(request: Request, payload: dict = Body(...)):
             if len(parts) >= 2:
                 untracked.append(parts[1])
 
-    message = _llm_commit_message(diff_out, stat_out, untracked)
+    payload = payload or {}
+    provider = str(payload.get("provider") or "").strip()
+    model = str(payload.get("model") or "").strip()
+    message = _llm_commit_message(
+        diff_out, stat_out, untracked,
+        provider=provider,
+        model=model,
+        reasoning_effort=str(payload.get("reasoning_effort") or "").strip(),
+        user_id=get_user_id(request),
+    )
+    fallback = not message
     if not message:
         message = _rule_commit_message(stat_out, untracked)
-    return {"message": message}
+    logger.info(
+        "[generate-commit-message] uid=%s provider=%s model=%s fallback=%s",
+        get_user_id(request) or "(匿名)", provider or "(默认)", model or "(默认)", fallback,
+    )
+    return {"message": message, "fallback": fallback}
 
 
 @router.post("/files/commit")

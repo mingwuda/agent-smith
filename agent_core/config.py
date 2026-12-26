@@ -66,6 +66,15 @@ def _env_list(value: str) -> list[str]:
     return [p.strip() for p in str(value).replace(";", ",").split(",") if p.strip()]
 
 
+REASONING_EFFORT_VALUES = ("", "none", "minimal", "low", "medium", "high", "xhigh", "max")
+
+
+def normalize_reasoning_effort(value: Any) -> str:
+    """归一思考档位；白名单外统一回落空串（跟随默认）。"""
+    effort = str(value or "").strip().lower()
+    return effort if effort in REASONING_EFFORT_VALUES else ""
+
+
 DEFAULT_PROVIDERS: dict[str, dict[str, Any]] = {}
 
 
@@ -276,10 +285,7 @@ class AgentConfig:
         except (ValueError, TypeError):
             config.compaction_ratio = 0.0
 
-        effort = (config.reasoning_effort or "").strip().lower()
-        config.reasoning_effort = effort if effort in (
-            "", "none", "minimal", "low", "medium", "high", "xhigh", "max"
-        ) else ""
+        config.reasoning_effort = normalize_reasoning_effort(config.reasoning_effort)
 
         # claude 桥接调参：思考预算非负（负数视为不注入）；effort 档位白名单外回落空（跟随 CLI 默认）
         try:

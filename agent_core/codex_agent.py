@@ -290,7 +290,8 @@ def _parse_line(line: str, step_counter: list, exec_ids: dict) -> list:
 
 
 async def run_stream(message: str, thread_id: str = "", workdir: str = "",
-                     model: str = "", resume: bool = True, provider: str = ""):
+                     model: str = "", resume: bool = True, provider: str = "",
+                     effort: str = ""):
     """跑一轮 codex，逐事件 yield 统一事件 dict。
 
     异常向上抛，由调用方转 SSE error。空闲超时杀进程（同 claude_agent）。
@@ -299,8 +300,10 @@ async def run_stream(message: str, thread_id: str = "", workdir: str = "",
     if not available():
         raise RuntimeError("codex CLI 未安装")
     try:
-        from config import AgentConfig
-        effort = (getattr(AgentConfig.load(), "reasoning_effort", "") or "").strip().lower()
+        from config import AgentConfig, normalize_reasoning_effort
+        effort = normalize_reasoning_effort(effort) or normalize_reasoning_effort(
+            getattr(AgentConfig.load(), "reasoning_effort", "")
+        )
     except Exception:
         effort = ""
     write_config(provider, model)

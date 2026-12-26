@@ -894,6 +894,7 @@ async function send(queuedText) {
         project_id: (typeof currentProjectId !== 'undefined' ? currentProjectId : '') || '',
         provider: _reqProvider,
         model: _reqModel,
+        reasoning_effort: (typeof composerReasoningEffort !== 'undefined' ? composerReasoningEffort : '') || '',
         agent: reqAgent,
       }),
     });

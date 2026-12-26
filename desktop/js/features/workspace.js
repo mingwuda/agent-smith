@@ -1304,17 +1304,34 @@ async function commitGenerate() {
   btn.disabled = true;
   btn.textContent = '⏳ 生成中…';
   status.className = 'commit-status';
-  status.textContent = '正在根据改动生成提交信息…';
+  const rawModel = (typeof composerProvider !== 'undefined' ? composerProvider : '') || '';
+  const modelLabel = rawModel && typeof composerModelLabel === 'function'
+    ? composerModelLabel(rawModel) : '当前模型';
+  status.textContent = '正在使用 ' + modelLabel + ' 生成提交信息…';
   try {
+    // 与发送区保持一致：提交信息使用当前用户选择的模型与思考档位。
+    const slash = rawModel.indexOf('/');
+    const provider = slash > 0 ? rawModel.slice(0, slash) : rawModel;
+    const model = slash > 0 ? rawModel.slice(slash + 1) : '';
     const res = await fetch('/files/generate-commit-message', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ project_id: currentProjectId || '' }),
+      body: JSON.stringify({
+        project_id: currentProjectId || '',
+        provider: provider,
+        model: model,
+        reasoning_effort: (typeof composerReasoningEffort !== 'undefined' ? composerReasoningEffort : '') || '',
+      }),
     });
     const d = await res.json();
     ta.value = d.message || '';
-    status.className = 'commit-status ok';
-    status.textContent = '✅ 已生成，可修改后提交';
+    if (d.fallback) {
+      status.className = 'commit-status err';
+      status.textContent = '⚠️ ' + modelLabel + ' 调用失败，已降级为规则生成（请检查额度或模型配置）';
+    } else {
+      status.className = 'commit-status ok';
+      status.textContent = '✅ 已使用 ' + modelLabel + ' 生成，可修改后提交';
+    }
   } catch (e) {
     status.className = 'commit-status err';
     status.textContent = '❌ 生成失败：' + (e && e.message ? e.message : e);
