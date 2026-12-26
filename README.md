@@ -7,9 +7,22 @@ Moss Agent 是一个本地/私有部署的桌面 AI 工作台。它基于 FastAP
 
 适合用作个人或团队内网的项目控制台：浏览工作区文件、运行 Python、搜索网页、管理 Git、生成文档、分析图片、委派子代理处理独立任务。代码编辑交给专业编辑器，这里只做决策与执行。
 
+**它不只是内置 Agent，更是一个可挂接多种 Coding Agent Harness 的桌面壳**：同一套会话、工作区、文件/终端工作台和事件流，既可驱动内置 LangGraph Agent，也可在发送区组合框直接切到 **Claude 模式**（Claude Code CLI 原生流式）或 **Codex 模式**（Codex CLI `exec --json` + 本机 Responses 协议桥），并通过表驱动定义与插件/Skills 机制继续扩展 **Hermes 及其他 Agent Harness**。
+
+| 模式 | 状态 | 运行方式 | 适用场景 |
+| --- | --- | --- | --- |
+| 🤖 Desktop Agent | 内置默认 | LangGraph ReAct + 全部内置工具/Skills/插件/记忆 | 通用桌面任务、文件/Git/浏览器/终端自动化 |
+| 🟠 **Claude 模式** | **正式集成** | 发送区切到 Claude，CLI `stream-json` 驱动 | 用 Claude Code 原生能力做编码、重构、长链路排查 |
+| 🔷 **Codex 模式** | **正式集成** | 发送区切到 Codex，CLI `exec --json` 驱动 + WorkBuddy shim `/v1/responses` 桥 | 用 OpenAI Codex CLI 做编码与终端任务，统一走当前模型路由 |
+| 👤 Hermes | 已注册，接入预留 | Agent 管理页表驱动检测 CLI 与版本 | 统一纳管本机 CLI harness，按同一入口扩展 |
+
+已在远程部署机实际验证 Claude 与 Codex 两条 CLI 链路。详见 [多 Agent 模式](#多-agent-模式) 与 [Harness 扩展能力](#harness-扩展能力)。
+
 ## 目录
 
 - [核心能力](#核心能力)
+- [多 Agent 模式](#多-agent-模式)
+- [Harness 扩展能力](#harness-扩展能力)
 - [快速开始](#快速开始)
 - [登录与多用户](#登录与多用户)
 - [模型配置](#模型配置)
@@ -100,6 +113,76 @@ Moss Agent 是一个本地/私有部署的桌面 AI 工作台。它基于 FastAP
 | WorkBuddy 网关 | 内置 OpenAI 兼容 shim，把 Agent 接到 WorkBuddy CN 网关，并提供 Codex Responses 协议桥；设置页一键同步 Token 并做端到端健康检查，macOS 下优先由 launchd 托管，同时提供 Anthropic 兼容入口供 Claude Code 接入 |
 | CLI Agents | Agent 管理页检测 Claude / Codex / Hermes 版本，Claude 与 Codex 支持 npm 一键安装或更新；聊天区可为当前会话绑定 Claude 或 Codex（仅流式 `/run/stream`），思考、命令执行、图片附件与工具轨迹实时透出并随回复落库，刷新后可回放 |
 | 交付保障 | 设置页支持单轮输出上限（LangChain / Claude 共用）及 Claude 思考预算；主模型 / Claude / Codex 的思考档位在发送区组合框按请求选择；内置 Agent 另有空闲超时重试、硬超时与早停续跑守卫。启动时后台检查应用更新，Agent 管理页提示 CLI 更新 |
+| **Agent 壳（Harness 扩展）** | 同一工作台壳挂接多套 Agent 后端：表驱动定义 + 会话级 Agent 绑定 + 多 harness Skills 目录兼容 + 插件/MCP；详见下方专章 |
+
+---
+
+
+<a href="#目录">⬆ 返回目录</a>
+
+## 多 Agent 模式
+
+Moss Agent 把「界面壳」和「执行引擎」分开：会话、项目工作区、右侧工作台（文件/更改/终端/浏览器）、多页签与 SSE 回放对所有模式通用；每个会话可独立选择由哪个 Agent 执行。发送区组合框里用树形面板同时选择 Agent、模型与思考档位（切换 Agent 会同步 `currentSessionAgent`，按请求写回会话绑定），切换会话自动恢复。
+
+### Claude 模式（正式集成）
+
+在发送区组合框把 Agent 切到 `🟠 Claude`，本会话后续消息即由本机 **Claude Code CLI** 执行，不再走 LangGraph 工具循环。
+
+- **驱动方式**：`agent_core/claude_agent.py` 以 `claude -p --output-format stream-json --verbose` 启动 CLI，逐事件解析成 `narration / thought / tool_start / tool_result / done` 推送到前端 SSE；每轮默认全新 CLI 会话，只注入最近若干条桌面历史摘要以控制 token 成本。
+- **模型接入**：默认注入 `ANTHROPIC_BASE_URL=http://127.0.0.1:15721` 走内置 WorkBuddy shim（Anthropic 协议转 WorkBuddy CN 上游），无需单独登录 Claude 即可使用；也可指定 `base_url` / `api_key` 直连任意 Anthropic 兼容端点（直连模式只设 `ANTHROPIC_AUTH_TOKEN`，避免双认证头 401）。
+- **实时体验**：思考内容逐 token 流式渲染并自动滚动，工具调用卡片与结果实时透出；图片/文档附件以本地绝对路径注入，由 Claude 原生视觉与 Read 工具处理。
+- **轨迹与回放**：事件实时落盘到 `~/.desktop_agent/users/<uid>/sessions/streams/<sid>/<message_id>.jsonl`，工具轨迹随回复存取；刷新页面或切走再切回都能从 `/sessions/{sid}/stream/active` 增量回放，不会丢进度。
+- **安装与更新**：左侧「Agent 管理」页可一键安装/更新 Claude Code（npm 全局 `@anthropic-ai/claude-code@latest`），并自动比对 npm 最新版显示「更新到 x.y.z」角标。
+- **边界**：Claude 会话只走流式 `POST /run/stream`（非流式 `/run` 仅服务内置 Desktop Agent）；模型由 CLI 自身配置决定，不受顶部主模型选择器影响；单行 stdout 连续 `IDLE_TIMEOUT=300s` 无输出会自动终止，防止上游挂死。
+
+### Codex 模式（正式集成）
+
+在发送区组合框把 Agent 切到 `🔷 Codex`，本会话后续消息由本机 **OpenAI Codex CLI** 执行。`codex-cli 0.180` 已在远程部署机实际验证跑通。
+
+- **驱动方式**：`agent_core/codex_agent.py` 以 `codex exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox` 启动单次 CLI 调用，按 `-m`（模型）、`--effort`（思考档位）、`-C`（工作目录）传参；`thread.started` 返回的 `thread_id` 落在会话的 `agent_session_id` 列，多轮用 `codex exec resume <thread_id>` 续接，同样只注入最近 N 条桌面历史摘要。二进制优先取 `PATH` 上的 `codex`，打包/特殊环境可用 `CODEX_AGENT_BIN` 指定。
+- **模型接入**：内置 shim 新增 `POST /v1/responses` 桥（`agent_core/codex_responses.py`），把 Codex 的 OpenAI Responses 协议翻译为 chat.completions，复用 shim 既有的 provider 路由、模型兜底与图片内联；每次调用前重写独立目录 `~/.desktop_agent/codex-home/config.toml`（`wire_api = "responses"`、`requires_openai_auth = false`），子进程只注入 `CODEX_HOME` 与 `CODEX_API_KEY`，并清除用户环境的 `OPENAI_API_KEY` / `OPENAI_BASE_URL`，**无需 ChatGPT 登录**即可走当前 provider / model。非 WorkBuddy provider 通过 shim `/p/<provider>` 前缀转发。
+- **实时体验**：`--json` 的 JSONL 事件（`item.started` / `item.completed` / `turn.completed` / `turn.failed`）映射为同一套 SSE 协议——`reasoning` → 思考、`command_execution` → 工具卡片与结果、`agent_message` → 最终回答；每 2 秒发心跳刷新前端活跃时间，避免长命令期间被误判为僵死流。发送区选中的思考档位透传为 `--effort`（未选时可用 `AGENT_REASONING_EFFORT` 兜底）。
+- **轨迹与回放**：与 Claude 分支共用 `agent_core/api/routes/agent.py` 的 `_cli_stream`——后台 driver 消费 CLI、事件落盘、HTTP 仅订阅 hub，刷新页面或切走再切回均可增量回放。
+- **安装与更新**：「Agent 管理」页一键安装/更新 `@openai/codex@latest`，同样支持 npm 最新版角标。
+- **边界**：仅走 `/run/stream`；单事件空闲 `CODEX_AGENT_IDLE_TIMEOUT=300s` 超时终止；无人值守使用官方全自动开关并关闭沙箱，工作区目录即实际安全边界，依赖上游模型行为自律。
+
+### Hermes（已注册，接入预留）
+
+`👤 Hermes`（Nous Research）已注册在 `AGENT_DEFINITIONS`，与 Claude / Codex 共用 `which` + `--version` 检测和版本角标；尚未接入安装源与会话运行 driver，可按下方扩展路径补齐。
+
+| 维度 | Desktop Agent | Claude 模式 | Codex 模式 | Hermes |
+| --- | --- | --- | --- | --- |
+| 运行引擎 | LangGraph ReAct + 内置工具集 | Claude Code CLI `stream-json` | Codex CLI `exec --json` | 待接入对应 CLI driver |
+| 会话切换 | 默认 | 发送区组合框 / 会话绑定 | 发送区组合框 / 会话绑定 | Agent 管理页可见、不可切会话 |
+| CLI 检测与版本角标 | 内置 | ✅ npm 安装/更新 + 版本检测 | ✅ npm 安装/更新 + 版本检测 | ✅ 版本检测；安装待接入 |
+| 工具与 Skills | 全部内置工具 + 插件 + MCP | CLI 原生工具 + 项目 Skills | CLI 原生工具 + 项目 Skills | 由各自 CLI 决定 |
+| 模型路由 | 顶部模型选择器 | shim Anthropic 入口或直连端点 | shim `/v1/responses` 桥，无需登录 | — |
+| 流式与回放 | `/run` + `/run/stream` | 仅 `/run/stream`，逐 token 思考 + 事件落盘回放 | 仅 `/run/stream`，2s 心跳 + 事件落盘回放 | 待接入 |
+
+---
+
+
+<a href="#目录">⬆ 返回目录</a>
+
+## Harness 扩展能力
+
+设计目标是让 Moss Agent 成为**统一的 Agent 桌面壳**，而不是只绑定某一种 Agent 实现。Claude 与 Codex 两套正式 driver 就是按这套扩展面落地的。扩展面分布在五个位置：
+
+| 扩展点 | 代码位置 | 作用 | 扩展方式 |
+| --- | --- | --- | --- |
+| Agent 定义表 | `agent_core/api/routes/agents.py` `AGENT_DEFINITIONS` | 驱动 Agent 管理页卡片与 `GET /agents/status`、`which` + `--version` 检测 | 新增一条 `{id, name, provider, icon, command, tags}` 即出现在管理页 |
+| 安装/更新源 | `agent_core/api/routes/agents.py` `_NPM_PACKAGES` / `agent_install_or_update` | 白名单 + 固定命令安装/升级 CLI，不开放任意命令执行 | 按 `req.agent` 分发各自包管理器命令（claude / codex 已接 npm） |
+| 会话执行驱动 | `agent_core/api/routes/agent.py` `CLI_AGENTS` / `_cli_stream` / `/run/stream` | 按会话绑定把请求分发给对应引擎，统一 hub、落盘与回放 | 新增 `*_agent.py` stream driver 并在 `CLI_AGENTS` 登记 |
+| Skills 目录兼容 | `agent_core/main.py`、`agent_core/skills/loader.py` | 复用已有 `SKILL.md`，兼容 YAML frontmatter | 已支持 `.opencode/skills/`、`.claude/skills/`、`.agents/skills/`、项目 `skills/`、`AGENT_SKILLS_DIR` |
+| 能力插件与网关 | `agent_core/plugin_loader.py`、`agent_core/mcp_tools.py`、`agent_core/workbuddy_gateway.py` | 自定义工具、事件钩子、SSE 事件、前端注入与 MCP 工具；另提供 OpenAI / Anthropic 兼容入口 | 在 `plugin_dirs` 叠加插件目录；或让 Claude Code / Codex 等外部 harness 反向接入本网关 |
+
+**接入一个新的 Coding Agent Harness（如 Hermes）的最小路径**：
+
+1. 在 `AGENT_DEFINITIONS` 增加定义，`GET /agents/status` 自动获得检测与卡片展示；
+2. 在 `_NPM_PACKAGES` 或 `agent_install_or_update` 补该 CLI 的安装/更新命令（固定命令数组，沿用 agent 白名单）；
+3. 新增一个 `*_agent.py` stream driver，把 CLI 的流式输出映射为现有 SSE 事件（`token / thought / narration / tool_start / tool_result / done`），加入 `CLI_AGENTS` 并在 `_cli_stream` 分发，最后在前端 `desktop/js/features/settings.js` 的 `COMPOSER_AGENTS` 与 `agent-center.js` 加入该 id。
+
+因为会话存储、事件落盘、三段式输出卡片、工作台与回放机制都是模式无关的，新 harness 只需实现"CLI → SSE 事件"这一段，即可复用整套桌面壳；`claude_agent.py` 与 `codex_agent.py` 可直接作为参照模板。
 
 ---
 
@@ -315,6 +398,7 @@ MiMo 系列模型有特殊处理：当本轮包含图片，且当前模型名包
 帮我规划一个博客系统，列出 Todo 清单并逐步完成
 帮我分析这个项目的代码结构，生成一个改进建议报告
 在终端里看一下当前目录
+本会话切到 Claude 模式，帮我重构这个模块并跑测试
 ```
 
 ### Git 工具边界
@@ -1446,6 +1530,7 @@ desktop-agent/
 │   ├── agent_run.py            # LangGraph 流式执行/SSE
 │   ├── agent_chat.py           # 模型调用/反思
 │   ├── agent_helpers.py        # 上下文压缩/todo 守卫
+│   ├── claude_agent.py         # Claude Code CLI stream-json 驱动
 │   ├── tool_result.py          # 工具结果状态分类
 │   ├── claude_agent.py         # Claude CLI stream-json 通道
 │   ├── codex_agent.py          # Codex CLI exec --json 通道
@@ -1466,7 +1551,8 @@ desktop-agent/
 │   │   ├── deps.py             # 认证依赖（get_current_user、require_admin）
 │   │   ├── auth.py             # 登录/登出/修改密码路由
 │   │   └── routes/
-│   │       ├── agent.py        # /run、/run/stream 路由
+│   │       ├── agent.py        # /run、/run/stream 路由（按会话分发执行引擎）
+│   │       ├── agents.py       # Agent 定义表、CLI 检测与安装/更新
 │   │       ├── sessions.py     # 会话 CRUD（Web + 微信独立命名空间）
 │   │       ├── skills.py       # Skills 列表与热加载
 │   │       ├── artifacts.py    # 文件制品下载与预览
@@ -1529,6 +1615,7 @@ desktop-agent/
 │       └── todo_tools.py       # Todo 清单任务分解与进度跟踪
 ├── desktop/
 │   ├── index.html              # 单页前端（已拆分为 js/styles/libs 子目录）
+│   ├── js/features/agent-center.js # Agent 管理页（表驱动卡片与安装/更新）
 │   ├── js/features/workbench*.js  # 右侧工作台前端逻辑
 │   ├── styles/workbench.css    # 工作台样式
 │   └── libs/xterm*             # vendored xterm.js UMD 构建

@@ -6,6 +6,17 @@ Moss Agent is a locally hosted, private desktop AI agent. It is built with FastA
 
 It works well as a personal or intranet team assistant for reading and writing workspace files, running Python, searching the web, managing Git, generating documents, analyzing images, and delegating independent tasks to subagents.
 
+**More than a single built-in agent, it is a desktop shell that hosts multiple Coding Agent Harnesses**: one set of sessions, workspaces, workbench panels, and SSE events can drive the built-in LangGraph Agent, **Claude mode** (native Claude Code CLI streaming), or **Codex mode** (Codex CLI `exec --json` plus a local Responses protocol bridge), while a table-driven registry, Skills, and plugin/MCP hooks make it straightforward to extend to **Hermes and other Agent Harnesses**.
+
+| Mode | Status | Runtime | Best for |
+| --- | --- | --- | --- |
+| 🤖 Desktop Agent | Built-in default | LangGraph ReAct + all built-in tools, Skills, plugins, memory | General desktop tasks, file/Git/browser/terminal automation |
+| 🟠 **Claude mode** | **Fully integrated** | Switch the composer picker to Claude; CLI `stream-json` driver | Native Claude Code coding, refactoring, long investigations |
+| 🔷 **Codex mode** | **Fully integrated** | Switch the composer picker to Codex; CLI `exec --json` driver + WorkBuddy shim `/v1/responses` bridge | OpenAI Codex CLI coding and terminal tasks on the current model route |
+| 👤 Hermes | Registered, driver pending | Table-driven CLI detection in the Agent Center | Managing local CLI harnesses from one unified entry point |
+
+Both CLI chains have been verified in production on the remote deployment host. See [Multi-Agent Modes](#multi-agent-modes) and [Harness Extensibility](#harness-extensibility) below.
+
 ---
 
 ## Core Features
@@ -53,6 +64,70 @@ It works well as a personal or intranet team assistant for reading and writing w
 | WorkBuddy Gateway | Built-in OpenAI-compatible shim connecting the Agent to the WorkBuddy CN gateway, with a Codex Responses protocol bridge. Settings support one-click token sync and end-to-end health checks; on macOS, launchd management is preferred. Also exposes an Anthropic-compatible entry point for Claude Code |
 | CLI Agents | Agent Center detects Claude / Codex / Hermes versions and supports npm one-click install/update for Claude and Codex; the composer can bind either CLI to the current session (streaming-only via `/run/stream`). Thinking, command execution, image attachments, and tool traces stream live, persist with the reply, and replay after refresh |
 | Delivery safeguards | Settings provide per-turn output limits (shared by LangChain / Claude) and Claude thinking budget; main-model / Claude / Codex reasoning effort is selected per request in the composer picker; the built-in Agent also has idle-timeout retries, hard timeout, and an early-stop guard. The app checks for updates at startup, and Agent Center surfaces CLI updates |
+| **Agent Shell (Harness Extensibility)** | One desktop shell hosting multiple Agent backends: table-driven definitions + session-level binding + multi-harness Skills directories + plugins/MCP; see the dedicated section below |
+
+---
+
+## Multi-Agent Modes
+
+Moss Agent separates the **UI shell** from the **execution engine**: sessions, project workspaces, the right-hand workbench (Files / Changes / Terminal / Browser), tabbed chats, and SSE replay are shared across modes, while each session can pick its own Agent. The composer's floating tree picker selects Agent, model, and reasoning effort together; choosing an Agent updates `currentSessionAgent` and is persisted on the session binding, so switching sessions restores it automatically.
+
+### Claude Mode (Fully Integrated)
+
+Select `🟠 Claude` in the composer picker; subsequent messages in that session run through the local **Claude Code CLI** instead of the LangGraph tool loop.
+
+- **Driver**: `agent_core/claude_agent.py` launches `claude -p --output-format stream-json --verbose` and maps events to `narration / thought / tool_start / tool_result / done` over SSE; each turn starts a fresh CLI session with only a recent summary of desktop history injected to control token cost.
+- **Model wiring**: by default `ANTHROPIC_BASE_URL=http://127.0.0.1:15721` routes through the built-in WorkBuddy shim (Anthropic → WorkBuddy CN), so Claude Code works without a separate login; you can also specify `base_url` / `api_key` to connect directly to any Anthropic-compatible endpoint (direct mode sets only `ANTHROPIC_AUTH_TOKEN` to avoid dual-header 401).
+- **Live experience**: thinking text streams token by token with auto-scroll; tool cards and results stream live; image/document attachments are passed as local paths for Claude's native vision and Read tool.
+- **Traces and replay**: events are written to `~/.desktop_agent/users/<uid>/sessions/streams/<sid>/<message_id>.jsonl`; refreshing or returning to the session replays missing events via `/sessions/{sid}/stream/active`.
+- **Install / update**: the left-hand Agent Center installs or upgrades Claude Code via npm (`@anthropic-ai/claude-code@latest`) and checks npmmirror for a newer version badge.
+- **Boundaries**: Claude sessions only use `POST /run/stream` (non-streaming `/run` serves built-in Desktop Agent only); the model is controlled by the CLI, not the top main-model selector; `IDLE_TIMEOUT=300s` terminates stalled stdout to prevent hangs.
+
+### Codex Mode (Fully Integrated)
+
+Select `🔷 Codex` in the composer picker; subsequent messages in that session run through the local **OpenAI Codex CLI**. `codex-cli 0.180` has been verified end-to-end on the remote deployment host.
+
+- **Driver**: `agent_core/codex_agent.py` launches `codex exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox` with `-m` (model), `--effort` (reasoning effort), and `-C` (workdir). The `thread_id` from `thread.started` is stored in the session's `agent_session_id` column and reused via `codex exec resume <thread_id>`; only a recent summary of desktop history is injected per turn. The binary comes from `PATH` (`codex`) or can be pinned with `CODEX_AGENT_BIN`.
+- **Model wiring**: the shim's `POST /v1/responses` bridge (`agent_core/codex_responses.py`) translates Codex's OpenAI Responses protocol into chat.completions, reusing the shim's provider routing, model fallback, and inline image handling. Before each call it rewrites an isolated `~/.desktop_agent/codex-home/config.toml` (`wire_api = "responses"`, `requires_openai_auth = false`); the child process receives only `CODEX_HOME` and `CODEX_API_KEY` and has `OPENAI_API_KEY` / `OPENAI_BASE_URL` stripped, so **no ChatGPT login is required** and the current provider/model route applies. Non-WorkBuddy providers forward via the shim's `/p/<provider>` prefix.
+- **Live experience**: `--json` JSONL events (`item.started` / `item.completed` / `turn.completed` / `turn.failed`) map to the same SSE protocol — `reasoning` → thought, `command_execution` → tool card/result, `agent_message` → final answer. A 2s heartbeat keeps the frontend liveness timer fresh during long commands. The reasoning effort chosen in the composer is passed as `--effort` (with `AGENT_REASONING_EFFORT` as fallback).
+- **Traces and replay**: shares `_cli_stream` in `agent_core/api/routes/agent.py` with Claude — a background driver consumes the CLI, events are persisted, and HTTP is only a hub subscriber, so refreshing or returning to the session replays progress without re-running.
+- **Install / update**: the Agent Center installs or upgrades `@openai/codex@latest` via npm with the same version badge.
+- **Boundaries**: streaming-only (`/run/stream`); `CODEX_AGENT_IDLE_TIMEOUT=300s` aborts stalled events; unattended execution uses the official approval/sandbox bypass flag, so the workspace directory is the practical safety boundary.
+
+### Hermes (Registered, Driver Pending)
+
+`👤 Hermes` (Nous Research) is registered in `AGENT_DEFINITIONS` with the same `which` + `--version` detection and version badge as Claude / Codex. Its install source and session run driver are not wired yet; follow the extension path below.
+
+| Dimension | Desktop Agent | Claude Mode | Codex Mode | Hermes |
+| --- | --- | --- | --- | --- |
+| Runtime engine | LangGraph ReAct + built-in tools | Claude Code CLI `stream-json` | Codex CLI `exec --json` | Pending CLI driver |
+| Session switching | Default | Composer picker / session binding | Composer picker / session binding | Visible in Agent Center, not selectable |
+| CLI detection & version badge | Built-in | ✅ npm install/update + version check | ✅ npm install/update + version check | ✅ version check; install pending |
+| Tools & Skills | All built-in tools + plugins + MCP | CLI-native tools + project Skills | CLI-native tools + project Skills | Determined by each CLI |
+| Model routing | Top model selector | shim Anthropic entry or direct endpoint | shim `/v1/responses` bridge, no login | — |
+| Streaming & replay | `/run` + `/run/stream` | `/run/stream` only, token streaming + event replay | `/run/stream` only, 2s heartbeat + event replay | Pending |
+
+---
+
+## Harness Extensibility
+
+The goal is to make Moss Agent a **unified desktop shell for Agent harnesses**, not a client tied to one implementation. The Claude and Codex drivers are both built on these five extension surfaces:
+
+| Extension point | Location | Role | How to extend |
+| --- | --- | --- | --- |
+| Agent definition table | `agent_core/api/routes/agents.py` `AGENT_DEFINITIONS` | Drives Agent Center cards, `GET /agents/status`, `which` + `--version` detection | Add one `{id, name, provider, icon, command, tags}` entry |
+| Install / update source | `agent_core/api/routes/agents.py` `_NPM_PACKAGES` / `agent_install_or_update` | Allowlisted fixed commands for CLI install/upgrade (no arbitrary shell) | Dispatch per `req.agent` package manager command (claude / codex → npm implemented) |
+| Session execution driver | `agent_core/api/routes/agent.py` `CLI_AGENTS` / `_cli_stream` / `/run/stream` | Routes a session's requests to the chosen engine, sharing hub, persistence, and replay | Add a `*_agent.py` stream driver and register it in `CLI_AGENTS` |
+| Skills directories | `agent_core/main.py`, `agent_core/skills/loader.py` | Reuses `SKILL.md` with YAML frontmatter | Already supports `.opencode/skills/`, `.claude/skills/`, `.agents/skills/`, project `skills/`, `AGENT_SKILLS_DIR` |
+| Plugins & gateway | `agent_core/plugin_loader.py`, `agent_core/mcp_tools.py`, `agent_core/workbuddy_gateway.py` | Custom tools, event hooks, SSE events, frontend injection, MCP tools; OpenAI/Anthropic-compatible entry points | Stack plugin directories via `plugin_dirs`, or let external harnesses such as Claude Code / Codex use the gateway as their model backend |
+
+**Minimal path to wire up a new Coding Agent Harness (e.g. Hermes)**:
+
+1. Add a row to `AGENT_DEFINITIONS` — `GET /agents/status` picks up detection and the card automatically.
+2. Add its install/update command to `_NPM_PACKAGES` or `agent_install_or_update` (fixed command array, same agent allowlist).
+3. Add a `*_agent.py` stream driver mapping the CLI's streaming output to the existing SSE events (`token / thought / narration / tool_start / tool_result / done`), register it in `CLI_AGENTS` and dispatch from `_cli_stream`, then add the id to `COMPOSER_AGENTS` in `desktop/js/features/settings.js` and to `agent-center.js`.
+
+Session storage, event persistence, three-part output cards, the workbench, and replay are all mode-agnostic, so a new harness only needs to implement the "CLI → SSE events" bridge to reuse the entire desktop shell; `claude_agent.py` and `codex_agent.py` serve as ready templates.
 
 ---
 
@@ -970,6 +1045,7 @@ desktop-agent/
 │   ├── agent_run.py            # Agent run-loop mixin
 │   ├── agent_chat.py           # Agent chat mixin
 │   ├── agent_helpers.py        # Agent helper mixin
+│   ├── claude_agent.py         # Claude Code CLI stream-json driver
 │   ├── tool_result.py          # Tool result status classification
 │   ├── claude_agent.py         # Claude CLI stream-json channel
 │   ├── codex_agent.py          # Codex CLI exec --json channel
@@ -988,6 +1064,8 @@ desktop-agent/
 │   ├── user_manager.py         # Multi-user data directories
 │   ├── network_resolver.py     # DNS fallback resolver
 │   ├── api/routes/
+│   │   ├── agent.py            # /run, /run/stream (dispatch by session agent)
+│   │   ├── agents.py           # Agent definitions, CLI detection, install/update
 │   │   ├── terminal.py         # Interactive terminal WebSocket route
 │   │   ├── browser.py          # Browser live-view / takeover routes
 │   │   ├── projects.py         # Project routes
@@ -1036,6 +1114,7 @@ desktop-agent/
 │       └── mcp_tools.py        # MCP tools
 ├── desktop/
 │   ├── index.html              # Single-page frontend with built-in i18n
+│   ├── js/features/agent-center.js # Agent Center (table-driven cards, install/update)
 │   ├── js/features/workbench*.js  # Workbench dock feature modules
 │   ├── styles/workbench.css    # Workbench dock styles
 │   └── libs/xterm*             # Vendored xterm.js + FitAddon UMD builds
