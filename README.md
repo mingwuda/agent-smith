@@ -99,7 +99,7 @@ Moss Agent 是一个本地/私有部署的桌面 AI 工作台。它基于 FastAP
 | 异步任务跟进 | `run_shell` 长任务自动转后台，配合 `get_async_task` / `wait_async_task` / `cancel_async_task` / `list_async_tasks` 跟进（自适应轮询，进程级内存态） |
 | WorkBuddy 网关 | 内置 OpenAI 兼容 shim，把 Agent 接到 WorkBuddy CN 网关，并提供 Codex Responses 协议桥；设置页一键同步 Token 并做端到端健康检查，macOS 下优先由 launchd 托管，同时提供 Anthropic 兼容入口供 Claude Code 接入 |
 | CLI Agents | Agent 管理页检测 Claude / Codex / Hermes 版本，Claude 与 Codex 支持 npm 一键安装或更新；聊天区可为当前会话绑定 Claude 或 Codex（仅流式 `/run/stream`），思考、命令执行、图片附件与工具轨迹实时透出并随回复落库，刷新后可回放 |
-| 交付保障 | 设置页支持单轮输出上限（LangChain / Claude 共用）、主模型思考档位（LangChain / Codex 共用）及 Claude 思考预算 / 努力档位；内置 Agent 另有空闲超时重试、硬超时与早停续跑守卫。启动时后台检查应用更新，Agent 管理页提示 CLI 更新 |
+| 交付保障 | 设置页支持单轮输出上限（LangChain / Claude 共用）及 Claude 思考预算；主模型 / Claude / Codex 的思考档位在发送区组合框按请求选择；内置 Agent 另有空闲超时重试、硬超时与早停续跑守卫。启动时后台检查应用更新，Agent 管理页提示 CLI 更新 |
 
 ---
 
@@ -217,12 +217,12 @@ python generate_login_url.py --host 127.0.0.1 --port 8899 --expires 300 --user a
 | 上下文窗口 | 当前模型最大上下文长度；留空时按模型名内置估算 |
 | 压缩触发阈值 | 全局上下文压缩触发比例（占窗口），`0` = 自动；合法区间 `(0, 0.95]`，per-model 策略优先 |
 | 单轮输出上限 | 每次 LLM 回复的 token 硬上限，默认 `8192`；`0` 不下发，LangChain 与 Claude 通道共用 |
-| 思考档位 | 主模型 `reasoning.effort`，可选 `none/minimal/low/medium/high/xhigh/max`；留空跟随模型，Codex 透传为 `--effort`。发送区模型浮层也可按当前请求选择档位，无需重启 Agent |
 | 模型空闲超时 | 单轮 LLM 连续无有效进展多少秒后触发重试，默认 `60` |
 | 模型空闲重试次数 | 空闲超时后最多重试次数，默认 `3`；`0` 不重试 |
 | 单轮硬超时 | 单次 LLM 调用累计超过该秒数强制终止（即使仍有进展或重试），默认 `600` |
 | Claude 思考预算 | 仅 Claude CLI 会话：限制思考 token 预算；`0` 不注入（跟随 CLI 自适应思考） |
-| Claude 努力档位 | 仅 Claude CLI 会话：`low/medium/high/xhigh/max`；留空跟随 CLI 默认 |
+
+主模型 / Claude / Codex 的思考档位统一在发送区模型组合框中选择（`none/minimal/low/medium/high/xhigh/max`），按当前请求生效，无需重启 Agent；不再在设置页提供全局档位。
 
 配置保存到：
 
@@ -253,7 +253,7 @@ python generate_login_url.py --host 127.0.0.1 --port 8899 --expires 300 --user a
 | `AGENT_LLM_HARD_TIMEOUT_SECONDS` | 单次 LLM 调用硬超时秒数 | `600` | 可选 |
 | `AGENT_CONTEXT_WINDOW_TOKENS` | 手动指定模型上下文窗口 | 自动识别 | 可选 |
 | `AGENT_LLM_MAX_OUTPUT_TOKENS` | 单轮模型输出 token 上限，`0` 不下发 | `8192` | 可选 |
-| `AGENT_REASONING_EFFORT` | 主模型思考档位，非法值回落为空 | 空 | 可选 |
+| `AGENT_REASONING_EFFORT` | 主模型思考档位默认值（发送区未显式选择时生效），非法值回落为空 | 空 | 可选 |
 | `AGENT_API_HOST_IPS` | 自定义模型网关 DNS 兜底 IP 列表 | 空 | 可选 — 仅网络排障时使用 |
 | `DESKTOP_AGENT_AUTH_COOKIE_SECURE` | Cookie 是否仅 HTTPS 发送 | `0` | 可选 — 公网 HTTPS 部署建议设为 `1` |
 | `AGENT_IMAGE_COMPRESS` | 图片压缩开关（0 关闭） | `1` | 可选 |
@@ -298,7 +298,7 @@ MiMo 系列模型有特殊处理：当本轮包含图片，且当前模型名包
 - 设置入口在右上角用户菜单（不再是顶部 ⚙️ 按钮）
 - 右上角开关可展开/收起右侧工作台
 - 执行中点击“停止”终止当前任务
-- 底部发送区可为当前会话选择 Desktop Agent / Claude / Codex；模型与思考档位使用同一个可展开的浮动树形面板（不再使用原生下拉框），分别选择后随当前请求生效。左侧 Agent 管理页可检测并安装 / 更新 Claude、Codex；Claude 使用“Claude 思考预算 / 努力档位”，Codex 使用主模型“思考档位”（`--effort`）并依赖本机 WorkBuddy shim
+- 底部发送区可为当前会话选择 Desktop Agent / Claude / Codex；模型与思考档位使用同一个可展开的浮动树形面板（不再使用原生下拉框），分别选择后随当前请求生效。左侧 Agent 管理页可检测并安装 / 更新 Claude、Codex；Claude 另可在设置页配置“Claude 思考预算”，Codex 将选择的思考档位透传为 `--effort` 并依赖本机 WorkBuddy shim
 
 示例问题：
 
@@ -1040,7 +1040,7 @@ nohup .venv/bin/python agent_core/workbuddy_gateway.py 15721 \
 
 > **注意**：「同步」只做 **校验 + 拉起 shim + 健康检查**，不逆向解密 WorkBuddy 桌面端的加密 auth 文件。token 过期时的正确恢复路径是：**先在 WorkBuddy 桌面端重新登录（会重新生成明文副本），再点同步**。
 
-Codex CLI 通过 shim 的 `/v1/responses` 桥使用当前 provider / model（非 WorkBuddy Provider 走 `/p/<provider>` 前缀转发到其配置的上游）；配置中的思考档位会透传为 Codex `--effort`。使用 Codex 前需确保 shim 已启动。
+Codex CLI 通过 shim 的 `/v1/responses` 桥使用当前 provider / model（非 WorkBuddy Provider 走 `/p/<provider>` 前缀转发到其配置的上游）；发送区选择的思考档位会透传为 Codex `--effort`（未选择时可用 `AGENT_REASONING_EFFORT` 提供默认值）。使用 Codex 前需确保 shim 已启动。
 
 ---
 

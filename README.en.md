@@ -52,7 +52,7 @@ It works well as a personal or intranet team assistant for reading and writing w
 | Async task tracking | Long `run_shell` runs are auto-backgrounded and tracked via `get_async_task` / `wait_async_task` / `cancel_async_task` / `list_async_tasks` (adaptive polling, in-process memory) |
 | WorkBuddy Gateway | Built-in OpenAI-compatible shim connecting the Agent to the WorkBuddy CN gateway, with a Codex Responses protocol bridge. Settings support one-click token sync and end-to-end health checks; on macOS, launchd management is preferred. Also exposes an Anthropic-compatible entry point for Claude Code |
 | CLI Agents | Agent Center detects Claude / Codex / Hermes versions and supports npm one-click install/update for Claude and Codex; the composer can bind either CLI to the current session (streaming-only via `/run/stream`). Thinking, command execution, image attachments, and tool traces stream live, persist with the reply, and replay after refresh |
-| Delivery safeguards | Settings provide per-turn output limits (shared by LangChain / Claude), main-model reasoning effort (shared by LangChain / Codex), and Claude thinking budget / effort level; the built-in Agent also has idle-timeout retries, hard timeout, and an early-stop guard. The app checks for updates at startup, and Agent Center surfaces CLI updates |
+| Delivery safeguards | Settings provide per-turn output limits (shared by LangChain / Claude) and Claude thinking budget; main-model / Claude / Codex reasoning effort is selected per request in the composer picker; the built-in Agent also has idle-timeout retries, hard timeout, and an early-stop guard. The app checks for updates at startup, and Agent Center surfaces CLI updates |
 
 ---
 
@@ -153,12 +153,12 @@ Open **Settings** in the top-right corner to configure:
 | Context window | Max context length for the current model; inferred from model name when blank |
 | Compaction ratio | Global context-compaction trigger ratio (`0` = auto, valid `(0, 0.95]`; per-model policies take precedence) |
 | Max output tokens | Hard token limit per LLM reply, default `8192`; `0` omits it. Shared by LangChain and Claude channels |
-| Reasoning effort | Main-model `reasoning.effort`: `none/minimal/low/medium/high/xhigh/max`; leave blank to follow the model. Codex receives it as `--effort`. The composer model popover can also override it per request without restarting the Agent |
 | Model idle timeout | Seconds without meaningful progress before a single LLM call is retried, default `60` |
 | Model idle retries | Max retries after an idle timeout, default `3`; `0` disables retries |
 | Hard timeout | Maximum wall-clock seconds for one LLM call (even with progress or retries), default `600` |
 | Claude thinking budget | Claude CLI sessions only: caps thinking tokens; `0` injects nothing (CLI-adaptive thinking) |
-| Claude effort level | Claude CLI sessions only: `low/medium/high/xhigh/max`; leave blank to follow the CLI default |
+
+Reasoning effort for Desktop Agent / Claude / Codex is chosen in the composer model popover (`none/minimal/low/medium/high/xhigh/max`) and applies to the current request without restarting the Agent; the Settings page no longer exposes a global effort selector.
 
 Configuration is saved to:
 
@@ -186,7 +186,7 @@ Common environment variables:
 | `AGENT_LLM_HARD_TIMEOUT_SECONDS` | Hard wall-clock timeout for a single LLM call | `600` | Optional |
 | `AGENT_CONTEXT_WINDOW_TOKENS` | Manual model context window | auto-detect | Optional |
 | `AGENT_LLM_MAX_OUTPUT_TOKENS` | Per-turn model output token limit; `0` omits it | `8192` | Optional |
-| `AGENT_REASONING_EFFORT` | Main-model reasoning effort; invalid values fall back to empty | empty | Optional |
+| `AGENT_REASONING_EFFORT` | Default main-model reasoning effort (used when the composer picker has no explicit selection); invalid values fall back to empty | empty | Optional |
 | `AGENT_API_HOST_IPS` | Fallback DNS IP list for custom model gateways | empty | Optional — troubleshooting only |
 | `AGENT_IMAGE_COMPRESS` | Enable image compression (`0` disables) | `1` | Optional |
 | `AGENT_IMAGE_MAX_EDGE` | Max image edge in pixels before compression | `1280` | Optional |
@@ -229,7 +229,7 @@ The composer supports:
 - `Cmd/Ctrl + Enter` to send
 - Direct image paste
 - Document attachments (PDF / Word / Excel)
-- Bind Desktop Agent, Claude, or Codex for the current session in the composer; model and reasoning effort share one expandable floating tree popover (no native select), and both apply to the current request. Agent Center detects and installs / updates the CLIs; Claude uses its thinking budget / effort level, while Codex uses the main reasoning effort (`--effort`) and requires the local WorkBuddy shim
+- Bind Desktop Agent, Claude, or Codex for the current session in the composer; model and reasoning effort share one expandable floating tree popover (no native select), and both apply to the current request. Agent Center detects and installs / updates the CLIs; Claude also has a thinking-budget setting in Settings, while Codex receives the selected reasoning effort as `--effort` and requires the local WorkBuddy shim
 - Text typed during a run is queued; `↑` promotes it to an immediate intervention, `×` removes it
 - If the session already has an active run, new messages enter the turn queue and are processed after the current task finishes
 - **Settings** now lives in the top-right user menu (no longer a top-bar ⚙️ button)
@@ -720,7 +720,7 @@ nohup .venv/bin/python agent_core/workbuddy_gateway.py 15721 \
 
 > **Note**: "Sync" only validates, starts the shim, and health-checks — it does **not** reverse-decrypt the WorkBuddy desktop app's encrypted auth file. When the token expires, log in again in the WorkBuddy desktop app (which regenerates the plaintext copy), then click sync.
 
-The Codex CLI uses the shim's `/v1/responses` bridge with the current provider / model (non-WorkBuddy providers route through the `/p/<provider>` prefix to their configured upstream); the configured reasoning effort is passed to Codex as `--effort`. Make sure the shim is running before using Codex.
+The Codex CLI uses the shim's `/v1/responses` bridge with the current provider / model (non-WorkBuddy providers route through the `/p/<provider>` prefix to their configured upstream); the reasoning effort selected in the composer is passed to Codex as `--effort` (or `AGENT_REASONING_EFFORT` supplies the default). Make sure the shim is running before using Codex.
 
 ---
 

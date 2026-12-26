@@ -100,16 +100,11 @@ function composerModelLabel(value) {
 }
 
 function composerEffortEffective() {
-  return composerReasoningEffort || (settingsData && settingsData.reasoning_effort) || '';
+  return composerReasoningEffort || '';
 }
 
 function composerEffortOptionLabel(value) {
-  if (!value) {
-    const inherited = (settingsData && settingsData.reasoning_effort) || '';
-    return inherited
-      ? t('composerEffortDefaultWithValue', { effort: inherited })
-      : t('composerEffortDefault');
-  }
+  if (!value) return t('composerEffortDefault');
   return t('composerEffortOption_' + value);
 }
 
@@ -914,9 +909,7 @@ async function saveSettings() {
         llm_idle_max_retries: Number(document.getElementById('s-llm-idle-retries').value || 2),
         llm_hard_timeout_seconds: Number(document.getElementById('s-llm-hard-timeout').value || 600),
         llm_max_output_tokens: Number(document.getElementById('s-llm-max-output-tokens').value || 0),
-        reasoning_effort: document.getElementById('s-reasoning-effort')?.value || '',
         claude_thinking_budget: Number(document.getElementById('s-claude-thinking-budget').value || 0),
-        claude_effort_level: document.getElementById('s-claude-effort-level').value || '',
         provider_order: settingsData?.provider_order || Object.keys(settingsData?.providers || {}),
         model_order: (() => {
           const out = {};
@@ -1223,14 +1216,10 @@ function renderParamsFields(data) {
   if (hard) hard.value = data.llm_hard_timeout_seconds ?? 600;
   const maxOut = document.getElementById('s-llm-max-output-tokens');
   if (maxOut) maxOut.value = data.llm_max_output_tokens ?? 8192;
-  const reasoningEffort = document.getElementById('s-reasoning-effort');
-  if (reasoningEffort) reasoningEffort.value = data.reasoning_effort || '';
 
   // ── claude 桥接调参 ──
   const clBudget = document.getElementById('s-claude-thinking-budget');
-  const clEffort = document.getElementById('s-claude-effort-level');
   if (clBudget) clBudget.value = data.claude_thinking_budget ?? 0;
-  if (clEffort) clEffort.value = data.claude_effort_level || '';
 
   // ── 上下文窗口 & 压缩阈值 ──
   const ctxWin = document.getElementById('s-context-window');

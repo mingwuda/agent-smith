@@ -6,6 +6,7 @@
  *  A2 面板内同时存在模型与思考档位两个可展开分组
  *  A3 选项用 radio 渲染，模型/档位选择不自动关闭面板
  *  A4 发送请求携带 reasoning_effort
+ *  A11 设置页不再保留重复的思考档位入口
  */
 const fs = require('fs');
 const path = require('path');
@@ -68,6 +69,10 @@ ok(sessionCenter.includes('COMPOSER_AGENT_ICONS') && sessionCenter.includes('_br
   css.includes('.sc-card-avatar.has-svg svg') && css.includes('.sc-mini-av.bot.has-svg svg') &&
   css.includes('.sc-picker-icon.has-svg svg'),
   'A10 会话中心卡片、Agent 小头像与新建会话选择器使用真实品牌 SVG 图标');
+ok(!html.includes('id="s-reasoning-effort"') && !html.includes('id="s-claude-effort-level"') &&
+  !settings.includes('s-reasoning-effort') && !settings.includes('s-claude-effort-level') &&
+  !settings.includes('settingsData.reasoning_effort') && !settings.includes('composerEffortDefaultWithValue'),
+  'A11 参数设置页已移除重复的思考档位，统一由发送区组合框设置');
 
 console.log(`\n${fail === 0 ? 'ALL PASS' : 'FAILED'} (${pass}/${pass + fail})`);
 process.exit(fail === 0 ? 0 : 1);
