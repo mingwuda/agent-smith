@@ -672,6 +672,10 @@ function beginRoundRender(rt) {
   var responseCard = document.createElement('div');
   responseCard.className = 'agent-response';
   responseCard.dataset.roundId = 'r-' + Date.now() + '-' + (rt ? rt.key : 'x');
+  const roundAgent = (rt && rt.agent) ||
+    (typeof composerAgent !== 'undefined' ? composerAgent : '') ||
+    (typeof currentSessionAgent !== 'undefined' ? currentSessionAgent : '') ||
+    'desktop-agent';
 
   // ── 第一段：执行历史（默认折叠）── 内部承载「完整的全部 step 历史」
   var segTime = document.createElement('div');
@@ -679,7 +683,7 @@ function beginRoundRender(rt) {
   segTime.innerHTML =
     '<div class="seg-header">' +
       '<span class="seg-arrow">▶</span>' +
-      '<div class="agent-avatar">🤖</div>' +
+      agentAvatarHtml(roundAgent) +
       '<span class="agent-time"><span class="agent-time-label">' + escapeHtml(t('execHistory') || '执行历史') + '</span> <span class="agent-time-val" style="display:none">0s</span></span>' +
     '</div>' +
     '<div class="seg-body">' +
@@ -827,12 +831,11 @@ async function send(queuedText) {
   const _slash = _cpRaw.indexOf('/');
   const _reqProvider = _slash > 0 ? _cpRaw.slice(0, _slash) : _cpRaw;
   const _reqModel = _slash > 0 ? _cpRaw.slice(_slash + 1) : '';
-  // agent 选择以输入栏 select 的当前值为准（单一事实来源）：
-  // 切会话/页签会把 currentSessionAgent 重置为会话绑定的 agent，若用户刚选了
-  // claude 还没发消息就被切回，变量会静默丢失 —— DOM 值才是用户眼睛看到的。
-  const _agentSel = document.getElementById('composer-agent-select');
-  const reqAgent = (_agentSel && _agentSel.value) ||
+  // agent 选择与底部模型组合框内的模式选项共用 composerAgent；
+  // syncAgentSelect 在切会话/新建时同步该值，request 直接以它为单一事实来源。
+  const reqAgent = (typeof composerAgent !== 'undefined' ? composerAgent : '') ||
     ((typeof currentSessionAgent !== 'undefined' ? currentSessionAgent : '') || '');
+  rt.agent = reqAgent || 'desktop-agent';
 
   addUserMessage(text, attachments);
   // 推入输入历史

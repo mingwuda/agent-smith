@@ -411,8 +411,8 @@ async def _cli_stream(uid: str, session_id: str, message: str, workdir: str,
                 partial = (final_text or "\n\n".join(text_blocks)).strip()
                 if partial:
                     _save_assistant_result(uid, session_id, display_text or message, partial,
-                                           steps=collected_steps or None, model="claude")
-                    emit({"type": "done", "content": partial, "model": "claude", "interrupted": True})
+                                           steps=collected_steps or None, model=cli)
+                    emit({"type": "done", "content": partial, "model": cli, "interrupted": True})
             elif not saved:
                 # 2026-12-08 新增：只跑了工具、一个字都没输出就结束（模型空转 / 中途被杀），
                 # 旧实现什么都不写，用户看到的是彻底空白。补一条说明，至少让回放有据可查。
@@ -590,6 +590,7 @@ async def run_agent_stream(req: RunRequest, request: Request):
         _reject_if_session_busy(uid, session_id, req.message)
         # 请求级选择写回会话绑定：刷新/重开页面后选择器能恢复（否则丢回 desktop-agent）
         if req.agent in CLI_AGENTS:
+            await _ensure_session(uid, session_id)
             session_store.set_agent(uid, session_id, req.agent)
         cli_msg, _display = _cli_prepare_message(uid, cli, req.message, req.attachments)
         return await _cli_stream(uid, session_id, cli_msg, _resolve_workdir(uid, session_id, req.project_id),
@@ -604,6 +605,8 @@ async def run_agent_stream(req: RunRequest, request: Request):
     set_log_context(session_id=session_id, message_id=message_id)
     _apply_session_workspace(uid, session_id, req.project_id)
     session = await _ensure_session(uid, session_id)
+    if req.agent == "desktop-agent":
+        session_store.set_agent(uid, session_id, req.agent)
     history_messages = session.get("messages", [])
 
     attachments = _safe_attachments(req.attachments)

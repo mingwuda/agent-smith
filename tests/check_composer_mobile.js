@@ -22,7 +22,7 @@ const closeIdx = mq.indexOf('@media (min-width');
 const scoped = closeIdx === -1 ? mq : mq.slice(0, closeIdx);
 for (const needle of [
   '.toolbar-spacer { display:none',
-  '#composer-agent-select, .composer-model-picker { flex:1 1 0',
+  '.composer-model-picker { flex:1 1 0',
   '.composer-model-popover { right:-38px',
 ]) {
   const ok = scoped.includes(needle);

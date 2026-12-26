@@ -19,27 +19,45 @@ function ok(cond, name) {
 const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
 const settings = fs.readFileSync(path.join(ROOT, 'js/features/settings.js'), 'utf8');
 const streaming = fs.readFileSync(path.join(ROOT, 'js/features/streaming.js'), 'utf8');
+const sessions = fs.readFileSync(path.join(ROOT, 'js/features/sessions.js'), 'utf8');
 const css = fs.readFileSync(path.join(ROOT, 'styles/base.css'), 'utf8');
 
 ok(!html.includes('id="composer-provider-select"'), 'A1a 原生模型 select 已移除');
+ok(!html.includes('id="composer-agent-select"'), 'A1d 独立 Agent select 已移除');
 ok(html.includes('id="composer-model-popover"') && html.includes('class="composer-model-popover"'),
   'A1b 浮动 div 面板存在');
 ok(css.includes('.composer-model-popover') && css.includes('position:absolute'),
   'A1c 面板采用绝对定位浮层');
-ok(html.includes('data-target="composer-model-list"') && html.includes('data-target="composer-effort-list"'),
-  'A2a 模型与档位各有展开/收起入口');
-ok(html.includes('id="composer-model-list"') && html.includes('id="composer-effort-list"'),
-  'A2b 两个分组内容容器都存在');
-ok(settings.includes("name: 'composer-model-option'") && settings.includes("name: 'composer-effort-option'"),
-  'A3a 模型与档位均以 radio 选项渲染');
+ok(html.includes('data-target="composer-agent-list"') && html.includes('data-target="composer-model-list"') && html.includes('data-target="composer-effort-list"'),
+  'A2a 模式、模型与档位各有展开/收起入口');
+ok(html.includes('id="composer-agent-list"') && html.includes('id="composer-model-list"') && html.includes('id="composer-effort-list"'),
+  'A2b 三个分组内容容器都存在');
+ok(html.indexOf('data-target="composer-agent-list"') < html.indexOf('data-target="composer-model-list"') &&
+  html.indexOf('data-target="composer-model-list"') < html.indexOf('data-target="composer-effort-list"'),
+  'A2c 模式分组位于组合框最上方');
+ok(settings.includes("name: 'composer-agent-option'") && settings.includes("name: 'composer-model-option'") && settings.includes("name: 'composer-effort-option'"),
+  'A3a 模式、模型与档位均以 radio 选项渲染');
 ok(settings.includes('const opening = popover.hidden') && !settings.includes('popover.hidden = true;\n    } else'),
   'A3b 选择选项不会自动收起面板');
 ok(streaming.includes('reasoning_effort:'), 'A4 请求体携带 reasoning_effort');
+ok(streaming.includes('composerAgent') && !streaming.includes("getElementById('composer-agent-select')"),
+  'A6 发送请求使用组合框内的模式状态');
 ok(settings.includes("localStorage.getItem('desktop_composer_provider')") &&
   settings.includes("localStorage.getItem('desktop_composer_effort')") &&
   settings.includes("localStorage.setItem('desktop_composer_provider'") &&
   settings.includes("localStorage.setItem('desktop_composer_effort'"),
   'A5 模型与档位选择刷新后保留');
+ok(settings.includes('COMPOSER_AGENT_ICONS') &&
+  settings.includes('fill="#D97757"') && settings.includes('M8.086.457') &&
+  settings.includes('iconHtml: composerAgentIconHtml(agent)') &&
+  !settings.includes('title: agent.icon +') && !settings.includes('agentIconEl.textContent = agent.icon') &&
+  css.includes('.cmp-option-icon svg') && css.includes('.cmt-agent svg'),
+  'A7 Claude / Codex 使用真实品牌 SVG 图标');
+ok(settings.includes('function agentAvatarHtml(agentId)') &&
+  streaming.includes('agentAvatarHtml(roundAgent)') && streaming.includes('rt.agent = reqAgent') &&
+  sessions.includes('_messageAgent(msg)') && sessions.includes("agentAvatarHtml(agent || 'desktop-agent')") &&
+  css.includes('.agent-avatar.has-svg svg'),
+  'A8 聊天区对话卡片图标按所选 Agent 模式渲染');
 
 console.log(`\n${fail === 0 ? 'ALL PASS' : 'FAILED'} (${pass}/${pass + fail})`);
 process.exit(fail === 0 ? 0 : 1);

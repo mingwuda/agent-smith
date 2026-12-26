@@ -329,17 +329,26 @@
       <div id="composer-toolbar">
         <button id="attach-btn" title="上传文件或图片" data-i18n-title="attachButton">+</button>
         <div class="toolbar-spacer"></div>
-        <select id="composer-agent-select" title="选择 Agent"></select>
         <div class="composer-model-picker" id="composer-model-picker">
           <button type="button" id="composer-model-trigger" class="composer-model-trigger"
                   aria-haspopup="dialog" aria-expanded="false" aria-controls="composer-model-popover"
-                  data-i18n-title="composerPickerTitle" title="选择模型与思考档位">
+                  data-i18n-title="composerPickerTitle" title="选择模式、模型与思考档位">
+            <span class="cmt-agent" id="composer-model-trigger-agent" aria-hidden="true"></span>
             <span class="cmt-label" id="composer-model-trigger-label">未配置模型</span>
             <span class="cmt-effort" id="composer-model-trigger-effort" hidden></span>
             <span class="cmt-caret" aria-hidden="true">▾</span>
           </button>
           <div id="composer-model-popover" class="composer-model-popover" role="dialog"
-               aria-modal="false" aria-label="模型与思考档位" hidden>
+               aria-modal="false" aria-label="模式、模型与思考档位" hidden>
+            <div class="cmp-section">
+              <button type="button" class="cmp-section-toggle" data-target="composer-agent-list"
+                      aria-expanded="true" aria-controls="composer-agent-list">
+                <span class="cmp-caret" aria-hidden="true">▾</span>
+                <span class="cmp-section-title" data-i18n="composerAgentSection">Agent 模式</span>
+                <span class="cmp-section-current" id="cmp-agent-current"></span>
+              </button>
+              <div class="cmp-section-body" id="composer-agent-list" role="radiogroup" aria-label="Agent 模式"></div>
+            </div>
             <div class="cmp-section">
               <button type="button" class="cmp-section-toggle" data-target="composer-model-list"
                       aria-expanded="true" aria-controls="composer-model-list">

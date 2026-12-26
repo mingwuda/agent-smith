@@ -38,14 +38,14 @@
     #status-dot { width:6px; height:6px; flex-shrink:0; cursor:pointer; }
     #input-area { padding:8px 10px 14px; }
     #composer { padding:4px 6px; border-radius:12px; }
-    /* 发送区窄屏适配：工具栏定宽元素（附件32 + 两个150px下拉 + 发送32 + 间距≈404px）
+    /* 发送区窄屏适配：工具栏定宽元素（附件32 + 模型组合框 + 发送32 + 间距）
        超出手机可用宽度（375px 屏约 341px），行尾的 #send 被挤出视口不可见。
-       隐藏弹性占位；两个下拉框 flex:1 弹性伸缩——窄屏缩下去保发送按钮可见，
+       隐藏弹性占位；模型组合框 flex:1 弹性伸缩——窄屏缩下去保发送按钮可见，
        宽屏长上去吃掉剩余宽度（不设 max-width，否则空间无处吸收，
        base.css 的 space-between 会把余量摊进间隙造成大空档），间隙恒为 gap 值。 */
     .toolbar-spacer { display:none; }
     #composer-toolbar { gap:6px; }
-    #composer-agent-select, .composer-model-picker { flex:1 1 0; width:auto; min-width:56px; }
+    .composer-model-picker { flex:1 1 0; width:auto; min-width:56px; }
     /* 触发按钮右侧还有 32px 发送键 + 6px 间距；负 right 把浮层右缘贴到发送键外侧，避免小屏左溢出 */
     .composer-model-popover { right:-38px; width:min(340px, calc(100vw - 20px)); max-height:min(68vh, 480px); }
     .modal { width:95vw; padding:16px; }

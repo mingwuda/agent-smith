@@ -174,7 +174,7 @@ async function loadSessionMessages(sessionId, source, options = {}) {
           if (msg.timestamp && lastUserTs > 0) {
             try { botElapsed = new Date(msg.timestamp).getTime() - lastUserTs; } catch(e){}
           }
-          var placeholderEl = addBotMessagePlaceholder(content, msg.content_preview, botElapsed, sessionId, msgIndex, msg.model, msg.timestamp, msg.usage);
+          var placeholderEl = addBotMessagePlaceholder(content, msg.content_preview, botElapsed, sessionId, msgIndex, msg.model, msg.timestamp, msg.usage, _messageAgent(msg));
           if (placeholderEl) container.appendChild(placeholderEl);
         } else if (role === 'bot') {
           addMessage(content || msg.content_preview || '', 'bot', msgIndex, { model: msg.model, timestamp: msg.timestamp, usage: msg.usage });
@@ -209,8 +209,13 @@ async function loadSessionMessages(sessionId, source, options = {}) {
   }
 }
 
+function _messageAgent(msg) {
+  const model = String((msg && msg.model) || '').trim().toLowerCase();
+  return (model === 'claude' || model === 'codex') ? model : 'desktop-agent';
+}
+
 // 历史消息占位卡片（带步骤但尚未展开详情）
-function addBotMessagePlaceholder(content, contentPreview, elapsedMs, sessionId, messageIndex, model, timestamp, usage) {
+function addBotMessagePlaceholder(content, contentPreview, elapsedMs, sessionId, messageIndex, model, timestamp, usage, agent) {
   const container = document.getElementById('messages');
   _lastToolImageHtml = null;
   // ponytail: 只丢引用不 remove()——面板归属各轮卡片，真删会清掉历史轮次的清单
@@ -232,7 +237,7 @@ function addBotMessagePlaceholder(content, contentPreview, elapsedMs, sessionId,
   headerEl.className = 'agent-header';
   // ponytail: 模型名只在消息底部 👍👎 之后显示（appendMetaLine），头部不再展示，避免与底部重复。
   headerEl.innerHTML =
-    '<div class="agent-avatar">\uD83E\uDD16</div>' +
+    agentAvatarHtml(agent || 'desktop-agent') +
     '<span class="agent-toggle-arrow">\u25B6</span>' +
     '<span class="agent-time"><span class="agent-time-label">' + (t('workElapsed') || '工作耗时') + ': </span> <span class="agent-time-val">' + timeVal + '</span></span>';
   headerEl.onclick = function() {
@@ -424,7 +429,7 @@ function addBotMessageWithSteps(content, steps, todoList, elapsedMs) {
     var headerEl = document.createElement('div');
     headerEl.className = 'agent-header';
     headerEl.innerHTML =
-      '<div class="agent-avatar">\uD83E\uDD16</div>' +
+      agentAvatarHtml('desktop-agent') +
       '<span class="agent-toggle-arrow">\u25B6</span>' +
       '<span class="agent-time"><span class="agent-time-label">' + (t('workElapsed') || '工作耗时') + ': </span> <span class="agent-time-val">' + timeVal + '</span></span>';
     headerEl.onclick = function() {
@@ -698,6 +703,11 @@ async function resumeActiveStream(sessionId, source) {
 
   // running=true：后台 agent 仍在跑，接管实时画面
   rt0 = getOrCreateRuntime(sessionId, source);
+  var cachedSession = (typeof sessionsCache !== 'undefined' ? sessionsCache : []).find(function (s) {
+    return s.id === sessionId && (s.source || 'web') === source;
+  });
+  rt0.agent = rt0.agent || (cachedSession && cachedSession.agent) ||
+    (typeof currentSessionAgent !== 'undefined' && currentSessionAgent) || 'desktop-agent';
   rt0.status = 'streaming';
   rt0.controller = new AbortController();  // resume 无真实 fetch，但保留 controller 供语义一致；真实收尾在 _resumeStop
   rt0.events = [];
@@ -1211,7 +1221,7 @@ async function _loadOlderMessages() {
           const prevUser = _msgHistory.length > 0 ? new Date(_msgHistory[_msgHistory.length - 1]).getTime() : 0;
           try { botElapsed = new Date(msg.timestamp).getTime() - prevUser; } catch(e){}
         }
-        newEl = addBotMessagePlaceholder(content, msg.content_preview, botElapsed, sessionId, msgIndex, msg.model, msg.timestamp, msg.usage);
+        newEl = addBotMessagePlaceholder(content, msg.content_preview, botElapsed, sessionId, msgIndex, msg.model, msg.timestamp, msg.usage, _messageAgent(msg));
       } else if (role === 'bot') {
         newEl = addMessage(content || msg.content_preview || '', 'bot', msgIndex);
       } else {
