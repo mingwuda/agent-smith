@@ -20,6 +20,8 @@ const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
 const settings = fs.readFileSync(path.join(ROOT, 'js/features/settings.js'), 'utf8');
 const streaming = fs.readFileSync(path.join(ROOT, 'js/features/streaming.js'), 'utf8');
 const sessions = fs.readFileSync(path.join(ROOT, 'js/features/sessions.js'), 'utf8');
+const sessionCenter = fs.readFileSync(path.join(ROOT, 'js/features/session-center.js'), 'utf8');
+const agentCenter = fs.readFileSync(path.join(ROOT, 'js/features/agent-center.js'), 'utf8');
 const css = fs.readFileSync(path.join(ROOT, 'styles/base.css'), 'utf8');
 
 ok(!html.includes('id="composer-provider-select"'), 'A1a 原生模型 select 已移除');
@@ -58,6 +60,14 @@ ok(settings.includes('function agentAvatarHtml(agentId)') &&
   sessions.includes('_messageAgent(msg)') && sessions.includes("agentAvatarHtml(agent || 'desktop-agent')") &&
   css.includes('.agent-avatar.has-svg svg'),
   'A8 聊天区对话卡片图标按所选 Agent 模式渲染');
+ok(agentCenter.includes('COMPOSER_AGENT_ICONS') && agentCenter.includes('_brandSvg(a.id)') &&
+  agentCenter.includes('has-svg') && css.includes('.ac-avatar.has-svg svg'),
+  'A9 Agent 管理页 Claude / Codex 使用真实品牌 SVG 图标');
+ok(sessionCenter.includes('COMPOSER_AGENT_ICONS') && sessionCenter.includes('_brandSvg(agent.id)') &&
+  sessionCenter.includes('_brandSvg(a.id)') &&
+  css.includes('.sc-card-avatar.has-svg svg') && css.includes('.sc-mini-av.bot.has-svg svg') &&
+  css.includes('.sc-picker-icon.has-svg svg'),
+  'A10 会话中心卡片、Agent 小头像与新建会话选择器使用真实品牌 SVG 图标');
 
 console.log(`\n${fail === 0 ? 'ALL PASS' : 'FAILED'} (${pass}/${pass + fail})`);
 process.exit(fail === 0 ? 0 : 1);

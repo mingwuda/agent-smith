@@ -106,6 +106,9 @@ const SessionCenter = (function () {
   function _agentMeta(id) {
     return AGENTS.find(function (a) { return a.id === (id || 'desktop-agent'); }) || AGENTS[0];
   }
+  function _brandSvg(id) {
+    return (typeof COMPOSER_AGENT_ICONS !== 'undefined' && COMPOSER_AGENT_ICONS[id]) || '';
+  }
 
   function _dateOf(s) {
     const raw = s.updated_at || s.created_at || '';
@@ -147,10 +150,11 @@ const SessionCenter = (function () {
     const date = _fmtDate(s);
     const isWechat = s.source === 'wechat';
     const agent = _agentMeta(s.agent);
+    const brandSvg = _brandSvg(agent.id);
     return '<div class="sc-card' + (isCurrent ? ' current' : '') + '" onclick="SessionCenter.openSession(\'' +
       _esc(s.id) + '\',\'' + _esc(s.source || 'web') + '\')">' +
       '<div class="sc-card-top">' +
-        '<div class="sc-card-avatar">' + (isWechat ? '💬' : _esc(agent.icon)) + '</div>' +
+        '<div class="sc-card-avatar' + (!isWechat && brandSvg ? ' has-svg' : '') + '">' + (isWechat ? '💬' : (brandSvg || _esc(agent.icon))) + '</div>' +
         '<div class="sc-card-heading">' +
           '<div class="sc-card-title">' + _esc(title) + '</div>' +
           '<div class="sc-card-sub">' + _esc(t('scMsgCount', { count: s.message_count || 0 })) + (active ? _esc(t('scOpened')) : '') + '</div>' +
@@ -161,7 +165,7 @@ const SessionCenter = (function () {
         '<span class="sc-tag agent">' + _esc(agent.name) + '</span>' +
         (proj ? '<span class="sc-tag project">' + _esc(proj) + '</span>' : '<span class="sc-tag">' + _esc(t('scUnsorted')) + '</span>') +
         '<span class="sc-avatars">' +
-          '<span class="sc-mini-av bot" title="Agent">🤖</span>' +
+          '<span class="sc-mini-av bot' + (brandSvg ? ' has-svg' : '') + '" title="' + _esc(agent.name) + '">' + (brandSvg || _esc(agent.icon)) + '</span>' +
           '<span class="sc-mini-av user" title="' + _esc(t('scUser')) + '">🙂</span>' +
         '</span>' +
       '</div>' +
@@ -246,8 +250,9 @@ const SessionCenter = (function () {
     if (show) {
       box.innerHTML = '<div class="sc-picker-title">' + _esc(t('scPickAgent') || '选一个 Agent，开始你的下一段对话') + '</div>' +
         '<div class="sc-picker-cards">' + AGENTS.map(function (a) {
+          const brandSvg = _brandSvg(a.id);
           return '<button class="sc-picker-card" onclick="SessionCenter.newChatWith(\'' + a.id + '\')">' +
-            '<span class="sc-picker-icon">' + _esc(a.icon) + '</span>' +
+            '<span class="sc-picker-icon' + (brandSvg ? ' has-svg' : '') + '">' + (brandSvg || _esc(a.icon)) + '</span>' +
             '<span class="sc-picker-name">' + _esc(a.name) + '</span>' +
             '<span class="sc-picker-vendor">' + _esc(a.vendor) + '</span>' +
           '</button>';

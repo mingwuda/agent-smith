@@ -16,6 +16,9 @@ const AgentCenter = (function () {
 
   function _esc(x) { return (typeof escapeHtml === 'function') ? escapeHtml(String(x)) : String(x); }
   function _tag(x) { return '<span class="ac-tag ' + _esc(x.kind) + '">' + _esc(t(x.text) || x.text) + '</span>'; }
+  function _brandSvg(id) {
+    return (typeof COMPOSER_AGENT_ICONS !== 'undefined' && COMPOSER_AGENT_ICONS[id]) || '';
+  }
 
   // 后端记录 -> 前端卡片模型（映射集中在 _fromApi，UI 不感知后端字段）。
   function _fromApi(r) {
@@ -48,9 +51,10 @@ const AgentCenter = (function () {
   }
 
   function _card(a) {
+    const brandSvg = _brandSvg(a.id);
     let html = '<div class="sc-card ac-card">' +
       '<div class="ac-card-top">' +
-        '<div class="sc-card-avatar ac-avatar">' + _esc(a.icon) + '</div>' +
+        '<div class="sc-card-avatar ac-avatar' + (brandSvg ? ' has-svg' : '') + '">' + (brandSvg || _esc(a.icon)) + '</div>' +
         '<div class="sc-card-heading">' +
           '<div class="sc-card-title">' + _esc(a.name) + '</div>' +
           '<div class="ac-tags">' + (a.tags || []).map(_tag).join('') + '</div>' +
