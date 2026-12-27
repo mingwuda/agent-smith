@@ -178,9 +178,9 @@ def _web_search_query(abody):
     return ""
 
 
-def _run_web_search(tool, abody):
-    """调用 tools.web_tools.web_search，返回给 Claude Code 的纯文本结果。"""
-    query = _web_search_query(abody)
+def _do_web_search(query, tool=None):
+    """调用 tools.web_tools.web_search，返回纯文本检索结果（Claude / Codex 共用）。"""
+    tool = tool or {}
     if not query:
         return "Web search error: empty query"
     domains = tool.get("allowed_domains") or []
@@ -211,6 +211,45 @@ def _run_web_search(tool, abody):
     except Exception as e:
         log(f"[web_search] failed: {e!r}")
         return f"Web search error: {e}"
+
+
+def _run_web_search(tool, abody):
+    """Claude Code side query → 纯文本检索结果。"""
+    return _do_web_search(_web_search_query(abody), tool)
+
+
+def _response_web_search_tool(body):
+    """Codex Responses 请求里若带 OpenAI 服务端 web_search 工具则返回其定义。"""
+    for t in body.get("tools") or []:
+        if isinstance(t, dict) and t.get("type") == "web_search":
+            return t
+    return None
+
+
+def _response_search_query(body):
+    """从 Responses input 提最后一条 user 文本作检索词。
+
+    Codex 的 web_search 是服务端工具，不生成客户端 query，只能从用户消息提取；
+    本仓库 codex_agent.compose_message 会在历史摘要后拼本轮消息，故剥掉
+    </conversation_history> 之前的摘要，避免把整段历史拿去搜。
+    """
+    raw = body.get("input")
+    text = raw if isinstance(raw, str) else ""
+    if not isinstance(raw, str):
+        for item in raw or []:
+            if not isinstance(item, dict) or item.get("type") != "message" \
+                    or item.get("role") != "user":
+                continue
+            c = item.get("content")
+            if isinstance(c, str):
+                text = c
+            elif isinstance(c, list):
+                text = "".join(b.get("text", "") for b in c
+                               if isinstance(b, dict) and b.get("type") in
+                               ("input_text", "output_text", "text"))
+    if "</conversation_history>" in text:
+        text = text.split("</conversation_history>", 1)[1]
+    return " ".join(text.strip().split())[:200]
 
 
 def load_ctx():
@@ -570,6 +609,23 @@ class Handler(BaseHTTPRequestHandler):
         """
         import codex_responses
         oa = codex_responses.to_chat(body)
+        # Codex 0.180 默认带 {"type":"web_search"} 服务端工具，to_chat 只留 function。
+        # 与 Claude 侧共用 web_tools 本地检索，把结果注入上下文让上游模型回答。
+        # ponytail: 直接用用户末条消息作 query（不做模型驱动的多轮 query 改写），
+        # 且工具循环（末尾为 tool）不重复检索；要精准检索需改走 MCP function 工具。
+        ws_tool = _response_web_search_tool(body)
+        if ws_tool is not None and not (
+                oa.get("messages") and oa["messages"][-1].get("role") == "tool"):
+            q = _response_search_query(body)
+            if q:
+                text = _do_web_search(q, ws_tool)
+                block = f"Web search results for query: {q}\n\n{text}"
+                last = oa["messages"][-1] if oa.get("messages") else None
+                if last and last.get("role") == "user" and isinstance(last.get("content"), str):
+                    last["content"] += "\n\n" + block
+                else:
+                    oa["messages"].append({"role": "user", "content": block})
+                log(f"[responses][web_search] query={q[:80]!r} chars={len(text)}")
         model = oa.get("model") or ""
         if not route:
             oa["model"] = normalize_model(model)

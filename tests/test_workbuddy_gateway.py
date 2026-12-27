@@ -408,3 +408,63 @@ def test_anthropic_native_provider_passthrough(shim, monkeypatch, tmp_path):
     assert body == sse_body
     assert cap["requests"][0].full_url == "https://lv.example/v1/messages"
     assert _hdr(cap["requests"][0], "Authorization") == "Bearer k"
+
+
+# ---------- Codex Responses 服务端 web_search（与 Claude 共用本地检索） ----------
+
+def test_responses_web_search_injected(shim, monkeypatch):
+    """Codex 带 web_search 工具时复用 web_tools 检索，把结果注入上游上下文。"""
+    port, cap = shim
+    seen = {}
+
+    def fake_search(query, tool=None):
+        seen["query"] = query
+        seen["tool"] = tool
+        return "1. **Python docs** https://docs.python.org"
+
+    monkeypatch.setattr(gw, "_do_web_search", fake_search)
+    cap["upstream"] = FakeUpstream([
+        b'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n',
+        b'data: [DONE]\n\n',
+    ])
+    status, headers, body = _post(port, {
+        "model": "m", "stream": True,
+        "input": [{"type": "message", "role": "user", "content": [
+            {"type": "input_text", "text":
+             "<conversation_history>旧摘要</conversation_history>\n\n今天有哪些科技新闻"}]}],
+        "tools": [{"type": "function", "name": "exec_command", "parameters": {}},
+                  {"type": "web_search"}],
+    }, path="/v1/responses")
+    assert status == 200
+    assert headers["content-type"].startswith("text/event-stream")
+    assert "response.completed" in body.decode()
+    assert seen["query"] == "今天有哪些科技新闻"
+    assert seen["tool"]["type"] == "web_search"
+    oa = json.loads(cap["requests"][0].data.decode())
+    assert "Web search results for query: 今天有哪些科技新闻" in oa["messages"][-1]["content"]
+    assert "Python docs" in oa["messages"][-1]["content"]
+    assert all(t["type"] == "function" for t in oa["tools"])
+
+
+def test_responses_tool_loop_no_repeat_search(shim, monkeypatch):
+    """工具循环里末尾是 tool 结果时不再重复检索。"""
+    port, cap = shim
+    calls = []
+    monkeypatch.setattr(gw, "_do_web_search",
+                        lambda query, tool=None: calls.append(query) or "result")
+    cap["upstream"] = FakeUpstream([
+        b'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n',
+        b'data: [DONE]\n\n',
+    ])
+    _post(port, {
+        "model": "m", "stream": True,
+        "input": [
+            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "查一下"}]},
+            {"type": "function_call", "call_id": "c1", "name": "exec_command", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "c1", "output": "done"},
+        ],
+        "tools": [{"type": "web_search"}],
+    }, path="/v1/responses")
+    assert calls == []
+    oa = json.loads(cap["requests"][0].data.decode())
+    assert "Web search results" not in json.dumps(oa["messages"], ensure_ascii=False)
