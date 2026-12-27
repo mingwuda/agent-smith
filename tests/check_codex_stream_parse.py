@@ -53,6 +53,16 @@ def main():
     assert evs[6]["text"] == "最终答案"
     assert evs[8]["usage"] == {"input_tokens": 10, "output_tokens": 5}
 
+    # mcp_tool_call started/completed → tool_start/tool_result（web_fetch MCP）
+    mcp_evs = _feed([
+        '{"type":"item.started","item":{"id":"m1","type":"mcp_tool_call","server":"web_fetch","tool":"web_fetch","arguments":{"url":"https://example.com"},"result":null,"error":null,"status":"in_progress"}}',
+        '{"type":"item.completed","item":{"id":"m1","type":"mcp_tool_call","server":"web_fetch","tool":"web_fetch","arguments":{"url":"https://example.com"},"result":{"content":[{"type":"text","text":"Example Domain"}],"structured_content":null},"error":null,"status":"completed"}}',
+    ])
+    assert [e["kind"] for e in mcp_evs] == ["tool_start", "tool_result"]
+    assert mcp_evs[0]["tool"] == mcp_evs[1]["tool"] == "mcp__web_fetch__web_fetch"
+    assert mcp_evs[0]["step"] == mcp_evs[1]["step"]
+    assert mcp_evs[1]["result"] == "Example Domain" and mcp_evs[1]["error"] is False
+
     # turn.failed
     evs2 = _feed(['{"type":"turn.failed","error":{"message":"boom"}}'])
     assert evs2[0]["kind"] == "turn_failed" and evs2[0]["text"] == "boom"
@@ -113,6 +123,9 @@ def main():
             # model_catalog.json 必须存在且含本次模型（否则 metadata 警告）
             assert "disable_response_storage" not in cfg2
             assert 'model_catalog_json' in cfg2
+            assert '[mcp_servers.web_fetch]' in cfg2
+            assert 'mcp_fetch_server.py' in cfg2
+            assert 'default_tools_approval_mode = "approve"' in cfg2
             catalog = json.load(open(os.path.join(td, "model_catalog.json"), encoding="utf-8"))
             slugs = {m.get("slug") for m in catalog["models"]}
             assert {"m-test", "m2"} <= slugs

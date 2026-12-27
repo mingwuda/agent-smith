@@ -24,6 +24,7 @@ import asyncio
 import json
 import os
 import shutil
+import sys
 import time
 import uuid
 
@@ -185,6 +186,18 @@ def write_config(provider: str = "", model: str = "") -> None:
         f'base_url = "{base}/v1"\n'
         f'wire_api = "responses"\n'
         f'requires_openai_auth = false\n'
+    )
+    # 与 Claude 模式的 WebFetch 对齐：stdio MCP 复用本仓库 web_tools.web_fetch
+    mcp_script = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "agent_core", "mcp_fetch_server.py")
+    # exec 模式下 MCP 工具默认走交互式审批会被直接取消（0.180 实测）；
+    # approve 只对该 MCP server 生效，不影响 shell 的 on-request + auto-review。
+    cfg += (
+        f'\n[mcp_servers.web_fetch]\n'
+        f'command = {json.dumps(sys.executable)}\n'
+        f'args = {json.dumps([mcp_script])}\n'
+        f'default_tools_approval_mode = "approve"\n'
     )
     with open(os.path.join(CODEX_HOME, "config.toml"), "w", encoding="utf-8") as f:
         f.write(cfg)
@@ -360,9 +373,30 @@ def _parse_line(line: str, step_counter: list, exec_ids: dict,
                     "hint": "codex 自动审批拒绝了该命令（沙箱 read-only + on-request）",
                 })
             return out
+        if itype == "mcp_tool_call":
+            # 0.180 实测：item 带 server/tool/arguments/result{content:[{text}]}/error/status
+            iid = item.get("id") or ""
+            name = f"mcp__{item.get('server') or 'mcp'}__{item.get('tool') or 'call'}"
+            if etype == "item.started":
+                step = step_counter[0]
+                step_counter[0] += 1
+                exec_ids[iid] = (step, name)
+                return [{"kind": "tool_start", "step": step, "tool": name,
+                         "args": item.get("arguments") or {}}]
+            hit = exec_ids.get(iid)
+            step = hit[0] if hit else step_counter[0]
+            if not hit:
+                step_counter[0] += 1
+            res = item.get("result") or {}
+            content = res.get("content") if isinstance(res, dict) else None
+            text = "\n".join(c.get("text", "") for c in content
+                             if isinstance(c, dict)) if isinstance(content, list) else str(res or "")
+            return [{"kind": "tool_result", "step": step, "tool": name,
+                     "result": text[:4000],
+                     "error": bool(item.get("error") or item.get("status") == "failed")}]
         if itype == "error":
             return [{"kind": "error_item", "text": item.get("message") or ""}]
-        # mcp_tool_call / web_search / todo_list 等：暂按未知忽略
+        # web_search / todo_list 等：暂按未知忽略
         return []
     if etype == "turn.completed":
         usage = data.get("usage") or {}
