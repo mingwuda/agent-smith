@@ -1049,47 +1049,19 @@ async function loadWorkspaceDisplay() {
     const data = await res.json();
     if (data.workspace) {
       el.style.display = 'inline';
-      el.title = '🗂 工作目录: ' + data.workspace + '\n点击修改';
+      el.title = '🗂 工作目录: ' + data.workspace;
       var parts = data.workspace.split('/').filter(Boolean);
       var shortPath = parts.slice(-2).join('/');
       if (data.workspace.startsWith('/')) shortPath = '/' + shortPath;
       el.textContent = '📁 ' + shortPath;
     } else {
       el.style.display = 'inline';
-      el.title = '点击设置工作目录';
+      el.title = '工作目录未设置';
       el.textContent = '📁 (未设置)';
     }
   } catch {
     el.style.display = 'none';
   }
-}
-
-function promptSetWorkspace() {
-  var ws = prompt('请输入工作目录路径（支持绝对路径或相对路径）：\n\n留空取消设置');
-  if (ws === null) return;
-  ws = ws.trim();
-  if (!ws) {
-    // 清空工作目录
-    fetch('/sessions/' + currentSessionId + '/workspace', {
-      method: 'PUT',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({workspace: ''}),
-    }).then(function() { loadWorkspaceDisplay(); });
-    return;
-  }
-  fetch('/sessions/' + currentSessionId + '/workspace', {
-    method: 'PUT',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({workspace: ws}),
-  }).then(function(r) {
-    if (r.ok) {
-      loadWorkspaceDisplay();
-    } else {
-      r.json().then(function(d) { alert('设置失败: ' + (d.detail || '未知错误')); });
-    }
-  }).catch(function(e) {
-    alert('网络错误: ' + e.message);
-  });
 }
 
 // ---------- 侧边栏折叠逻辑 ----------

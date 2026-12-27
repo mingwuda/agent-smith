@@ -86,7 +86,6 @@
     </div>
     <div class="wh-actions">
       <button class="wh-btn" id="focus-mode-btn" onclick="toggleFocusMode()" title="聚焦模式：只显示当前会话所在工作区">◎</button>
-      <button class="wh-btn" onclick="toggleWorkspaceView()" title="列表/网格切换">☷</button>
       <button class="wh-btn" onclick="openProjectModal()" title="新建项目">＋</button>
     </div>
   </div>
@@ -281,7 +280,7 @@
       <button id="sidebar-toggle">☰</button>
       <span id="status-dot"></span>
       <span id="status-text" data-i18n="connecting">连接中...</span>
-      <span id="workspace-display" style="display:none;font-size:11px;color:#8e8e93;margin-left:10px;cursor:pointer;" onclick="promptSetWorkspace()" title="点击修改工作目录">📁</span>
+      <span id="workspace-display" style="display:none;font-size:11px;color:#8e8e93;margin-left:10px;" title="工作目录">📁</span>
     </div>
     <div class="right">
       <div id="mcp-badge" onclick="toggleMcpDropdown(event)" title="MCP 连接">
