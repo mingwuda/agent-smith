@@ -1,189 +1,186 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1300" viewBox="0 0 1920 1300">
   <defs>
     <style>
-      .title { font-family: 'Segoe UI', Arial, sans-serif; font-size: 32px; font-weight: bold; fill: #ffffff; }
-      .subtitle { font-family: 'Segoe UI', Arial, sans-serif; font-size: 16px; fill: #aac4ff; font-style: italic; }
-      .layer-title { font-family: 'Segoe UI', Arial, sans-serif; font-size: 18px; font-weight: bold; fill: #ffffff; }
-      .box-title { font-family: 'Segoe UI', Arial, sans-serif; font-size: 15px; font-weight: bold; fill: #ffffff; }
-      .box-text { font-family: 'Segoe UI', Arial, sans-serif; font-size: 13px; fill: #e0eaff; }
-      .arrow-text { font-family: 'Segoe UI', Arial, sans-serif; font-size: 13px; fill: #7ec8ff; }
-      .note { font-family: 'Segoe UI', Arial, sans-serif; font-size: 14px; fill: #7ec8ff; }
+      text { font-family: 'PingFang SC, Heiti SC, Hiragino Sans GB, Arial, sans-serif'; }
+      .title { font-size: 30px; font-weight: bold; fill: #1f2937; }
+      .subtitle { font-size: 14px; fill: #64748b; font-style: italic; }
+      .layer-title { font-size: 16px; font-weight: bold; fill: #1f2937; }
+      .side-note { font-size: 13px; fill: #64748b; font-weight: bold; }
+      .box-title { font-size: 14px; font-weight: bold; fill: #ffffff; }
+      .box-text { font-size: 12px; fill: #ffffff; }
+      .arrow-text { font-size: 12px; fill: #475569; font-weight: bold; }
+      .foot { font-size: 12px; fill: #64748b; }
     </style>
-    <linearGradient id="bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" style="stop-color:#0a0e27;stop-opacity:1" />
-      <stop offset="100%" style="stop-color:#1a1040;stop-opacity:1" />
-    </linearGradient>
-    <linearGradient id="layer-user" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" style="stop-color:#1565c0;stop-opacity:0.7" />
-      <stop offset="100%" style="stop-color:#0d47a1;stop-opacity:0.7" />
-    </linearGradient>
-    <linearGradient id="layer-access" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" style="stop-color:#6a1b9a;stop-opacity:0.7" />
-      <stop offset="100%" style="stop-color:#4a148c;stop-opacity:0.7" />
-    </linearGradient>
-    <linearGradient id="layer-core" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" style="stop-color:#00695c;stop-opacity:0.7" />
-      <stop offset="100%" style="stop-color:#004d40;stop-opacity:0.7" />
-    </linearGradient>
-    <linearGradient id="layer-tools" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" style="stop-color:#e65100;stop-opacity:0.6" />
-      <stop offset="100%" style="stop-color:#bf360c;stop-opacity:0.6" />
-    </linearGradient>
-    <linearGradient id="layer-storage" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" style="stop-color:#1565c0;stop-opacity:0.6" />
-      <stop offset="100%" style="stop-color:#0d47a1;stop-opacity:0.6" />
-    </linearGradient>
-    <linearGradient id="layer-external" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" style="stop-color:#424242;stop-opacity:0.8" />
-      <stop offset="100%" style="stop-color:#212121;stop-opacity:0.8" />
-    </linearGradient>
-    <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
-      <polygon points="0 0, 10 3.5, 0 7" fill="#5e8cff" />
+    <marker id="arrow" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto">
+      <polygon points="0 0, 10 4, 0 8" fill="#475569" />
     </marker>
-    <filter id="glow">
-      <feGaussianBlur stdDeviation="2" result="blur" />
-      <feMerge>
-        <feMergeNode in="blur" />
-        <feMergeNode in="SourceGraphic" />
-      </feMerge>
-    </filter>
+    <marker id="arrow-blue" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto">
+      <polygon points="0 0, 10 4, 0 8" fill="#2563eb" />
+    </marker>
   </defs>
 
-  <!-- Background -->
-  <rect width="1920" height="1080" fill="url(#bg-grad)" />
-  <!-- Decorative particles -->
-  <circle cx="200" cy="200" r="2" fill="#5e8cff" opacity="0.5" />
-  <circle cx="1700" cy="300" r="1.5" fill="#a855f7" opacity="0.6" />
-  <circle cx="1500" cy="900" r="2" fill="#5e8cff" opacity="0.4" />
-  <circle cx="400" cy="950" r="1.5" fill="#a855f7" opacity="0.5" />
+  <rect width="1920" height="1300" fill="#ffffff" />
 
   <!-- Title -->
-  <text x="960" y="45" text-anchor="middle" class="title">AgentSmith 系统架构图</text>
-  <text x="960" y="70" text-anchor="middle" class="subtitle">LangGraph + FastAPI + 原生前端 + 微信个人号 + 浏览器自动化 + 数据库交互</text>
+  <text x="960" y="44" text-anchor="middle" class="title">Moss Agent 系统架构图</text>
+  <text x="960" y="72" text-anchor="middle" class="subtitle">LangGraph · Claude Code / Codex CLI · FastAPI · WorkBuddy Shim · 原生前端 · 微信个人号 · 按用户隔离</text>
 
-  <!-- Layer 6: External Services -->
-  <rect x="80" y="930" width="1760" height="95" rx="12" fill="url(#layer-external)" stroke="#555555" stroke-width="1" />
-  <text x="960" y="960" text-anchor="middle" class="layer-title">外部服务 External Services</text>
-  <rect x="180" y="975" width="480" height="30" rx="6" fill="#424242" stroke="#666" stroke-width="0.5" />
-  <text x="420" y="995" text-anchor="middle" class="box-text">LLM API：OpenAI / DeepSeek / 通义千问 / 兼容接口</text>
-  <rect x="720" y="975" width="480" height="30" rx="6" fill="#424242" stroke="#666" stroke-width="0.5" />
-  <text x="960" y="995" text-anchor="middle" class="box-text">外部数据库：MySQL / PostgreSQL / SQLite</text>
-  <rect x="1260" y="975" width="480" height="30" rx="6" fill="#424242" stroke="#666" stroke-width="0.5" />
-  <text x="1500" y="995" text-anchor="middle" class="box-text">外部网站：Playwright 可访问的任意站点</text>
+  <!-- Side layer labels -->
+  <text x="38" y="150" text-anchor="middle" class="side-note" transform="rotate(-90 38,150)">用户层</text>
+  <text x="38" y="286" text-anchor="middle" class="side-note" transform="rotate(-90 38,286)">接入层</text>
+  <text x="38" y="490" text-anchor="middle" class="side-note" transform="rotate(-90 38,490)">Agent 执行层</text>
+  <text x="38" y="710" text-anchor="middle" class="side-note" transform="rotate(-90 38,710)">工具与技能层</text>
+  <text x="38" y="862" text-anchor="middle" class="side-note" transform="rotate(-90 38,862)">数据层</text>
+  <text x="38" y="1008" text-anchor="middle" class="side-note" transform="rotate(-90 38,1008)">本机网关</text>
+  <text x="38" y="1148" text-anchor="middle" class="side-note" transform="rotate(-90 38,1148)">外部服务</text>
 
-  <!-- Layer 5: Storage Layer -->
-  <rect x="80" y="770" width="1760" height="120" rx="12" fill="url(#layer-storage)" stroke="#1976d2" stroke-width="1" />
-  <text x="960" y="800" text-anchor="middle" class="layer-title">存储层 Storage Layer</text>
-  <rect x="200" y="815" width="340" height="55" rx="8" fill="#1565c0" stroke="#42a5f5" stroke-width="1" />
-  <text x="370" y="838" text-anchor="middle" class="box-title">文件系统</text>
-  <text x="370" y="858" text-anchor="middle" class="box-text">~/agent_workspace/</text>
-  <rect x="620" y="815" width="340" height="55" rx="8" fill="#1565c0" stroke="#42a5f5" stroke-width="1" />
-  <text x="790" y="838" text-anchor="middle" class="box-title">JSON 会话存储</text>
-  <text x="790" y="858" text-anchor="middle" class="box-text">~/.desktop_agent/sessions/</text>
-  <rect x="1040" y="815" width="340" height="55" rx="8" fill="#1565c0" stroke="#42a5f5" stroke-width="1" />
-  <text x="1210" y="838" text-anchor="middle" class="box-title">用量日志</text>
-  <text x="1210" y="858" text-anchor="middle" class="box-text">~/.desktop_agent/usage/</text>
-  <rect x="1460" y="815" width="260" height="55" rx="8" fill="#1565c0" stroke="#42a5f5" stroke-width="1" />
-  <text x="1590" y="838" text-anchor="middle" class="box-title">长期记忆</text>
-  <text x="1590" y="858" text-anchor="middle" class="box-text">~/.desktop_agent/memory/</text>
+  <!-- L1 User Layer -->
+  <rect x="80" y="96" width="1760" height="100" rx="12" fill="#dff1fb" stroke="#bae0f5" />
+  <text x="960" y="122" text-anchor="middle" class="layer-title">用户层 User Layer</text>
+  <rect x="150" y="134" width="500" height="52" rx="7" fill="#0d94c9" />
+  <text x="400" y="156" text-anchor="middle" class="box-title">桌面 UI（Electron 壳内浏览器）</text>
+  <text x="400" y="175" text-anchor="middle" class="box-text">多页签 · 模型/Agent 选择器 · 右侧工作台（文件/更改/浏览器/终端）</text>
+  <rect x="710" y="134" width="500" height="52" rx="7" fill="#0d94c9" />
+  <text x="960" y="156" text-anchor="middle" class="box-title">HTTP / SSE 客户端</text>
+  <text x="960" y="175" text-anchor="middle" class="box-text">curl · API 集成 · /docs 开放接口</text>
+  <rect x="1270" y="134" width="500" height="52" rx="7" fill="#0d94c9" />
+  <text x="1520" y="156" text-anchor="middle" class="box-title">微信 iLink Bot</text>
+  <text x="1520" y="175" text-anchor="middle" class="box-text">扫码登录 · 长轮询 · 会话与消息同步</text>
 
-  <!-- Layer 4: Tools & Skills -->
-  <rect x="80" y="580" width="1760" height="150" rx="12" fill="url(#layer-tools)" stroke="#e65100" stroke-width="1" />
-  <text x="960" y="610" text-anchor="middle" class="layer-title">工具 / 技能 / 监控层 Tools · Skills · Monitoring</text>
-  <rect x="140" y="635" width="170" height="75" rx="8" fill="#e65100" stroke="#ff9800" stroke-width="1" />
-  <text x="225" y="660" text-anchor="middle" class="box-title">file_tools</text>
-  <text x="225" y="678" text-anchor="middle" class="box-text">read/write/list</text>
-  <text x="225" y="693" text-anchor="middle" class="box-text">/search/delete</text>
-  <rect x="350" y="635" width="170" height="75" rx="8" fill="#e65100" stroke="#ff9800" stroke-width="1" />
-  <text x="435" y="660" text-anchor="middle" class="box-title">code_tools</text>
-  <text x="435" y="678" text-anchor="middle" class="box-text">run_python</text>
-  <text x="435" y="693" text-anchor="middle" class="box-text">exec 沙箱</text>
-  <rect x="560" y="635" width="170" height="75" rx="8" fill="#e65100" stroke="#ff9800" stroke-width="1" />
-  <text x="645" y="660" text-anchor="middle" class="box-title">system_tools</text>
-  <text x="645" y="678" text-anchor="middle" class="box-text">系统信息</text>
-  <text x="645" y="693" text-anchor="middle" class="box-text">shell 命令</text>
-  <rect x="770" y="635" width="170" height="75" rx="8" fill="#e65100" stroke="#ff9800" stroke-width="1" />
-  <text x="855" y="660" text-anchor="middle" class="box-title">browser_tools</text>
-  <text x="855" y="678" text-anchor="middle" class="box-text">浏览器自动化</text>
-  <text x="855" y="693" text-anchor="middle" class="box-text">Playwright</text>
-  <rect x="980" y="635" width="170" height="75" rx="8" fill="#e65100" stroke="#ff9800" stroke-width="1" />
-  <text x="1065" y="660" text-anchor="middle" class="box-title">web_tools</text>
-  <text x="1065" y="678" text-anchor="middle" class="box-text">web_search</text>
-  <text x="1065" y="693" text-anchor="middle" class="box-text">web_fetch</text>
-  <rect x="1190" y="635" width="170" height="75" rx="8" fill="#e65100" stroke="#ff9800" stroke-width="1" />
-  <text x="1275" y="660" text-anchor="middle" class="box-title">dbcli/</text>
-  <text x="1275" y="678" text-anchor="middle" class="box-text">数据库交互</text>
-  <text x="1275" y="693" text-anchor="middle" class="box-text">连接/查询/权限</text>
-  <rect x="1400" y="635" width="170" height="75" rx="8" fill="#e65100" stroke="#ff9800" stroke-width="1" />
-  <text x="1485" y="660" text-anchor="middle" class="box-title">skills/</text>
-  <text x="1485" y="678" text-anchor="middle" class="box-text">loader +</text>
-  <text x="1485" y="693" text-anchor="middle" class="box-text">registry</text>
-  <rect x="1610" y="635" width="150" height="75" rx="8" fill="#e65100" stroke="#ff9800" stroke-width="1" />
-  <text x="1685" y="660" text-anchor="middle" class="box-title">usage_tracker</text>
-  <text x="1685" y="678" text-anchor="middle" class="box-text">token 用量</text>
-  <text x="1685" y="693" text-anchor="middle" class="box-text">追踪</text>
+  <!-- Arrows L1 -> L2 -->
+  <line x1="400" y1="196" x2="400" y2="224" stroke="#475569" stroke-width="2" marker-end="url(#arrow)" />
+  <text x="412" y="214" class="arrow-text">HTTP / SSE</text>
+  <line x1="960" y1="196" x2="960" y2="224" stroke="#475569" stroke-width="2" marker-end="url(#arrow)" />
+  <text x="972" y="214" class="arrow-text">HTTP</text>
+  <line x1="1520" y1="196" x2="1520" y2="224" stroke="#475569" stroke-width="2" marker-end="url(#arrow)" />
+  <text x="1532" y="214" class="arrow-text">Webhook / API</text>
 
-  <!-- Layer 3: Agent Core -->
-  <rect x="80" y="370" width="1760" height="170" rx="12" fill="url(#layer-core)" stroke="#2e7d32" stroke-width="1" />
-  <text x="960" y="400" text-anchor="middle" class="layer-title">核心层 Agent Core</text>
-  <rect x="250" y="420" width="380" height="100" rx="10" fill="#2e7d32" stroke="#66bb6a" stroke-width="1.5" />
-  <text x="440" y="448" text-anchor="middle" class="box-title">DesktopAgent</text>
-  <text x="440" y="472" text-anchor="middle" class="box-text">LangGraph ReAct Agent</text>
-  <text x="440" y="492" text-anchor="middle" class="box-text">run() / stream_run()</text>
-  <text x="440" y="507" text-anchor="middle" class="box-text">工具调用编排 · Skills 注入</text>
-  <rect x="740" y="420" width="380" height="100" rx="10" fill="#2e7d32" stroke="#66bb6a" stroke-width="1.5" />
-  <text x="930" y="448" text-anchor="middle" class="box-title">执行循环</text>
-  <text x="930" y="472" text-anchor="middle" class="box-text">思考 (LLM 推理)</text>
-  <text x="930" y="492" text-anchor="middle" class="box-text">调用工具 → 观察结果</text>
-  <text x="930" y="507" text-anchor="middle" class="box-text">多步推理 · 状态管理</text>
-  <rect x="1230" y="420" width="380" height="100" rx="10" fill="#2e7d32" stroke="#66bb6a" stroke-width="1.5" />
-  <text x="1420" y="448" text-anchor="middle" class="box-title">MemorySaver</text>
-  <text x="1420" y="472" text-anchor="middle" class="box-text">会话内存存储</text>
-  <text x="1420" y="492" text-anchor="middle" class="box-text">LangGraph 状态持久化</text>
-  <text x="1420" y="507" text-anchor="middle" class="box-text">多轮对话上下文</text>
+  <!-- L2 Access Layer -->
+  <rect x="80" y="226" width="1760" height="112" rx="12" fill="#fde2e4" stroke="#f7c2c8" />
+  <text x="960" y="252" text-anchor="middle" class="layer-title">接入层 Access Layer · agent_core/main.py</text>
+  <rect x="150" y="264" width="780" height="62" rx="7" fill="#d81b4e" />
+  <text x="540" y="288" text-anchor="middle" class="box-title">FastAPI + Uvicorn · 19 组 APIRouter / 135 端点</text>
+  <text x="540" y="310" text-anchor="middle" class="box-text">/run · /run/stream(SSE) · /sessions/* · /files/* · /ws/terminal · /agents/* · /docs</text>
+  <rect x="990" y="264" width="780" height="62" rx="7" fill="#c2185b" />
+  <text x="1380" y="288" text-anchor="middle" class="box-title">中间件与按用户鉴权</text>
+  <text x="1380" y="310" text-anchor="middle" class="box-text">CORS · cookie 会话(HMAC) · api/deps.get_user_id · 静态版本化 no-cache</text>
 
-  <!-- Layer 2: Access Layer -->
-  <rect x="80" y="200" width="1760" height="130" rx="12" fill="url(#layer-access)" stroke="#7b1fa2" stroke-width="1" />
-  <text x="960" y="230" text-anchor="middle" class="layer-title">接入层 Access Layer</text>
-  <rect x="200" y="250" width="640" height="60" rx="10" fill="#6a1b9a" stroke="#ba68c8" stroke-width="1.5" />
-  <text x="520" y="275" text-anchor="middle" class="box-title">FastAPI Server (Uvicorn)</text>
-  <text x="520" y="298" text-anchor="middle" class="box-text">POST /run · POST /run/stream (SSE) · /sessions/* · /skills/* · /docs</text>
-  <rect x="920" y="250" width="700" height="60" rx="10" fill="#7b1fa2" stroke="#ba68c8" stroke-width="1.5" />
-  <text x="1270" y="275" text-anchor="middle" class="box-title">微信个人号接入 WeChat Personal (iLink Bot API)</text>
-  <text x="1270" y="298" text-anchor="middle" class="box-text">扫码登录 · 消息轮询 · 会话同步 · 图文消息 · /wechat/* 管理端点</text>
+  <!-- Arrow L2 -> L3 -->
+  <line x1="960" y1="338" x2="960" y2="366" stroke="#475569" stroke-width="2" marker-end="url(#arrow)" />
+  <text x="972" y="356" class="arrow-text">按会话 agent 绑定分发</text>
 
-  <!-- Layer 1: User Layer -->
-  <rect x="80" y="90" width="1760" height="80" rx="12" fill="url(#layer-user)" stroke="#1976d2" stroke-width="1" />
-  <text x="960" y="120" text-anchor="middle" class="layer-title">用户层 User Layer</text>
-  <rect x="300" y="132" width="220" height="28" rx="6" fill="#1565c0" stroke="#42a5f5" stroke-width="0.8" />
-  <text x="410" y="150" text-anchor="middle" class="box-text" style="fill:#ffffff;">浏览器桌面 UI</text>
-  <rect x="580" y="132" width="220" height="28" rx="6" fill="#1565c0" stroke="#42a5f5" stroke-width="0.8" />
-  <text x="690" y="150" text-anchor="middle" class="box-text" style="fill:#ffffff;">curl / API 调用</text>
-  <rect x="860" y="132" width="260" height="28" rx="6" fill="#1565c0" stroke="#42a5f5" stroke-width="0.8" />
-  <text x="990" y="150" text-anchor="middle" class="box-text" style="fill:#ffffff;">微信个人号用户</text>
-  <rect x="1160" y="132" width="260" height="28" rx="6" fill="#1565c0" stroke="#42a5f5" stroke-width="0.8" />
-  <text x="1290" y="150" text-anchor="middle" class="box-text" style="fill:#ffffff;">移动端（未来扩展）</text>
+  <!-- L3 Agent Execution Layer -->
+  <rect x="80" y="368" width="1760" height="248" rx="12" fill="#dcf3e5" stroke="#bde8cd" />
+  <text x="960" y="394" text-anchor="middle" class="layer-title">Agent 执行层 Agent Execution Layer（同一会话壳 · 三种执行引擎）</text>
+  <rect x="140" y="406" width="520" height="136" rx="8" fill="#159a5b" />
+  <text x="400" y="432" text-anchor="middle" class="box-title">内置 Desktop Agent（默认）</text>
+  <text x="400" y="458" text-anchor="middle" class="box-text">LangGraph ReAct + MemorySaver</text>
+  <text x="400" y="480" text-anchor="middle" class="box-text">Mixin 组合壳 · astream_events → SSE</text>
+  <text x="400" y="502" text-anchor="middle" class="box-text">场景工具白名单 · todo 守卫 · 上下文压缩</text>
+  <text x="400" y="524" text-anchor="middle" class="box-text">/run 与 /run/stream 均支持</text>
+  <rect x="700" y="406" width="520" height="136" rx="8" fill="#d97706" />
+  <text x="960" y="432" text-anchor="middle" class="box-title">Claude 模式（正式集成）</text>
+  <text x="960" y="458" text-anchor="middle" class="box-text">claude -p --output-format stream-json</text>
+  <text x="960" y="480" text-anchor="middle" class="box-text">--resume 多轮 · 存 session_id</text>
+  <text x="960" y="502" text-anchor="middle" class="box-text">token / thought_delta / tool_* 事件</text>
+  <text x="960" y="524" text-anchor="middle" class="box-text">仅 /run/stream · 思考预算 · 2s 心跳</text>
+  <rect x="1260" y="406" width="520" height="136" rx="8" fill="#2563eb" />
+  <text x="1520" y="432" text-anchor="middle" class="box-title">Codex 模式（正式集成）</text>
+  <text x="1520" y="458" text-anchor="middle" class="box-text">codex exec --json · 存 thread_id</text>
+  <text x="1520" y="480" text-anchor="middle" class="box-text">--effort / CODEX_HOME 独立隔离</text>
+  <text x="1520" y="502" text-anchor="middle" class="box-text">reasoning / command_execution → SSE</text>
+  <text x="1520" y="524" text-anchor="middle" class="box-text">仅 /run/stream · 经 shim /v1/responses</text>
+  <rect x="140" y="556" width="1640" height="48" rx="7" fill="#0f766e" />
+  <text x="960" y="578" text-anchor="middle" class="box-title">_cli_stream · 后台 driver + _StreamHub + stream_log + 事件落盘回放</text>
+  <text x="960" y="596" text-anchor="middle" class="box-text">CLI_AGENTS = {claude, codex} · Hermes 仅表驱动注册检测（未接 driver） · 断线不杀子进程，由 /stream/active 接管</text>
 
-  <!-- Vertical arrows between layers -->
-  <line x1="520" y1="170" x2="520" y2="200" stroke="#5e8cff" stroke-width="2.5" marker-end="url(#arrowhead)" />
-  <text x="540" y="188" class="arrow-text">HTTP / SSE</text>
-  <line x1="1270" y1="170" x2="1270" y2="200" stroke="#5e8cff" stroke-width="2.5" marker-end="url(#arrowhead)" />
-  <text x="1290" y="188" class="arrow-text">Webhook / API</text>
-  <line x1="960" y1="330" x2="960" y2="370" stroke="#5e8cff" stroke-width="2.5" marker-end="url(#arrowhead)" />
-  <text x="980" y="352" class="arrow-text">内部调用</text>
-  <line x1="1180" y1="540" x2="1180" y2="580" stroke="#5e8cff" stroke-width="2.5" marker-end="url(#arrowhead)" />
-  <text x="1200" y="562" class="arrow-text">Tool 调用</text>
-  <line x1="960" y1="720" x2="960" y2="770" stroke="#5e8cff" stroke-width="2.5" marker-end="url(#arrowhead)" />
-  <text x="980" y="748" class="arrow-text">读写</text>
-  <line x1="960" y1="890" x2="960" y2="930" stroke="#5e8cff" stroke-width="2.5" marker-end="url(#arrowhead)" />
-  <text x="980" y="912" class="arrow-text">API 调用</text>
+  <!-- Arrow L3 -> L4 -->
+  <line x1="400" y1="604" x2="400" y2="644" stroke="#475569" stroke-width="2" marker-end="url(#arrow)" />
+  <text x="412" y="632" class="arrow-text">Tool 调用</text>
 
-  <!-- Side annotations -->
-  <text x="30" y="135" text-anchor="middle" class="note" transform="rotate(-90 30,135)">用户层</text>
-  <text x="30" y="270" text-anchor="middle" class="note" transform="rotate(-90 30,270)">接入层</text>
-  <text x="30" y="460" text-anchor="middle" class="note" transform="rotate(-90 30,460)">核心层</text>
-  <text x="30" y="660" text-anchor="middle" class="note" transform="rotate(-90 30,660)">工具/技能/监控</text>
-  <text x="30" y="835" text-anchor="middle" class="note" transform="rotate(-90 30,835)">存储层</text>
-  <text x="30" y="980" text-anchor="middle" class="note" transform="rotate(-90 30,980)">外部服务</text>
+  <!-- L4 Tools & Skills Layer -->
+  <rect x="80" y="646" width="1760" height="126" rx="12" fill="#fff2d6" stroke="#f8dfa8" />
+  <text x="960" y="672" text-anchor="middle" class="layer-title">工具与技能层 Tools · Skills · Plugins（65 基准工具 + N 插件 + M MCP）</text>
+  <rect x="111" y="684" width="258" height="76" rx="7" fill="#e6a100" />
+  <text x="240" y="710" text-anchor="middle" class="box-title">file / code / shell</text>
+  <text x="240" y="732" text-anchor="middle" class="box-text">read_file · run_python</text>
+  <text x="240" y="749" text-anchor="middle" class="box-text">run_shell · 异步任务</text>
+  <rect x="393" y="684" width="258" height="76" rx="7" fill="#e6a100" />
+  <text x="522" y="710" text-anchor="middle" class="box-title">browser_tools</text>
+  <text x="522" y="732" text-anchor="middle" class="box-text">Playwright · DOM 抽取</text>
+  <text x="522" y="749" text-anchor="middle" class="box-text">等待稳定 · 接管</text>
+  <rect x="675" y="684" width="258" height="76" rx="7" fill="#e6a100" />
+  <text x="804" y="710" text-anchor="middle" class="box-title">git / web / database</text>
+  <text x="804" y="732" text-anchor="middle" class="box-text">白名单 git · web_*</text>
+  <text x="804" y="749" text-anchor="middle" class="box-text">db schema / query</text>
+  <rect x="957" y="684" width="258" height="76" rx="7" fill="#e6a100" />
+  <text x="1086" y="710" text-anchor="middle" class="box-title">skills/</text>
+  <text x="1086" y="732" text-anchor="middle" class="box-text">SKILL.md 两级 Prompt</text>
+  <text x="1086" y="749" text-anchor="middle" class="box-text">注入 · 多 harness 目录</text>
+  <rect x="1239" y="684" width="258" height="76" rx="7" fill="#e6a100" />
+  <text x="1368" y="710" text-anchor="middle" class="box-title">插件 / MCP</text>
+  <text x="1368" y="732" text-anchor="middle" class="box-text">动态 StructuredTool</text>
+  <text x="1368" y="749" text-anchor="middle" class="box-text">事件钩子 · 前端注入</text>
+  <rect x="1521" y="684" width="258" height="76" rx="7" fill="#e6a100" />
+  <text x="1650" y="710" text-anchor="middle" class="box-title">视觉 / OCR</text>
+  <text x="1650" y="732" text-anchor="middle" class="box-text">图片压缩 · 视觉路由</text>
+  <text x="1650" y="749" text-anchor="middle" class="box-text">统一视觉模型识别</text>
+
+  <!-- Arrow L4 -> L5 -->
+  <line x1="960" y1="772" x2="960" y2="800" stroke="#475569" stroke-width="2" marker-end="url(#arrow)" />
+  <text x="972" y="790" class="arrow-text">读写工作区 / 记忆 / 事件流</text>
+
+  <!-- L5 Data Layer -->
+  <rect x="80" y="802" width="1760" height="120" rx="12" fill="#d9f0f4" stroke="#b4e1e9" />
+  <text x="960" y="828" text-anchor="middle" class="layer-title">数据层 Data Layer · 按用户隔离</text>
+  <rect x="140" y="840" width="520" height="70" rx="7" fill="#0e8a9c" />
+  <text x="400" y="866" text-anchor="middle" class="box-title">用户命名空间</text>
+  <text x="400" y="890" text-anchor="middle" class="box-text">~/.desktop_agent/users/&lt;uid&gt;/ · ContextVar 隔离</text>
+  <rect x="700" y="840" width="520" height="70" rx="7" fill="#0e8a9c" />
+  <text x="960" y="866" text-anchor="middle" class="box-title">SQLite 与落盘事件</text>
+  <text x="960" y="888" text-anchor="middle" class="box-text">sessions.sqlite3 · usage.sqlite3</text>
+  <text x="960" y="904" text-anchor="middle" class="box-text">memory · streams/&lt;sid&gt;/*.jsonl</text>
+  <rect x="1260" y="840" width="520" height="70" rx="7" fill="#0e8a9c" />
+  <text x="1520" y="866" text-anchor="middle" class="box-title">工作区产物</text>
+  <text x="1520" y="890" text-anchor="middle" class="box-text">~/agent_workspace/&lt;uid&gt;/ · 文件/终端/更改</text>
+
+  <!-- Arrow L5 -> L6 -->
+  <line x1="960" y1="922" x2="960" y2="950" stroke="#475569" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#arrow)" />
+  <text x="972" y="940" class="arrow-text">凭据 / 配置</text>
+
+  <!-- L6 Local Gateway -->
+  <rect x="80" y="952" width="1760" height="108" rx="12" fill="#ede4fb" stroke="#d8c6f7" />
+  <text x="960" y="978" text-anchor="middle" class="layer-title">本机独立网关 WorkBuddy Shim · 127.0.0.1:15721（不对外网开放）</text>
+  <rect x="145" y="990" width="790" height="58" rx="7" fill="#7c3aed" />
+  <text x="540" y="1014" text-anchor="middle" class="box-title">workbuddy_gateway.py · 标准库 ThreadingHTTPServer</text>
+  <text x="540" y="1036" text-anchor="middle" class="box-text">launchd(macOS) / systemd(Linux) 托管 · /health 就绪检查 · Token 一键同步</text>
+  <rect x="985" y="990" width="790" height="58" rx="7" fill="#6d28d9" />
+  <text x="1380" y="1014" text-anchor="middle" class="box-title">OpenAI / Anthropic / Responses 三协议桥</text>
+  <text x="1380" y="1036" text-anchor="middle" class="box-text">/v1/chat/completions · /v1/messages · /v1/responses（Claude 与 Codex CLI 免登录）</text>
+
+  <!-- Arrow L6 -> L7 -->
+  <line x1="960" y1="1060" x2="960" y2="1088" stroke="#475569" stroke-width="2" marker-end="url(#arrow)" />
+  <text x="972" y="1078" class="arrow-text">协议转换 / 流式转发</text>
+
+  <!-- L7 External Services -->
+  <rect x="80" y="1090" width="1760" height="110" rx="12" fill="#edf0f4" stroke="#d7dde6" />
+  <text x="960" y="1116" text-anchor="middle" class="layer-title">外部服务 External Services</text>
+  <rect x="140" y="1128" width="520" height="58" rx="7" fill="#64748b" />
+  <text x="400" y="1152" text-anchor="middle" class="box-title">Jev 判别式 / 外部数据库 / CDP</text>
+  <text x="400" y="1174" text-anchor="middle" class="box-text">MySQL · PostgreSQL · 浏览器调试端口</text>
+  <rect x="700" y="1128" width="520" height="58" rx="7" fill="#64748b" />
+  <text x="960" y="1152" text-anchor="middle" class="box-title">LLM Provider · WorkBuddy CN 上游</text>
+  <text x="960" y="1174" text-anchor="middle" class="box-text">主 / 审核 / 视觉模型 · copilot.tencent.com/v2/chat/completions</text>
+  <rect x="1260" y="1128" width="520" height="58" rx="7" fill="#64748b" />
+  <text x="1520" y="1152" text-anchor="middle" class="box-title">Claude Code / Codex CLI（本机子进程）</text>
+  <text x="1520" y="1174" text-anchor="middle" class="box-text">由对应 driver 拉起，经 shim 或直连访问模型</text>
+
+  <!-- SSE / replay return path (right edge) -->
+  <path d="M 1780 580 L 1872 580 L 1872 160 L 1778 160" fill="none" stroke="#2563eb" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#arrow-blue)" />
+  <text x="1892" y="370" text-anchor="middle" class="arrow-text" style="fill:#2563eb;" transform="rotate(-90 1892,370)">SSE 实时推送 / 断线回放</text>
+
+  <!-- Footer -->
+  <text x="960" y="1250" text-anchor="middle" class="foot">对应代码：86b1fff（2026-12-27） · 135 端点 / 19 组 router · 65 基准工具 · 26 类 SSE 事件 · 详见 ARCHITECTURE.md</text>
+  <text x="960" y="1274" text-anchor="middle" class="foot">说明：HTTP 路由统一通过 api/deps.get_user_id 解析身份；会话表以 agent / agent_session_id 绑定执行引擎与 CLI 会话</text>
 </svg>
