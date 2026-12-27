@@ -5,6 +5,7 @@
 
 let projectsCache = [];
 let activeProjectId = null;       // 当前展开的项目
+let editingProjectId = null;      // 项目弹窗当前编辑的项目；null = 新建
 let unassignedExpanded = false;   // 「其他会话」分组是否展开（默认折叠）
 let focusMode = false;            // 聚焦模式：只显示当前会话所在工作区（localStorage 持久化）
 let currentProjectDir = '';       // 当前文件浏览器根目录
@@ -197,22 +198,40 @@ async function newSessionInProject(projectId) {
   } catch (e) { /* 忽略 */ }
 }
 
-function showNewProjectModal() {
+function openProjectModal(projectId) {
   const modal = document.getElementById('new-project-modal');
   if (!modal) return;
+  const editing = projectId
+    ? (projectsCache || []).find(x => String(x.id) === String(projectId))
+    : null;
+  if (projectId && !editing) return;
+  editingProjectId = editing ? editing.id : null;
   const nameInput = document.getElementById('np-name');
   const dirInput = document.getElementById('np-dir');
   const hintEl = document.getElementById('np-dir-hint');
-  if (nameInput) nameInput.value = '';
-  if (dirInput) dirInput.value = '';
+  const pickerEl = document.getElementById('np-dir-picker');
+  const titleEl = document.getElementById('np-modal-title');
+  const submitBtn = document.getElementById('np-submit-btn');
+  if (nameInput) nameInput.value = editing ? (editing.name || '') : '';
+  if (dirInput) dirInput.value = editing ? (editing.directory_path || '') : '';
   if (hintEl) { hintEl.textContent = t('projectDirHint') || '可选择目录，也可直接手工输入路径。'; hintEl.style.display = ''; }
+  if (pickerEl) { pickerEl.style.display = 'none'; pickerEl.innerHTML = ''; }
+  if (titleEl) {
+    titleEl.dataset.i18n = editing ? 'editProjectTitle' : 'newProjectTitle';
+    titleEl.textContent = t(titleEl.dataset.i18n);
+  }
+  if (submitBtn) {
+    submitBtn.dataset.i18n = editing ? 'saveButton' : 'createProjectButton';
+    submitBtn.textContent = t(submitBtn.dataset.i18n);
+  }
   modal.classList.add('active');
   if (nameInput) setTimeout(() => nameInput.focus(), 0);
 }
 
-function closeNewProjectModal() {
+function closeProjectModal() {
   const modal = document.getElementById('new-project-modal');
   if (modal) modal.classList.remove('active');
+  editingProjectId = null;
 }
 
 function chooseProjectDirectory() {
@@ -333,30 +352,45 @@ function _renderPickerDirs(data, currentPath, dirInput, hintEl, pickerEl) {
   pickerEl.appendChild(confirmBtn);
 }
 
-function submitNewProjectModal() {
-  const nameInput = document.getElementById('np-name');
-  const dirInput = document.getElementById('np-dir');
-  const name = (nameInput && nameInput.value || '').trim();
-  const dir = (dirInput && dirInput.value || '').trim();
-  if (!name) {
-    alert(t('projectNamePrompt') || '项目名称：');
-    if (nameInput) nameInput.focus();
-    return;
-  }
-  closeNewProjectModal();
-  createProject(name, dir);
+function _pathBaseName(path) {
+  const trimmed = (path || '').trim().replace(/[\\/]+$/, '');
+  const last = trimmed.split(/[\\/]+/).pop() || '';
+  return /^[A-Za-z]:$/.test(last) ? '' : last;
 }
 
-async function createProject(name, dir) {
+function _resolveProjectName(name, dir, fallback) {
+  const value = (name || '').trim() || _pathBaseName(dir) || (fallback || '').trim() ||
+    t('defaultWorkspace') || '默认工作区';
+  return value.slice(0, 100);
+}
+
+function submitProjectModal() {
+  const nameInput = document.getElementById('np-name');
+  const dirInput = document.getElementById('np-dir');
+  const rawName = (nameInput && nameInput.value || '').trim();
+  const dir = (dirInput && dirInput.value || '').trim();
+  const id = editingProjectId;
+  const existing = id ? (projectsCache || []).find(x => String(x.id) === String(id)) : null;
+  const name = _resolveProjectName(rawName, dir, existing && existing.name);
+  closeProjectModal();
+  saveProject(id, name, dir);
+}
+
+async function saveProject(id, name, dir) {
   try {
-    const res = await fetch('/projects', {
-      method: 'POST',
+    const res = await fetch(id ? '/projects/' + encodeURIComponent(id) : '/projects', {
+      method: id ? 'PUT' : 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: name, directory_path: dir || '' }),
     });
-    if (!res.ok) { alert(t('createProjectFailed') || '创建项目失败'); return; }
-    const p = await res.json();
-    activeProjectId = p.id;
+    if (!res.ok) {
+      alert(t(id ? 'updateProjectFailed' : 'createProjectFailed') || (id ? '更新项目失败' : '创建项目失败'));
+      return;
+    }
+    if (!id) {
+      const p = await res.json();
+      activeProjectId = p.id;
+    }
     await loadProjects();
     if (typeof renderWorkspace === 'function') renderWorkspace();
   } catch (e) { /* 忽略 */ }
@@ -370,26 +404,6 @@ async function deleteProject(id) {
     if (activeProjectId === id) activeProjectId = null;
     await loadProjects();
     if (typeof renderWorkspace === 'function') renderWorkspace();
-  } catch (e) { /* 忽略 */ }
-}
-
-async function editProject(id) {
-  const p = projectsCache.find(x => x.id === id);
-  if (!p) return;
-  const name = prompt(t('renameProjectPrompt') || '项目名称：', p.name);
-  if (!name || !name.trim()) return;
-  const dir = prompt(t('setProjectDirPrompt') || '项目目录：', p.directory_path || '');
-  if (dir === null) return;
-  try {
-    const res = await fetch('/projects/' + id, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: name.trim(), directory_path: (dir || '').trim() }),
-    });
-    if (res.ok) {
-      await loadProjects();
-      if (typeof renderWorkspace === 'function') renderWorkspace();
-    }
   } catch (e) { /* 忽略 */ }
 }
 
@@ -646,7 +660,7 @@ function toggleProjectMenu(btn, projectId) {
     { icon: '📝', label: t('viewChanges') || '查看变更清单', fn: () => openFileBrowser(projectId) },
     { icon: '🕘', label: t('viewCommits') || '查看提交清单', fn: () => openCommitsPanel(projectId) },
     { icon: '⬇️', label: t('pullCode') || '拉取代码', fn: () => pullProjectFromMenu(projectId) },
-    { icon: '✎', label: t('editProject') || '编辑', fn: () => editProject(projectId) },
+    { icon: '✎', label: t('editProject') || '编辑', fn: () => openProjectModal(projectId) },
     { icon: '⏰', label: t('cronTasks') || '定时任务', fn: () => openCronPanel(projectId) },
     { icon: '🗑', label: t('deleteProject') || '删除', danger: true, fn: () => deleteProject(projectId) },
   ];
