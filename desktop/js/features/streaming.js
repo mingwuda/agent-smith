@@ -2437,12 +2437,16 @@ function handleStreamEvent(data) {
       const paDetail = (data.tool === 'Bash' && typeof paArgs.command === 'string')
         ? paArgs.command
         : JSON.stringify(paArgs, null, 2);
+      // codex 通道带 hint（审批已在 CLI 侧自动决定，卡片是知情回执）；
+      // claude 通道无 hint（CLI 挂起等宿主答复，确认后同轮继续执行）。
+      const paHint = data.hint ? `<div style="font-size:11px;color:#8e8e93;">${escapeHtml(String(data.hint))}</div>` : '';
       const paWrap = document.createElement('div');
       paWrap.dataset.askId = data.ask_id || '';
       paWrap.style.cssText = 'margin-top:8px;display:flex;flex-direction:column;gap:8px;';
       paWrap.innerHTML = `
-        <div style="font-size:12px;color:#ff9f0a;font-weight:600;">⚠️ 需要确认：claude 请求使用 ${escapeHtml(String(data.tool || 'tool'))}</div>
+        <div style="font-size:12px;color:#ff9f0a;font-weight:600;">⚠️ 需要确认：${escapeHtml(String(data.tool || 'tool'))} 高危操作</div>
         <div style="background:#2c2c2e;color:#f5f5f7;padding:8px 10px;border-radius:6px;font-size:12px;font-family:monospace;white-space:pre-wrap;word-break:break-all;max-height:240px;overflow:auto;">${escapeHtml(String(paDetail).slice(0, 4000))}</div>
+        ${paHint}
         <div class="perm-ask-actions" style="display:flex;gap:10px;align-items:center;">
           <button class="perm-ask-allow-btn" style="padding:5px 14px;background:#ff453a;color:#fff;border:none;border-radius:6px;font-size:12px;cursor:pointer;">确认执行</button>
           <button class="perm-ask-deny-btn" style="padding:5px 14px;background:#3a3a3c;color:#fff;border:none;border-radius:6px;font-size:12px;cursor:pointer;">取消</button>
@@ -2475,8 +2479,12 @@ function handleStreamEvent(data) {
           });
         });
       };
-      paBind('.perm-ask-allow-btn', 'allow', '<span style="font-size:12px;color:#30d158;">✅ 已确认，继续执行…</span>');
-      paBind('.perm-ask-deny-btn', 'deny', '<span style="font-size:12px;color:#8e8e93;">❌ 已取消执行</span>');
+      paBind('.perm-ask-allow-btn', 'allow', data.hint
+        ? '<span style="font-size:12px;color:#30d158;">✅ 已知晓</span>'
+        : '<span style="font-size:12px;color:#30d158;">✅ 已确认，继续执行…</span>');
+      paBind('.perm-ask-deny-btn', 'deny', data.hint
+        ? '<span style="font-size:12px;color:#8e8e93;">已忽略</span>'
+        : '<span style="font-size:12px;color:#8e8e93;">❌ 已取消执行</span>');
       paHost.appendChild(paWrap);
       smartScroll(container);
       break;

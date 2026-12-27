@@ -25,6 +25,7 @@ import json
 import os
 import shutil
 import time
+import uuid
 
 from logger import get_logger
 
@@ -33,6 +34,10 @@ logger = get_logger(__name__)
 SHIM_BASE_URL = os.getenv("WB_SHIM_BASE_URL", "http://127.0.0.1:15721")
 SHIM_TOKEN = os.getenv("WB_SHIM_TOKEN", "workbuddy-shim")
 DEFAULT_MODEL = os.getenv("CODEX_AGENT_MODEL", "gpt-5.1-codex-mini")
+# 审批等待上限（与 claude_agent.PERMISSION_WAIT_TIMEOUT 同语义）：
+# 审批请求发出后无人应答（前端离线 / 用户没点），到点自动放行命令，
+# 避免整轮挂在审批闸门上直到 IDLE_TIMEOUT 被误杀。
+APPROVAL_WAIT_TIMEOUT = float(os.getenv("CODEX_AGENT_APPROVAL_WAIT", "300"))
 # codex 单事件最长等待：与 claude_agent 同款，超时杀进程报错
 IDLE_TIMEOUT = int(os.getenv("CODEX_AGENT_IDLE_TIMEOUT", "300"))
 # 前端僵死流判定阈值 15s；codex 跑长命令期间 stdout 可能几十秒无事件，
@@ -42,6 +47,50 @@ HEARTBEAT_INTERVAL = float(os.getenv("CODEX_AGENT_HEARTBEAT_INTERVAL", "2"))
 CODEX_STREAM_LIMIT = int(os.getenv("CODEX_AGENT_STREAM_LIMIT", str(16 * 1024 * 1024)))
 # 历史注入条数上限（与 claude_agent.HISTORY_LIMIT 同语义）
 HISTORY_LIMIT = int(os.getenv("CODEX_AGENT_HISTORY_LIMIT", "10"))
+
+# ---------- 审批闸门（与 claude_agent._PendingPermission 同模式） ----------
+# 2026-12-27 接入：非 TTY 管道下 codex 的「用户审批」没有任何回写通道
+# （实测 0.180：stdin 文本写不回审批应答，TTY 交互又与管道 stdout 互斥，
+# 审批请求只会以 command_execution 失败静默出现）。因此本闸门是「知情闸门」：
+# CLI 侧已配 read-only 沙箱 + on-request + auto-review 自动审批兜底，
+# 这里把被拒/被挂起的审批以 permission_ask 事件推给前端，前端用同一张
+# 确认卡片告知用户「codex 的某条命令被自动审批拦下了」；确认/取消只更新
+# 卡片状态，不影响已执行的自动审批结果。天花板：codex 没有 can_use_tool
+# 式的双向控制通道，无法像 claude 通道那样在命令执行前由用户逐条拦截。
+
+class _PendingApproval:
+    """一次 codex 审批受阻命令的挂起状态（知情用，不做闸门）。"""
+
+    __slots__ = ("ask_id", "thread_key", "command", "step", "decision",
+                 "event", "created_at")
+
+    def __init__(self, ask_id: str, thread_key: str, command: str, step: int):
+        self.ask_id = ask_id
+        self.thread_key = thread_key      # "{uid}:{session_id}"
+        self.command = command
+        self.step = step
+        self.decision = ""                # "allow" | "deny"（前端卡片状态用）
+        self.event = asyncio.Event()
+        self.created_at = time.time()
+
+
+_approval_asks: dict = {}
+
+
+def resolve_approval(ask_id: str, thread_key: str, decision: str) -> bool:
+    """供 API 层调用：用户在 codex 审批卡片上点「知道了/忽略」。
+
+    返回 False 时调用方应回落到 claude_agent.resolve_permission（同一 ask_id
+    可能登记在任一侧）；找不到 / 键不匹配 / 已回执均返回 False。
+    """
+    p = _approval_asks.get(ask_id)
+    if p is None or p.thread_key != thread_key or p.event.is_set():
+        return False
+    p.decision = "allow" if decision == "allow" else "deny"
+    p.event.set()
+    logger.info("[codex] approval ack ask=%s cmd=%s decision=%s",
+                ask_id, p.command[:80], p.decision)
+    return True
 
 # codex 配置/会话目录：独立于用户全局 ~/.codex（用户可能已登录自己的 OpenAI 账号，
 # 不能让 desktop-agent 的模型路由覆盖用户的 CODEX_HOME 配置）
@@ -195,19 +244,38 @@ def _env() -> dict:
 
 
 def _build_cmd(message: str, thread_id: str = "", resume: bool = False,
-               model: str = "", workdir: str = "", effort: str = "") -> list:
+               model: str = "", workdir: str = "", effort: str = "",
+               interactive_approvals: bool = True) -> list:
     """构造 codex CLI 命令。--json 是 JSONL 事件流的开关。
 
     resume=True 时用 `codex exec resume <thread_id>` 子命令续接（thread_id 必填）。
     prompt 走位置参数（避免 stdin 管道时序问题）；含特殊字符由 exec 数组天然转义。
+
+    审批（2026-12-27 接入）：
+    - 默认（interactive_approvals=False）：沿用 --dangerously-bypass-approvals-
+      and-sandbox（服务端无人值守全放行，旧行为）。
+    - interactive_approvals=True：接入前端确认卡片。codex 0.180 在管道下（stdin
+      非 TTY）会立即拒绝所有 user 审批请求（stderr 实测），因此该模式用
+      auto-review 评审者：审批判定由 codex 内置评审模型自动完成，危险命令
+      失败后 run_stream 以 permission_ask 事件推给前端同一张确认卡片做知情
+      回执。天花板：codex 无 can_use_tool 式双向控制通道，宿主无法在命令
+      执行前逐条拦截。
     """
     cmd = [_codex_bin(), "exec", "--json",
-           "--skip-git-repo-check",
-           # 服务端无人值守必须自动放行（同 claude_agent 的 dontAsk）。
-           # ponytail: 这是 codex 官方为此场景提供的唯一全自动开关；沙箱一并关闭，
-           #   与 claude 通道的 Bash 直跑语义一致。天花板：无细粒度权限模型，
-           #   依赖上游模型行为自律 + 用户工作区目录即沙箱边界。
-           "--dangerously-bypass-approvals-and-sandbox"]
+           "--skip-git-repo-check"]
+    if interactive_approvals:
+        cmd += [
+            # auto-review：管道下唯一能完成审批判定的评审者（reviewer=user
+            # 会被 codex exec 非交互模式立即拒绝，2026-12-27 实测）
+            "-c", 'approval_policy="on-request"',
+            "--approvals-reviewer", "auto-review",
+        ]
+    else:
+        # 服务端无人值守必须自动放行（同 claude_agent 的 dontAsk）。
+        # ponytail: 这是 codex 官方为此场景提供的唯一全自动开关；沙箱一并关闭，
+        #   与 claude 通道的 Bash 直跑语义一致。天花板：无细粒度权限模型，
+        #   依赖上游模型行为自律 + 用户工作区目录即沙箱边界。
+        cmd += ["--dangerously-bypass-approvals-and-sandbox"]
     if model:
         cmd += ["-m", model]
     if effort:
@@ -222,10 +290,13 @@ def _build_cmd(message: str, thread_id: str = "", resume: bool = False,
 
 # ---------- JSONL 事件解析（纯函数，便于自检） ----------
 
-def _parse_line(line: str, step_counter: list, exec_ids: dict) -> list:
+def _parse_line(line: str, step_counter: list, exec_ids: dict,
+                interactive_approvals: bool = False) -> list:
     """解析 codex --json 的一行，返回统一事件列表。
 
     exec_ids 记录 item.id → step（command_execution 的 started/completed 配对）。
+    interactive_approvals=True 时，审批受阻的失败命令额外发 permission_ask 事件
+    （见 run_stream 的 interactive_approvals 参数）。
     """
     line = line.strip()
     if not line.startswith("{"):
@@ -266,11 +337,29 @@ def _parse_line(line: str, step_counter: list, exec_ids: dict) -> list:
             step = hit[0] if hit else step_counter[0]
             if not hit:
                 step_counter[0] += 1
-            return [{
+            cmd_text = item.get("command") or (hit[1] if hit else "")
+            ev = {
                 "kind": "tool_result", "step": step, "tool": "bash",
                 "result": (item.get("aggregated_output") or "")[:4000],
                 "error": item.get("exit_code") not in (0, None),
-            }]
+            }
+            out = [ev]
+            # 审批受阻（仅 interactive_approvals 模式）：命令因沙箱审批被自动
+            # 评审拒绝（on-request + auto-review）。codex 非 TTY 管道下没有
+            # can_use_tool 式的双向通道（实测 0.180：审批请求只能由内置
+            # 评审模型判定，宿主无法在命令执行前逐条拦截），因此这里只能在
+            # 命令失败后把「受阻命令」以 permission_ask 事件推给前端，用
+            # 同一张确认卡片告知用户 codex 的自动审批拦下了它。
+            if interactive_approvals and ev["error"] \
+                    and not (item.get("aggregated_output") or "").strip() \
+                    and item.get("status") == "failed" and cmd_text:
+                out.append({
+                    "kind": "permission_ask",
+                    "command": cmd_text,
+                    "step": step,
+                    "hint": "codex 自动审批拒绝了该命令（沙箱 read-only + on-request）",
+                })
+            return out
         if itype == "error":
             return [{"kind": "error_item", "text": item.get("message") or ""}]
         # mcp_tool_call / web_search / todo_list 等：暂按未知忽略
@@ -291,11 +380,17 @@ def _parse_line(line: str, step_counter: list, exec_ids: dict) -> list:
 
 async def run_stream(message: str, thread_id: str = "", workdir: str = "",
                      model: str = "", resume: bool = True, provider: str = "",
-                     effort: str = ""):
+                     effort: str = "", ask_key: str = "",
+                     interactive_approvals: bool = True):
     """跑一轮 codex，逐事件 yield 统一事件 dict。
 
     异常向上抛，由调用方转 SSE error。空闲超时杀进程（同 claude_agent）。
     resume=True 且 thread_id 非空时走 `codex exec resume`。
+    ask_key（"{uid}:{session_id}"）：审批受阻命令登记为 permission_ask 事件
+    时作为归属键，resolve 端点按同一个键校验（防跨用户/跨会话回执）。
+    interactive_approvals=True（默认）：on-request + auto-review 审批，
+    危险命令失败后推 permission_ask 事件给前端确认卡片（知情回执）；
+    False：沿用 --dangerously-bypass-approvals-and-sandbox（旧全放行行为）。
     """
     if not available():
         raise RuntimeError("codex CLI 未安装")
@@ -308,7 +403,8 @@ async def run_stream(message: str, thread_id: str = "", workdir: str = "",
         effort = ""
     write_config(provider, model)
     cmd = _build_cmd(message, thread_id, resume=resume and bool(thread_id), model=model,
-                     workdir=workdir, effort=effort)
+                     workdir=workdir, effort=effort,
+                     interactive_approvals=interactive_approvals)
     proc = await asyncio.create_subprocess_exec(
         *cmd, cwd=workdir or None, env=_env(),
         stdin=asyncio.subprocess.DEVNULL,
@@ -354,9 +450,19 @@ async def run_stream(message: str, thread_id: str = "", workdir: str = "",
                 break
             line = raw.decode("utf-8", "replace")
             broke = False
-            for ev in _parse_line(line, step_counter, exec_ids):
+            for ev in _parse_line(line, step_counter, exec_ids,
+                                  interactive_approvals=interactive_approvals):
                 if ev["kind"] == "init":
                     thread_seen = ev["session_id"]
+                if ev["kind"] == "permission_ask":
+                    # 审批受阻命令：登记为挂起状态（归属键 ask_key），前端确认
+                    # 卡片回执 resolve_approval(ask_id, ask_key, ...) 时校验归属。
+                    # codex 非 TTY 下审批由 auto-review 自动判定（reviewer=user
+                    # 会被 exec 模式硬拒），这里只登记回执，不挂起执行流。
+                    ask = _PendingApproval(uuid.uuid4().hex, ask_key,
+                                           ev["command"], ev["step"])
+                    _approval_asks[ask.ask_id] = ask
+                    ev["ask_id"] = ask.ask_id
                 yield ev
                 if ev["kind"] == "turn_done":
                     turn_finished = True

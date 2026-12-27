@@ -65,7 +65,14 @@ def main():
     cmd = ca._build_cmd("hi")
     assert cmd[0].endswith("codex") and cmd[1] == "exec" and cmd[2] == "--json"
     assert "--skip-git-repo-check" in cmd
-    assert "--dangerously-bypass-approvals-and-sandbox" in cmd
+    # 审批（默认 interactive_approvals=True）：on-request + auto-review（2026-12-27 接入）。
+    # reviewer=user 会被 codex exec 非交互模式立即拒绝（stderr 实测，整轮崩溃），
+    # 管道下只有 auto-review 能完成审批判定。审批被拒的危险命令由 run_stream 以
+    # permission_ask 事件推给前端同一张确认卡片做知情回执。
+    # 显式传 interactive_approvals=False 时回退 --dangerously-bypass-approvals-and-sandbox（旧全放行）。
+    assert 'approval_policy="on-request"' in cmd
+    assert "--approvals-reviewer" in cmd and cmd[cmd.index("--approvals-reviewer") + 1] == "auto-review"
+    assert "--dangerously-bypass-approvals-and-sandbox" not in cmd
     assert cmd[-1] == "hi"
     cmd2 = ca._build_cmd("next", "tid-9", resume=True, model="m1", workdir="/tmp")
     assert cmd2[cmd2.index("-m") + 1] == "m1"
