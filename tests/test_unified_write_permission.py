@@ -166,29 +166,29 @@ def test_shell_allows_readonly_outside(ws):
 
 # ── Claude 链路结构化权限 ─────────────────────────────────────
 
-def test_claude_settings_contain_deny_rules():
-    """deny 只装破坏性操作；写类工具必须走 allow 放行。
+def test_claude_settings_contain_ask_rules():
+    """破坏性命令进 ask（弹确认）；写类工具必须走 allow 放行。
 
     2026-12-14 修正：旧版断言要求 "Write"/"Edit" 出现在 deny 里，那正是导致
     claude 会话整体退化为纯只读的根因（deny 优先级高于 --allowedTools，
     实测 deny 里留着 Write 时即使加 --allowedTools Write 仍被 BLOCKED）。
+    2026-12-27：破坏性命令从 deny 改为 ask（确认卡片），语义不变仍是「不静默放行」。
     详细回归见 tests/test_claude_permissions.py。
     """
     import claude_agent
     settings = claude_agent._runtime_settings("", "", "")
-    deny = settings["permissions"]["deny"]
+    ask = settings["permissions"]["ask"]
     allow = settings["permissions"]["allow"]
-    assert any(r.startswith("Bash(rm") for r in deny), "破坏性命令未被拦截"
-    assert "Write" not in deny and "Edit" not in deny, "写类工具进 deny 会导致只读退化"
+    assert any(r.startswith("Bash(rm") for r in ask), "破坏性命令未进入确认列表"
     assert "Write" in allow and "Edit" in allow, "写类工具未被 allow 放行"
 
 
-def test_claude_cmd_uses_dont_ask():
+def test_claude_cmd_uses_manual_permission_mode():
     import claude_agent
-    cmd = claude_agent._build_cmd("hi", "sess", "m", resume=False)
+    cmd = claude_agent._build_cmd("sess", "m", resume=False)
     assert "--dangerously-skip-permissions" not in cmd
     idx = cmd.index("--permission-mode")
-    assert cmd[idx + 1] == "dontAsk"
+    assert cmd[idx + 1] == "manual"
 
 
 # ── P0：路径边界匹配 / 授权持久化 ─────────────────────────────

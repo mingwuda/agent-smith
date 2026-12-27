@@ -22,7 +22,7 @@ EVENT_TYPES = frozenset({
     "subagent_start", "subagent_end",
     # 流程与控制
     "todo", "context_compacted", "reflection", "llm_retry",
-    "model_switch", "ping", "ask_user_modal", "inbox_next_turn",
+    "model_switch", "ping", "ask_user_modal", "inbox_next_turn", "permission_ask",
     "user_message_injected",
     # 终态
     "error", "done",

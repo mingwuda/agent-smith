@@ -64,25 +64,29 @@ def main():
     evs2 = _feed(['{"type":"result","result":"boom","is_error":true,"session_id":"s"}'])
     assert evs2[0]["is_error"] is True and evs2[0]["text"] == "boom"
 
-    # 10. 命令构造：stream-json + verbose + dontAsk 结构化权限；resume 追加
-    cmd = ca._build_cmd("hi", "", "m1")
+    # 10. 命令构造：stream-json + verbose + manual 权限（can_use_tool）；resume 追加
+    cmd = ca._build_cmd("", "m1")
     assert "--output-format" in cmd and "stream-json" in cmd
     assert "--verbose" in cmd
     # P0 安全边界：不再全局跳过权限检查（2026-12-14）
     assert "--dangerously-skip-permissions" not in cmd
-    assert cmd[cmd.index("--permission-mode") + 1] == "dontAsk"
-    assert ca._build_cmd("hi", "sid-9", "m1")[-2:] == ["--resume", "sid-9"]
+    # 2026-12-27：dontAsk → manual（权限询问走 can_use_tool，消息走 stdin 的 stream-json）
+    assert cmd[cmd.index("--permission-mode") + 1] == "manual"
+    assert cmd[cmd.index("--input-format") + 1] == "stream-json"
+    assert cmd[cmd.index("--permission-prompt-tool") + 1] == "stdio"
+    assert "-p" not in cmd, "消息改走 stdin，不能再传 -p（-p 模式读不到 control_response）"
+    assert ca._build_cmd("sid-9", "m1")[-2:] == ["--resume", "sid-9"]
 
     # 11. MCP 挂载：无配置时不出现在命令里；有配置时 --resume 仍在最后
     assert "--mcp-config" not in cmd, "无 MCP 配置时不应挂载"
     # 11b. 技能桥接：仓库根有 .claude-plugin 时挂 --plugin-dir（在 --resume 之前）
     if ca._PLUGIN_DIR:
-        # --plugin-dir 指向仓库根会把宿主工作目录整个挂成插件树，dontAsk 下仓库内
-        # 的 Edit/Write/Bash 重定向全被拒（2026-12-15 实测）。必须是镜像目录。
+        # --plugin-dir 指向仓库根会把宿主工作目录整个挂成插件树，仓库内
+        # 的 Edit/Write/Bash 重定向会被拦（2026-12-15 实测）。必须是镜像目录。
         assert os.path.realpath(ca._PLUGIN_DIR) != os.path.realpath(ca._REPO_ROOT), \
-            "--plugin-dir 不得指向仓库根（仓库内写操作会被 dontAsk 拒绝）"
+            "--plugin-dir 不得指向仓库根（仓库内写操作会被拦）"
         assert "--plugin-dir" in cmd and "--resume" not in cmd
-        assert ca._build_cmd("hi", "sid-9", "m1")[-2:] == ["--resume", "sid-9"], \
+        assert ca._build_cmd("sid-9", "m1")[-2:] == ["--resume", "sid-9"], \
             "--plugin-dir 不得挤掉 --resume 的末位"
     import tools.mcp_tools as mcp
     orig = mcp.build_effective_config
@@ -90,7 +94,7 @@ def main():
         "name": "demo", "command": "uvx", "args": ["demo-mcp"],
         "env": {"K": "V"}, "source": "global"}]
     try:
-        cmd2 = ca._build_cmd("hi", "sid-9", "m1", "/tmp")
+        cmd2 = ca._build_cmd("sid-9", "m1", "/tmp")
         cfg_i = cmd2.index("--mcp-config")
         mcp_cfg = json.loads(cmd2[cfg_i + 1])
         assert mcp_cfg["mcpServers"]["demo"]["command"] == "uvx"
@@ -100,7 +104,7 @@ def main():
         assert "--strict-mcp-config" in cmd2
         # 坏配置降级：缺 command 的 server 被跳过，不炸
         mcp.build_effective_config = lambda ws: [{"name": "bad"}]
-        assert "--mcp-config" not in ca._build_cmd("hi", "", "m1", "/tmp")
+        assert "--mcp-config" not in ca._build_cmd("", "m1", "/tmp")
     finally:
         mcp.build_effective_config = orig
 
@@ -146,7 +150,18 @@ def main():
     ])
     assert [e["kind"] for e in evs_after] == ["thought"], evs_after
 
-    print("ALL PASS (15/15)")
+    # 16. control_request(can_use_tool) → permission_ask（claude 模式的确认卡片来源）
+    ctr = _feed(['{"type":"control_request","request_id":"rq-1",'
+                 '"request":{"subtype":"can_use_tool","tool_name":"Bash",'
+                 '"input":{"command":"rm -rf x"},"tool_use_id":"tu_x"}}'])
+    assert len(ctr) == 1 and ctr[0]["kind"] == "permission_ask", ctr
+    assert ctr[0]["request_id"] == "rq-1" and ctr[0]["tool"] == "Bash"
+    assert ctr[0]["input"] == {"command": "rm -rf x"} and ctr[0]["tool_use_id"] == "tu_x"
+    # 非 can_use_tool 的 control_request 不产出事件（如 control_cancel_request）
+    assert _feed(['{"type":"control_request","request_id":"rq-2",'
+                  '"request":{"subtype":"interrupt"}}']) == []
+
+    print("ALL PASS (16/16)")
 
 
 if __name__ == "__main__":

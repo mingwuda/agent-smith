@@ -20,6 +20,7 @@ import json
 import os
 import shutil
 import time
+import uuid
 
 from logger import get_logger
 
@@ -164,8 +165,9 @@ def _env(workdir: str, base_url: str = "", api_key: str = "", model: str = "",
     # IS_SANDBOX=1 是 CLI 为容器/沙箱场景提供的豁免开关（实测 2.1.337 生效）；
     # ekko 不需要它是因为容器内以非 root 跑。批处理模式下权限被拒会空转数分钟
     # （2026-12-06 用户实测「没结果」的根因之一），服务端无人值守必须自动放行。
-    # P0 更新：已改用 --permission-mode dontAsk + permissions.deny 结构化权限，
-    # 不再需要 --dangerously-skip-permissions，IS_SANDBOX 仅保留为容器环境标记。
+    # P0 更新：已改用 --permission-mode manual + permissions.ask 结构化权限
+    # （破坏性操作经 can_use_tool 询问用户），不再需要 --dangerously-skip-permissions，
+    # IS_SANDBOX 仅保留为容器环境标记。
     env["IS_SANDBOX"] = "1"
     return _claude_tuning_env(env, effort_override)
 
@@ -189,28 +191,34 @@ def _env(workdir: str, base_url: str = "", api_key: str = "", model: str = "",
 # 去掉后立即 DONE 并真实落盘。故 Write/Edit 必须移出 deny，改由 allow 放行。
 #
 # 分级策略（与主 agent shell_tools._HIGH_RISK_PATTERNS 对齐）：
-#   - deny 硬禁：仅破坏性/不可逆操作（rm/dd/mkfs/关机/权限变更/强推/重置）+ 高危工具
+#   - ask 确认：破坏性/不可逆操作（rm/dd/mkfs/关机/权限变更/强推/重置）——配合
+#     --permission-mode manual + --permission-prompt-tool stdio，CLI 发
+#     control_request(can_use_tool)，前端弹确认卡片，用户点「确认执行」同一轮内放行
+#     （2026-12-27 从 deny 硬禁改成 ask，与主 agent 的 __CONFIRM_NEEDED__ 同语义）
 #   - allow 放行：Read/Write/Edit/Glob/Grep 等常规开发操作（claude 作为编码子代理
 #     的正当能力，不应被阉割）
+#   - deny：空。仅留接口位置——将来若有「连确认都不能放行」的硬禁再加回。
+# 不在 allow 里的内置工具（Task/AskUserQuestion/CronCreate…）在 manual 下也会
+# 走「询问」而不是被静默拒绝，同样复用确认卡片。
 # ponytail: 这里不做路径级白名单——claude CLI 的 Write(...) 规则只按路径前缀匹配，
 #   而主 agent 的工作区授权由 file_tools 的 __PERMISSION_NEEDED__ 流程负责；
 #   若在此再叠一层路径判定，两套授权语义会打架，升级路径见 file_tools 统一入口。
-_PERMISSION_DENY_RULES = [
+_PERMISSION_ASK_RULES = [
     # 破坏性/不可逆 shell 命令（与主 agent shell_tools._HIGH_RISK_PATTERNS 对齐的子集）
     "Bash(rm:*)", "Bash(rmdir:*)", "Bash(dd:*)", "Bash(mkfs:*)",
     "Bash(shutdown:*)", "Bash(reboot:*)", "Bash(halt:*)", "Bash(poweroff:*)",
     # 只拦强推（覆盖远程历史，不可逆）；普通 git push 放行，对齐主 agent
-    # shell_tools._HIGH_RISK_PATTERNS（只 deny --force / -f 变体）。
+    # shell_tools._HIGH_RISK_PATTERNS（只拦 --force / -f 变体）。
     "Bash(chmod:*)", "Bash(chown:*)",
     "Bash(git push --force:*)", "Bash(git push -f:*)",
     "Bash(git reset:*)", "Bash(git clean:*)",
 ]
 
-# 显式放行的工具（不写进 allow 时，dontAsk 模式下会被无提示拒绝 → 只读退化）。
+# 显式放行的工具（不写进 allow 时，manual 模式下每个调用都要弹确认卡片）。
 _PERMISSION_ALLOW_RULES = [
     "Read", "Write", "Edit", "NotebookEdit",
     "Glob", "Grep", "WebFetch", "WebSearch",
-    "Bash",  # 常规 shell；破坏性命令已被上面的 deny 规则先拦下
+    "Bash",  # 常规 shell；破坏性命令已被上面的 ask 规则先拦下（会弹确认）
 ]
 
 
@@ -218,7 +226,7 @@ def _runtime_settings(base_url: str = "", api_key: str = "", model: str = "") ->
     """运行时 settings 内容。base_url/api_key 为空时走 WorkBuddy shim 默认值。
 
     直连模式不写 ANTHROPIC_API_KEY（双头 401，见 _env 注释）。
-    含 permissions.deny 结构化权限规则（见 _PERMISSION_DENY_RULES 注释）。
+    含 permissions.allow / permissions.ask 结构化权限规则（见 _PERMISSION_ASK_RULES 注释）。
     """
     m = model or DEFAULT_MODEL
     env = {
@@ -245,8 +253,8 @@ def _runtime_settings(base_url: str = "", api_key: str = "", model: str = "") ->
         # 并由小模型总结（已实测：example.com 正常返回）。
         "skipWebFetchPreflight": True,
         "permissions": {
-            "deny": list(_PERMISSION_DENY_RULES),
             "allow": list(_PERMISSION_ALLOW_RULES),
+            "ask": list(_PERMISSION_ASK_RULES),
         },
     }
 
@@ -261,6 +269,72 @@ def _settings_file(base_url: str = "", api_key: str = "", model: str = "") -> st
     with open(_SETTINGS_PATH, "w", encoding="utf-8") as f:
         json.dump(_runtime_settings(base_url, api_key, model), f, ensure_ascii=False, indent=2)
     return _SETTINGS_PATH
+
+
+# ── can_use_tool 询问闸门（2026-12-27）────────────────────────────
+# 改用 --input-format stream-json + --permission-prompt-tool stdio +
+# --permission-mode manual 后，CLI 遇到「需要用户确认」的工具（命中
+# settings.permissions.ask 的破坏性命令，或不在 allow 白名单里的内置工具）时，
+# 向 stdout 发 control_request(can_use_tool) 并挂起，等宿主在 stdin 回
+# control_response 才继续。
+# run_stream 收到后登记到本表并 yield permission_ask → 前端复用确认卡片 →
+# POST /sessions/{sid}/permission/{ask_id}/resolve → resolve_permission() set 事件
+# → run_stream 写 control_response，在**同一轮内**继续执行（不像主 agent 的
+# __CONFIRM_NEEDED__ 还要用户重发「继续」）。
+# 无人确认（超时）→ 自动 deny，与旧 dontAsk 的硬拒绝行为一致。
+PERMISSION_WAIT_TIMEOUT = float(os.getenv("CLAUDE_AGENT_PERMISSION_WAIT", "600"))
+
+
+class _PendingPermission:
+    """一次 can_use_tool 询问的挂起状态。"""
+
+    __slots__ = ("ask_id", "thread_key", "tool", "updated_input", "decision",
+                 "message", "event", "created_at")
+
+    def __init__(self, ask_id: str, thread_key: str, tool: str, updated_input: dict):
+        self.ask_id = ask_id
+        self.thread_key = thread_key      # "{uid}:{session_id}"，resolve 时校验归属
+        self.tool = tool
+        self.updated_input = updated_input
+        self.decision = ""                # "allow" | "deny"
+        self.message = ""
+        self.event = asyncio.Event()      # 与 driver / HTTP 同一 loop（同 ask_user_tools）
+        self.created_at = time.time()
+
+
+_permission_asks: dict = {}
+
+
+def resolve_permission(ask_id: str, thread_key: str, decision: str,
+                       message: str = "") -> bool:
+    """供 API 层调用：用户在确认卡片上点「确认执行(allow)/取消(deny)」。
+
+    thread_key 必须与登记时一致——防止跨用户/跨会话越权放行。
+    """
+    p = _permission_asks.get(ask_id)
+    if p is None or p.thread_key != thread_key:
+        return False
+    if p.event.is_set():
+        # 已处理（重复点击 / 并发请求）：不再改判，前端据此显示「已失效」
+        return False
+    p.decision = "allow" if decision == "allow" else "deny"
+    p.message = message or ""
+    p.event.set()
+    logger.info("[claude] permission resolved ask=%s tool=%s decision=%s",
+                ask_id, p.tool, p.decision)
+    return True
+
+
+async def _write_stdin(proc, payload: dict) -> None:
+    """往 CLI 的 stdin 写一行 JSON（stream-json 输入 / control_response）。"""
+    stdin = getattr(proc, "stdin", None)
+    if stdin is None:
+        return
+    try:
+        stdin.write((json.dumps(payload, ensure_ascii=False) + "\n").encode())
+        await stdin.drain()
+    except (BrokenPipeError, ConnectionResetError) as exc:
+        logger.warning("[claude] stdin 写入失败（CLI 可能已退出）: %s", exc)
 
 
 # ---------- stream-json 事件解析（纯函数，便于自检） ----------
@@ -382,6 +456,19 @@ def _parse_stream_line(line: str, step_counter: list, tool_names: dict,
             "is_error": bool(data.get("is_error", False)),
             "session_id": data.get("session_id") or "",
         }]
+    if etype == "control_request":
+        # --permission-prompt-tool stdio 的权限询问：CLI 挂起等宿主回
+        # control_response（见 _PendingPermission 注释）。别的控制请求忽略。
+        req = data.get("request") or {}
+        if req.get("subtype") == "can_use_tool":
+            return [{
+                "kind": "permission_ask",
+                "request_id": data.get("request_id") or "",
+                "tool": req.get("tool_name") or "unknown",
+                "input": req.get("input") if isinstance(req.get("input"), dict) else {},
+                "tool_use_id": req.get("tool_use_id") or "",
+            }]
+        return []
     return []  # 其他控制事件忽略
 
 
@@ -441,24 +528,31 @@ def _mcp_flags(workdir: str) -> list:
         return []
 
 
-def _build_cmd(message: str, session_id: str, model: str, workdir: str = "",
+def _build_cmd(session_id: str, model: str, workdir: str = "",
                resume: bool = True, base_url: str = "", api_key: str = "") -> list:
     """构造 claude CLI 命令。stream-json 必须配 --verbose（CLI 硬性要求）。
 
+    消息不再走 `-p <text>` 命令行，而是由 run_stream 以 JSON 行写进 stdin
+    （--input-format stream-json）：只有这种模式 CLI 才会在遇到权限询问时
+    发 control_request(can_use_tool) 并读 stdin 的 control_response
+    （实测 2.1.352：`-p <text>` 不带 --input-format 时权限询问直接
+    "Stream closed" 失败）。
     resume=True 时 --resume 必须保持在最后（check_claude_stream_parse 断言 cmd[-2:]）。
     resume=False 用于「桌面历史注入」模式：每轮全新 CLI 会话，上下文由调用方
     以消息文本注入，避免 --resume 把整个转录文件全量重放给上游（353 条消息
     每轮重发，token 成本线性膨胀）。
     """
-    cmd = ["claude", "-p", message,
+    cmd = ["claude",
            "--output-format", "stream-json", "--verbose",
            # 增量事件：thinking 才会逐 token 流式下发（否则整块思考在 assistant 里一次性到达）
            "--include-partial-messages",
-           # dontAsk 模式：命中 settings.permissions.deny 的破坏性操作无提示直接拒绝
-           # （批处理不会空转等确认）；其余工具由 allow 白名单放行。
-           # 注意：deny 优先级高于 --allowedTools，故写类工具必须从 deny 移出并加入 allow，
-           # 否则整条链路退化为纯只读（2026-12-14 回归）。
-           "--permission-mode", "dontAsk",
+           # 消息从 stdin 读 JSON 行（见上）；权限询问经 stdio 回传控制响应。
+           "--input-format", "stream-json",
+           "--permission-prompt-tool", "stdio",
+           # manual：命中 settings.permissions.ask 的破坏性调用 / 不在 allow 白名单的
+           # 工具会发 can_use_tool 询问（前端确认卡片），而不是像 dontAsk 那样静默拒绝。
+           # 注意：写类工具必须在 allow 里（2026-12-14 只读退化回归）。
+           "--permission-mode", "manual",
            "--allowedTools", *_PERMISSION_ALLOW_RULES,
            "--settings", _settings_file(base_url, api_key, model),
            "--model", model or DEFAULT_MODEL]
@@ -558,21 +652,33 @@ def compose_message(history_text: str, message: str) -> str:
 
 async def run_stream(message: str, session_id: str = "", workdir: str = "",
                      model: str = "", resume: bool = True,
-                     base_url: str = "", api_key: str = "", effort: str = ""):
+                     base_url: str = "", api_key: str = "", effort: str = "",
+                     ask_key: str = ""):
     """跑一轮 claude，逐事件 yield 统一事件 dict；最后 yield {"kind": "result", ...}。
 
     异常向上抛，由调用方转 SSE error。空闲超时（IDLE_TIMEOUT 秒无任何 stdout 行）
     时杀进程并抛 RuntimeError，避免批处理式空转导致「没结果」。
     base_url/api_key 非空时直连指定 provider（如 lightvela 原生 Anthropic 端点），
     绕过 WorkBuddy shim 的模型白名单兜底。
+
+    权限询问：收到 control_request(can_use_tool) 时 yield
+    {"kind": "permission_ask", "ask_id", "tool", "args", "step"} 后挂起等
+    resolve_permission(ask_id, ask_key, ...) 放行/拒绝（见 _PendingPermission 注释）。
+    ask_key 是归属键（"{uid}:{session_id}"），resolve 端必须带同一个值。
     """
-    cmd = _build_cmd(message, session_id, model, workdir, resume=resume,
+    cmd = _build_cmd(session_id, model, workdir, resume=resume,
                      base_url=base_url, api_key=api_key)
     proc = await asyncio.create_subprocess_exec(
         *cmd, cwd=workdir or None, env=_env(workdir, base_url, api_key, model, effort),
+        stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         limit=CLAUDE_STREAM_LIMIT,
     )
+    # --input-format stream-json：本轮消息以一条 JSON 行写进 stdin（不再走 -p 参数）。
+    await _write_stdin(proc, {
+        "type": "user", "session_id": session_id or "", "parent_tool_use_id": None,
+        "message": {"role": "user", "content": message},
+    })
     step_counter = [0]
     tool_names = {}  # tool_use_id -> 工具名（tool_result 事件反查用）
     thinking_sent = set()  # 已发 thought 的 content_index（累积快照去重）
@@ -617,10 +723,68 @@ async def run_stream(message: str, session_id: str = "", workdir: str = "",
             if not raw:  # EOF
                 break
             line = raw.decode("utf-8", "replace")
+            finished = False
             for ev in _parse_stream_line(line, step_counter, tool_names, thinking_sent):
                 if ev["kind"] == "init":
                     native_id = ev["session_id"]
+                    yield ev
+                    continue
+                if ev["kind"] == "permission_ask":
+                    hit = tool_names.get(ev.get("tool_use_id") or "")
+                    ask = _PendingPermission(ev["request_id"] or uuid.uuid4().hex,
+                                             ask_key, ev["tool"], ev["input"])
+                    _permission_asks[ask.ask_id] = ask
+                    try:
+                        yield {"kind": "permission_ask", "ask_id": ask.ask_id,
+                               "tool": ask.tool, "args": ask.updated_input,
+                               "step": hit[0] if hit else None}
+                        # 挂起等用户确认：按 HEARTBEAT_INTERVAL 发 ping 保活（与等 stdout
+                        # 同款），并把等待时间计入活跃——否则 IDLE_TIMEOUT 会把等用户
+                        # 误判成 CLI 卡死杀掉。
+                        while not ask.event.is_set() and \
+                                time.time() - ask.created_at < PERMISSION_WAIT_TIMEOUT:
+                            remain = PERMISSION_WAIT_TIMEOUT - (time.time() - ask.created_at)
+                            try:
+                                await asyncio.wait_for(
+                                    ask.event.wait(),
+                                    timeout=max(0.05, min(HEARTBEAT_INTERVAL, remain)))
+                            except asyncio.TimeoutError:
+                                pass
+                            last_output_at = time.monotonic()
+                            if not ask.event.is_set():
+                                yield {"kind": "ping"}
+                        if ask.decision == "allow":
+                            body = {"behavior": "allow", "updatedInput": ask.updated_input}
+                        else:
+                            reason = ask.message or (
+                                "用户取消执行" if ask.event.is_set()
+                                else f"用户未确认（等待超过 {int(PERMISSION_WAIT_TIMEOUT)}s），已自动拒绝")
+                            body = {"behavior": "deny", "message": reason}
+                        logger.info("[claude] permission %s ask=%s tool=%s",
+                                    ask.decision or "deny", ask.ask_id, ask.tool)
+                        await _write_stdin(proc, {
+                            "type": "control_response",
+                            "response": {"subtype": "success", "request_id": ask.ask_id,
+                                         "response": body},
+                        })
+                    finally:
+                        # 被取消（用户点停止 → driver cancel → 生成器关闭）时也要摘除，
+                        # 否则残留的 ask 还能被 resolve 且永远挂着占内存
+                        _permission_asks.pop(ask.ask_id, None)
+                    continue
+                if ev["kind"] == "result":
+                    finished = True
                 yield ev
+            if finished:
+                break
+        # --input-format stream-json 下 CLI 出完 result 仍会等 stdin 下一轮输入
+        # （多轮协议）；不关 stdin 就会挂到 IDLE_TIMEOUT 被当卡死杀掉。关掉 → 正常退出。
+        stdin = getattr(proc, "stdin", None)
+        if stdin is not None:
+            try:
+                stdin.close()
+            except Exception:
+                pass
         await proc.wait()
         rc = proc.returncode
         if rc != 0:

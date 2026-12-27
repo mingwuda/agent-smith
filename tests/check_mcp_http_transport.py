@@ -172,7 +172,7 @@ def main():
         {"name": "no-url", "transport": "http"},
     ]
     try:
-        cmd = ca._build_cmd("hi", "sid-9", "m1", "/tmp")
+        cmd = ca._build_cmd("sid-9", "m1", "/tmp")
         i = cmd.index("--mcp-config")
         cfg = json.loads(cmd[i + 1])["mcpServers"]
         assert cfg["weknora"] == {

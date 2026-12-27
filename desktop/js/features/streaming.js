@@ -2416,6 +2416,72 @@ function handleStreamEvent(data) {
       break;
     }
 
+    case 'permission_ask': {
+      // claude CLI 的 can_use_tool 询问（--permission-mode manual）：CLI 已挂起等宿主答复。
+      // 复用「⚠️ 高危操作待确认」确认卡片样式；按钮直接 POST resolve 端点 → 后端写
+      // control_response，CLI 在同一轮内继续执行（无需像主 agent 那样重发「继续」）。
+      markStreamActivity();
+      // 历史回放不重弹：那次询问早已 resolve 或已超时，按钮点下去必然 resolved:false。
+      // 「切回仍在跑的会话」的重建回放（_isReconstructing）例外——那是真的在等用户。
+      if (_isReplaying && !_isReconstructing) break;
+      hasToolCalls = true;
+      const paStep = (data.step === undefined || data.step === null) ? null : data.step;
+      let paHost = null;
+      if (paStep !== null && currentStepsEl) {
+        const paCard = currentStepsEl.querySelector(`.tool-card[data-step="${paStep}"]`);
+        paHost = paCard ? (paCard.querySelector('.tool-card-body') || paCard) : null;
+      }
+      if (!paHost) { ensureStepsContainer(); paHost = currentStepsEl; }
+      const paSession = data.session_id || currentSessionId || threadId || '';
+      const paArgs = data.args || {};
+      const paDetail = (data.tool === 'Bash' && typeof paArgs.command === 'string')
+        ? paArgs.command
+        : JSON.stringify(paArgs, null, 2);
+      const paWrap = document.createElement('div');
+      paWrap.dataset.askId = data.ask_id || '';
+      paWrap.style.cssText = 'margin-top:8px;display:flex;flex-direction:column;gap:8px;';
+      paWrap.innerHTML = `
+        <div style="font-size:12px;color:#ff9f0a;font-weight:600;">⚠️ 需要确认：claude 请求使用 ${escapeHtml(String(data.tool || 'tool'))}</div>
+        <div style="background:#2c2c2e;color:#f5f5f7;padding:8px 10px;border-radius:6px;font-size:12px;font-family:monospace;white-space:pre-wrap;word-break:break-all;max-height:240px;overflow:auto;">${escapeHtml(String(paDetail).slice(0, 4000))}</div>
+        <div class="perm-ask-actions" style="display:flex;gap:10px;align-items:center;">
+          <button class="perm-ask-allow-btn" style="padding:5px 14px;background:#ff453a;color:#fff;border:none;border-radius:6px;font-size:12px;cursor:pointer;">确认执行</button>
+          <button class="perm-ask-deny-btn" style="padding:5px 14px;background:#3a3a3c;color:#fff;border:none;border-radius:6px;font-size:12px;cursor:pointer;">取消</button>
+        </div>
+      `;
+      const paActions = paWrap.querySelector('.perm-ask-actions');
+      // 与 resolveAskUser 同款：必须看 resp.ok，否则 404/401 会被笼统报成「已失效」
+      const paResolve = function (decision) {
+        return fetch(`/sessions/${encodeURIComponent(paSession)}/permission/${encodeURIComponent(data.ask_id)}/resolve`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ decision: decision }),
+        }).then(function (r) {
+          return r.json().catch(function () { return null; })
+            .then(function (j) { return { httpOk: r.ok, status: r.status, body: j }; });
+        });
+      };
+      const paBind = function (sel, decision, okHtml) {
+        paWrap.querySelector(sel).addEventListener('click', function () {
+          paResolve(decision).then(function (out) {
+            if (!out.httpOk) {
+              paActions.innerHTML = `<span style="font-size:12px;color:#ff9f0a;">提交失败（HTTP ${out.status}）</span>`;
+            } else if (out.body && out.body.resolved) {
+              paActions.innerHTML = okHtml;
+            } else {
+              paActions.innerHTML = '<span style="font-size:12px;color:#8e8e93;">⌛ 该确认已失效（已处理或已超时）</span>';
+            }
+          }).catch(function () {
+            paActions.innerHTML = '<span style="font-size:12px;color:#ff9f0a;">网络错误，请重试</span>';
+          });
+        });
+      };
+      paBind('.perm-ask-allow-btn', 'allow', '<span style="font-size:12px;color:#30d158;">✅ 已确认，继续执行…</span>');
+      paBind('.perm-ask-deny-btn', 'deny', '<span style="font-size:12px;color:#8e8e93;">❌ 已取消执行</span>');
+      paHost.appendChild(paWrap);
+      smartScroll(container);
+      break;
+    }
+
     case 'inbox_next_turn': {
       // 排队（turn 模式）的消息，在本轮结束后由 driver 归还给前端，按序发起新一轮。
       const msgs = data && Array.isArray(data.messages) ? data.messages : [];

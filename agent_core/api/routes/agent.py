@@ -302,7 +302,10 @@ async def _cli_stream(uid: str, session_id: str, message: str, workdir: str,
         direct = False
         if cli == "claude":
             base_url, api_key, _m = cli_mod.resolve_endpoint(model, provider)
-            run_kwargs.update({"base_url": base_url, "api_key": api_key})
+            run_kwargs.update({"base_url": base_url, "api_key": api_key,
+                               # can_use_tool 询问的归属键：resolve 端点按同一个
+                               # "{uid}:{session_id}" 校验，防跨会话/跨用户放行
+                               "ask_key": f"{uid}:{session_id}"})
             direct = bool(base_url)
         else:
             run_kwargs.update({"provider": provider})
@@ -382,6 +385,13 @@ async def _cli_stream(uid: str, session_id: str, message: str, workdir: str,
                     continue
                 elif kind == "turn_failed":
                     raise RuntimeError(ev.get("text") or "codex turn failed")
+                elif kind == "permission_ask":
+                    # claude CLI 的 can_use_tool 询问（CLI 已挂起等答复）。前端按
+                    # 确认卡片渲染，用户点击 → POST /sessions/{sid}/permission/{ask_id}/resolve
+                    # → 唤醒 run_stream 写 control_response，同一轮继续执行。
+                    payload = {"type": "permission_ask", "ask_id": ev["ask_id"],
+                               "tool": ev["tool"], "args": ev.get("args") or {},
+                               "step": ev.get("step"), "session_id": session_id}
                 if payload:
                     emit(payload)
             if not final_text:
@@ -863,6 +873,29 @@ async def resolve_session_ask(session_id: str, ask_id: str, req: AskAnswerReques
         return {"ok": resolved, "resolved": resolved, "answer": ""}
     resolved = resolve_ask(thread_key, ask_id, answer)
     return {"ok": resolved, "resolved": resolved, "answer": answer}
+
+
+class PermissionResolveRequest(BaseModel):
+    decision: str = "deny"   # "allow"（确认执行）| "deny"（取消）
+    message: str = ""
+
+
+@router.post("/sessions/{session_id}/permission/{ask_id}/resolve")
+async def resolve_session_permission(session_id: str, ask_id: str,
+                                     req: PermissionResolveRequest, request: Request):
+    """claude 模式确认卡片：用户点「确认执行/取消」→ 唤醒挂起的 can_use_tool 询问。
+
+    与 ask_user 的 resolve 同构（同一个后台 driver / 事件 loop）。resolve 后
+    run_stream 写 control_response，CLI 在同一轮内继续执行。
+    """
+    uid = _resolve_user(request)
+    session = session_store.get_session(uid, session_id)
+    if session is None:
+        raise HTTPException(404, "会话不存在或无权访问")
+    import claude_agent
+    resolved = claude_agent.resolve_permission(
+        ask_id, f"{uid}:{session_id}", req.decision, req.message)
+    return {"ok": resolved, "resolved": resolved, "decision": req.decision}
 
 
 @router.post("/sessions/{session_id}/cancel")
