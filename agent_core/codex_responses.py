@@ -98,7 +98,10 @@ def to_chat(body):
     msgs = []
     # developer/system 消息归并为首条 system；Responses 的 instructions 字段也是 system 语义
     sys_parts = [_items_text(body.get("instructions"))]
-    for item in body.get("input") or []:
+    raw_input = body.get("input") or []
+    if isinstance(raw_input, str):  # Responses API 也允许 input 为纯字符串
+        raw_input = [{"type": "message", "role": "user", "content": raw_input}]
+    for item in raw_input:
         itype = item.get("type")
         if itype == "message":
             role = item.get("role") or "user"

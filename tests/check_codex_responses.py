@@ -124,7 +124,11 @@ def main():
     assert [t["id"] for t in bad[1]["tool_calls"]] == ["a"]
     assert bad[2]["tool_call_id"] == "a"
 
-    print("ALL PASS (9/9)")
+    # 10. input 允许纯字符串（Responses API 简写形式）
+    simple = cr.to_chat({"model": "m1", "input": "你好"})["messages"]
+    assert simple == [{"role": "user", "content": "你好"}], simple
+
+    print("ALL PASS (10/10)")
 
 
 if __name__ == "__main__":
