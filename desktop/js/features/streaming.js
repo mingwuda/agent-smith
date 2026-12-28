@@ -2437,8 +2437,8 @@ function handleStreamEvent(data) {
       const paDetail = (data.tool === 'Bash' && typeof paArgs.command === 'string')
         ? paArgs.command
         : JSON.stringify(paArgs, null, 2);
-      // codex 通道带 hint（审批已在 CLI 侧自动决定，卡片是知情回执）；
-      // claude 通道无 hint（CLI 挂起等宿主答复，确认后同轮继续执行）。
+      // hint 为可选补充说明；claude 与 codex（app-server）均为 CLI 挂起等宿主答复，
+      // 确认后在同一轮内继续执行或拒绝。
       const paHint = data.hint ? `<div style="font-size:11px;color:#8e8e93;">${escapeHtml(String(data.hint))}</div>` : '';
       const paWrap = document.createElement('div');
       paWrap.dataset.askId = data.ask_id || '';

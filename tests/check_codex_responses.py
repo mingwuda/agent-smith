@@ -128,7 +128,53 @@ def main():
     simple = cr.to_chat({"model": "m1", "input": "你好"})["messages"]
     assert simple == [{"role": "user", "content": "你好"}], simple
 
-    print("ALL PASS (10/10)")
+    # 11. namespace 工具展开（codex 0.180 的 MCP 工具形状）：扁平名进 chat，
+    #     回程流式按 alias_map 还原 namespace + 原名（否则 codex 报 unsupported call）
+    ns_body = {
+        "model": "m1",
+        "input": [
+            {"type": "message", "role": "user",
+             "content": [{"type": "input_text", "text": "fetch"}]},
+            {"type": "function_call", "call_id": "c9", "name": "web_fetch",
+             "namespace": "mcp__web_fetch", "arguments": "{\"url\":\"x\"}"},
+            {"type": "function_call_output", "call_id": "c9", "output": "ok"},
+        ],
+        "tools": [
+            {"type": "function", "name": "exec_command", "parameters": {}},
+            {"type": "namespace", "name": "mcp__web_fetch", "description": "d",
+             "tools": [{"type": "function", "name": "web_fetch",
+                        "description": "fetch url",
+                        "parameters": {"type": "object", "properties": {"url": {"type": "string"}}}}]},
+            {"type": "namespace", "name": "multi_agent_v1", "tools": [
+                {"type": "function", "name": "spawn_agent", "parameters": {}}]},
+        ],
+    }
+    chat_ns = cr.to_chat(ns_body)
+    names = [t["function"]["name"] for t in chat_ns["tools"]]
+    assert names == ["exec_command", "mcp__web_fetch__web_fetch",
+                     "multi_agent_v1__spawn_agent"], names
+    assert chat_ns["messages"][1]["tool_calls"][0]["function"]["name"] == "mcp__web_fetch__web_fetch"
+    aliases = cr.tool_alias_map(ns_body)
+    assert aliases == {"mcp__web_fetch__web_fetch": ("mcp__web_fetch", "web_fetch"),
+                       "multi_agent_v1__spawn_agent": ("multi_agent_v1", "spawn_agent")}
+    conv2 = cr.ChatToResponsesStream("m1", alias_map=aliases)
+    evs2 = []
+    for c in [{"choices": [{"delta": {"tool_calls": [
+            {"index": 0, "id": "call_9",
+             "function": {"name": "mcp__web_fetch__web_fetch",
+                          "arguments": "{\"url\":\"https://example.com\"}"}}]}}]}]:
+        evs2.extend(conv2.feed(c))
+    evs2.extend(conv2.finish())
+    done_fc = [json.loads(re.search(r"data: (.*)", e).group(1))["item"]
+               for e in evs2 if '"response.output_item.done"' in e
+               and '"function_call"' in e][0]
+    assert done_fc["namespace"] == "mcp__web_fetch" and done_fc["name"] == "web_fetch", done_fc
+    added_fc = [json.loads(re.search(r"data: (.*)", e).group(1))["item"]
+                for e in evs2 if '"response.output_item.added"' in e
+                and '"function_call"' in e][0]
+    assert added_fc["namespace"] == "mcp__web_fetch" and added_fc["name"] == "web_fetch", added_fc
+
+    print("ALL PASS (11/11)")
 
 
 if __name__ == "__main__":

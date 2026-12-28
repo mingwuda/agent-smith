@@ -388,10 +388,9 @@ async def _cli_stream(uid: str, session_id: str, message: str, workdir: str,
                 elif kind == "turn_failed":
                     raise RuntimeError(ev.get("text") or "codex turn failed")
                 elif kind == "permission_ask":
-                    # CLI 审批询问/受阻（claude=can_use_tool 挂起等待，codex=
-                    # 自动审批被拒后的知情回执）。前端按确认卡片渲染，用户点击
-                    # → POST /sessions/{sid}/permission/{ask_id}/resolve。
-                    # claude 事件带 tool/args；codex 事件带 command/hint，归一为 bash。
+                    # CLI 审批询问（claude=can_use_tool；codex=app-server 审批服务端
+                    # 请求），两边都是挂起等宿主回执的真闸门。前端按确认卡片渲染，
+                    # 用户点击 → POST /sessions/{sid}/permission/{ask_id}/resolve。
                     tool_name = ev.get("tool") or "bash"
                     args = ev.get("args") if isinstance(ev.get("args"), dict) else {}
                     if not args and ev.get("command"):
@@ -902,14 +901,14 @@ async def resolve_session_permission(session_id: str, ask_id: str,
         raise HTTPException(404, "会话不存在或无权访问")
     import claude_agent
     import codex_agent
-    # claude 通道：唤醒挂起的 can_use_tool 询问，CLI 在同一轮内继续执行。
-    # codex 通道：审批在 CLI 侧已自动决定（reviewer=user 非 TTY 下拒），
-    # 这里只做卡片回执（ack），让前端卡片从「等待中」变「已确认/已忽略」。
+    # claude 通道：唤醒挂起的 can_use_tool 询问。
+    # codex 通道：唤醒 app-server 的审批服务端请求（reviewer=user）；
+    # 两边都在同一轮内继续执行（或拒绝）。
     resolved = claude_agent.resolve_permission(
         ask_id, f"{uid}:{session_id}", req.decision, req.message)
     if not resolved:
         resolved = codex_agent.resolve_approval(
-            ask_id, f"{uid}:{session_id}", req.decision)
+            ask_id, f"{uid}:{session_id}", req.decision, req.message)
     return {"ok": resolved, "resolved": resolved, "decision": req.decision}
 
 

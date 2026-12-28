@@ -609,7 +609,8 @@ class Handler(BaseHTTPRequestHandler):
         """
         import codex_responses
         oa = codex_responses.to_chat(body)
-        # Codex 0.180 默认带 {"type":"web_search"} 服务端工具，to_chat 只留 function。
+        # Codex 0.180 默认带 {"type":"web_search"} 服务端工具，to_chat 只处理
+        # function 与 namespace（MCP 工具）两类；web_search 走下方本地检索注入。
         # 与 Claude 侧共用 web_tools 本地检索，把结果注入上下文让上游模型回答。
         # ponytail: 直接用用户末条消息作 query（不做模型驱动的多轮 query 改写），
         # 且工具循环（末尾为 tool）不重复检索；要精准检索需改走 MCP function 工具。
@@ -645,7 +646,9 @@ class Handler(BaseHTTPRequestHandler):
                                    {"error": {"message": raw.decode("utf-8", "replace")}})
         log(f"[responses] <- {upstream.status} ({time.time() - started:.1f}s)")
 
-        conv = codex_responses.ChatToResponsesStream(oa.get("model") or model)
+        conv = codex_responses.ChatToResponsesStream(
+            oa.get("model") or model,
+            alias_map=codex_responses.tool_alias_map(body))
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")

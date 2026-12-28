@@ -7,13 +7,13 @@ Moss Agent 是一个本地/私有部署的桌面 AI 工作台。它基于 FastAP
 
 适合用作个人或团队内网的项目控制台：浏览工作区文件、运行 Python、搜索网页、管理 Git、生成文档、分析图片、委派子代理处理独立任务。代码编辑交给专业编辑器，这里只做决策与执行。
 
-**它不只是内置 Agent，更是一个可挂接多种 Coding Agent Harness 的桌面壳**：同一套会话、工作区、文件/终端工作台和事件流，既可驱动内置 LangGraph Agent，也可在发送区组合框直接切到 **Claude 模式**（Claude Code CLI 原生流式）或 **Codex 模式**（Codex CLI `exec --json` + 本机 Responses 协议桥），并通过表驱动定义与插件/Skills 机制继续扩展 **Hermes 及其他 Agent Harness**。
+**它不只是内置 Agent，更是一个可挂接多种 Coding Agent Harness 的桌面壳**：同一套会话、工作区、文件/终端工作台和事件流，既可驱动内置 LangGraph Agent，也可在发送区组合框直接切到 **Claude 模式**（Claude Code CLI 原生流式）或 **Codex 模式**（Codex CLI `app-server` JSON-RPC + 本机 Responses 协议桥），并通过表驱动定义与插件/Skills 机制继续扩展 **Hermes 及其他 Agent Harness**。
 
 | 模式 | 状态 | 运行方式 | 适用场景 |
 | --- | --- | --- | --- |
 | 🤖 Desktop Agent | 内置默认 | LangGraph ReAct + 全部内置工具/Skills/插件/记忆 | 通用桌面任务、文件/Git/浏览器/终端自动化 |
 | 🟠 **Claude 模式** | **正式集成** | 发送区切到 Claude，CLI `stream-json` 驱动 | 用 Claude Code 原生能力做编码、重构、长链路排查 |
-| 🔷 **Codex 模式** | **正式集成** | 发送区切到 Codex，CLI `exec --json` 驱动 + WorkBuddy shim `/v1/responses` 桥 | 用 OpenAI Codex CLI 做编码与终端任务，统一走当前模型路由 |
+| 🔷 **Codex 模式** | **正式集成** | 发送区切到 Codex，CLI `app-server` 驱动 + WorkBuddy shim `/v1/responses` 桥 | 用 OpenAI Codex CLI 做编码与终端任务，统一走当前模型路由 |
 | 👤 Hermes | 已注册，接入预留 | Agent 管理页表驱动检测 CLI 与版本 | 统一纳管本机 CLI harness，按同一入口扩展 |
 
 已在远程部署机实际验证 Claude 与 Codex 两条 CLI 链路。详见 [多 Agent 模式](#多-agent-模式) 与 [Harness 扩展能力](#harness-扩展能力)。
@@ -139,9 +139,9 @@ Moss Agent 把「界面壳」和「执行引擎」分开：会话、项目工作
 
 在发送区组合框把 Agent 切到 `🔷 Codex`，本会话后续消息由本机 **OpenAI Codex CLI** 执行。`codex-cli 0.180` 已在远程部署机实际验证跑通。
 
-- **驱动方式**：`agent_core/codex_agent.py` 以 `codex exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox` 启动单次 CLI 调用，按 `-m`（模型）、`--effort`（思考档位）、`-C`（工作目录）传参；`thread.started` 返回的 `thread_id` 落在会话的 `agent_session_id` 列，多轮用 `codex exec resume <thread_id>` 续接，同样只注入最近 N 条桌面历史摘要。二进制优先取 `PATH` 上的 `codex`，打包/特殊环境可用 `CODEX_AGENT_BIN` 指定。
+- **驱动方式**：`agent_core/codex_agent.py` 以 `codex app-server`（stdio JSON-RPC）启动，按 `thread/start` 传模型/思考档位/工作目录，默认 `on-request + reviewer=user + workspace-write` 沙箱——越权/破坏性命令挂起等前端确认卡片放行或拒绝（与 claude `can_use_tool` 同语义）；`thread/start` 返回的 `thread_id` 落在会话的 `agent_session_id` 列，多轮用 `thread/resume` 续接，同样只注入最近 N 条桌面历史摘要。二进制优先取 `PATH` 上的 `codex`，打包/特殊环境可用 `CODEX_AGENT_BIN` 指定。
 - **模型接入**：内置 shim 新增 `POST /v1/responses` 桥（`agent_core/codex_responses.py`），把 Codex 的 OpenAI Responses 协议翻译为 chat.completions，复用 shim 既有的 provider 路由、模型兜底与图片内联；每次调用前重写独立目录 `~/.desktop_agent/codex-home/config.toml`（`wire_api = "responses"`、`requires_openai_auth = false`），子进程只注入 `CODEX_HOME` 与 `CODEX_API_KEY`，并清除用户环境的 `OPENAI_API_KEY` / `OPENAI_BASE_URL`，**无需 ChatGPT 登录**即可走当前 provider / model。非 WorkBuddy provider 通过 shim `/p/<provider>` 前缀转发。
-- **实时体验**：`--json` 的 JSONL 事件（`item.started` / `item.completed` / `turn.completed` / `turn.failed`）映射为同一套 SSE 协议——`reasoning` → 思考、`command_execution` → 工具卡片与结果、`agent_message` → 最终回答；每 2 秒发心跳刷新前端活跃时间，避免长命令期间被误判为僵死流。发送区选中的思考档位透传为 `--effort`（未选时可用 `AGENT_REASONING_EFFORT` 兜底）。
+- **实时体验**：app-server 通知映射为同一套 SSE 协议——`reasoning` 摘要增量 → 思考、`commandExecution` / `mcpToolCall` / `fileChange` → 工具卡片与结果、`agentMessage`（commentary）→ 过程叙述、最终 `agentMessage` → 回答；每 2 秒发心跳刷新前端活跃时间，避免长命令期间被误判为僵死流。发送区选中的思考档位经 `turn/start` 的 `effort` 透传（未选时可用 `AGENT_REASONING_EFFORT` 兜底）。
 - **轨迹与回放**：与 Claude 分支共用 `agent_core/api/routes/agent.py` 的 `_cli_stream`——后台 driver 消费 CLI、事件落盘、HTTP 仅订阅 hub，刷新页面或切走再切回均可增量回放。
 - **安装与更新**：「Agent 管理」页一键安装/更新 `@openai/codex@latest`，同样支持 npm 最新版角标。
 - **边界**：仅走 `/run/stream`；单事件空闲 `CODEX_AGENT_IDLE_TIMEOUT=300s` 超时终止；无人值守使用官方全自动开关并关闭沙箱，工作区目录即实际安全边界，依赖上游模型行为自律。
@@ -152,7 +152,7 @@ Moss Agent 把「界面壳」和「执行引擎」分开：会话、项目工作
 
 | 维度 | Desktop Agent | Claude 模式 | Codex 模式 | Hermes |
 | --- | --- | --- | --- | --- |
-| 运行引擎 | LangGraph ReAct + 内置工具集 | Claude Code CLI `stream-json` | Codex CLI `exec --json` | 待接入对应 CLI driver |
+| 运行引擎 | LangGraph ReAct + 内置工具集 | Claude Code CLI `stream-json` | Codex CLI `app-server` | 待接入对应 CLI driver |
 | 会话切换 | 默认 | 发送区组合框 / 会话绑定 | 发送区组合框 / 会话绑定 | Agent 管理页可见、不可切会话 |
 | CLI 检测与版本角标 | 内置 | ✅ npm 安装/更新 + 版本检测 | ✅ npm 安装/更新 + 版本检测 | ✅ 版本检测；安装待接入 |
 | 工具与 Skills | 全部内置工具 + 插件 + MCP | CLI 原生工具 + 项目 Skills | CLI 原生工具 + 项目 Skills | 由各自 CLI 决定 |
@@ -381,7 +381,7 @@ MiMo 系列模型有特殊处理：当本轮包含图片，且当前模型名包
 - 设置入口在右上角用户菜单（不再是顶部 ⚙️ 按钮）
 - 右上角开关可展开/收起右侧工作台
 - 执行中点击“停止”终止当前任务
-- 底部发送区可为当前会话选择 Desktop Agent / Claude / Codex；模型与思考档位使用同一个可展开的浮动树形面板（不再使用原生下拉框），分别选择后随当前请求生效。左侧 Agent 管理页可检测并安装 / 更新 Claude、Codex；Claude 另可在设置页配置“Claude 思考预算”，Codex 将选择的思考档位透传为 `--effort` 并依赖本机 WorkBuddy shim
+- 底部发送区可为当前会话选择 Desktop Agent / Claude / Codex；模型与思考档位使用同一个可展开的浮动树形面板（不再使用原生下拉框），分别选择后随当前请求生效。左侧 Agent 管理页可检测并安装 / 更新 Claude、Codex；Claude 另可在设置页配置“Claude 思考预算”，Codex 将选择的思考档位透传为 `turn/start` 的 `effort` 并依赖本机 WorkBuddy shim
 
 示例问题：
 
@@ -1124,7 +1124,7 @@ nohup .venv/bin/python agent_core/workbuddy_gateway.py 15721 \
 
 > **注意**：「同步」只做 **校验 + 拉起 shim + 健康检查**，不逆向解密 WorkBuddy 桌面端的加密 auth 文件。token 过期时的正确恢复路径是：**先在 WorkBuddy 桌面端重新登录（会重新生成明文副本），再点同步**。
 
-Codex CLI 通过 shim 的 `/v1/responses` 桥使用当前 provider / model（非 WorkBuddy Provider 走 `/p/<provider>` 前缀转发到其配置的上游）；发送区选择的思考档位会透传为 Codex `--effort`（未选择时可用 `AGENT_REASONING_EFFORT` 提供默认值）。使用 Codex 前需确保 shim 已启动。
+Codex CLI 通过 shim 的 `/v1/responses` 桥使用当前 provider / model（非 WorkBuddy Provider 走 `/p/<provider>` 前缀转发到其配置的上游）；发送区选择的思考档位会经 `turn/start` 的 `effort` 透传给 Codex（未选择时可用 `AGENT_REASONING_EFFORT` 提供默认值）。使用 Codex 前需确保 shim 已启动。
 
 ---
 
@@ -1533,7 +1533,7 @@ desktop-agent/
 │   ├── claude_agent.py         # Claude Code CLI stream-json 驱动
 │   ├── tool_result.py          # 工具结果状态分类
 │   ├── claude_agent.py         # Claude CLI stream-json 通道
-│   ├── codex_agent.py          # Codex CLI exec --json 通道
+│   ├── codex_agent.py          # Codex CLI app-server 通道
 │   ├── codex_responses.py      # Responses → chat.completions 协议桥
 │   ├── anthropic_compat.py     # Anthropic ↔ OpenAI 协议兼容
 │   ├── workbuddy_gateway.py    # WorkBuddy OpenAI / Anthropic / Responses shim

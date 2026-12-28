@@ -12,8 +12,11 @@ SSE 事件是 response.created / response.output_item.* / response.completed）�
            [{type:function_call, name, arguments, call_id}]
            [{type:function_call_output, call_id, output(str|list)}]
            [{type:reasoning, ...}] → 上游不认，丢弃
-  - tools: [{type:function, name, description, parameters, strict}] + web_search 等
-           非 function 工具 → 丢弃（上游无服务端检索，与 anthropic_compat 处理一致）
+  - tools: [{type:function, name, description, parameters, strict}]
+           + [{type:namespace, name, tools:[{type:function, name, ...}]}]（codex 0.180 的
+             MCP/内置命名空间工具，展开为顶层 function，扁平名 `{namespace}__{name}`）→
+             ChatToResponsesStream 回程按映射还原成带 namespace 的 function_call
+           + web_search 等非 function 工具 → 丢弃（上游无服务端检索，与 anthropic_compat 处理一致）
   - reasoning: {summary: ...} → 丢弃；store/include 等上游不认的字段 → 丢弃
 流式方向：chat SSE chunk → Responses SSE 事件（逐行边转边吐，不缓冲）。
   文本 delta → response.output_text.delta；reasoning_content → response.reasoning_summary_text.delta；
@@ -85,6 +88,40 @@ def _normalize_tool_history(msgs):
     return out
 
 
+def tool_alias_map(body):
+    """命名空间工具展开映射：扁平名 -> (namespace, 原名)。
+
+    codex 0.180 把 MCP 工具以 {"type":"namespace","name":"mcp__web_fetch",
+    "tools":[{"type":"function","name":"web_fetch",...}]} 发送（不再是顶层
+    type:function）。chat.completions 没有 namespace 概念，统一展开成顶层
+    function 并拼扁名 `{namespace}__{name}`；回程流式转换据此还原 namespace。
+    """
+    aliases = {}
+    for t in (body.get("tools") or []):
+        if not isinstance(t, dict) or t.get("type") != "namespace":
+            continue
+        ns = t.get("name") or ""
+        for inner in (t.get("tools") or []):
+            if isinstance(inner, dict) and inner.get("type") == "function" and inner.get("name"):
+                aliases[f"{ns}__{inner['name']}"] = (ns, inner["name"])
+    return aliases
+
+
+def iter_response_tools(body):
+    """展开 Responses 顶层 function 与 namespace 内的 function 工具。"""
+    for t in (body.get("tools") or []):
+        if not isinstance(t, dict):
+            continue
+        if t.get("type") == "function":
+            yield t.get("name"), t.get("description", ""), t.get("parameters")
+        elif t.get("type") == "namespace":
+            ns = t.get("name") or ""
+            for inner in (t.get("tools") or []):
+                if isinstance(inner, dict) and inner.get("type") == "function" and inner.get("name"):
+                    yield (f"{ns}__{inner['name']}", inner.get("description", ""),
+                           inner.get("parameters"))
+
+
 def to_chat(body):
     """Responses 请求体 -> chat.completions 请求体。"""
     out = {"model": body.get("model"), "stream": True}
@@ -132,13 +169,16 @@ def to_chat(body):
             else:
                 msgs.append({"role": role, "content": parts or ""})
         elif itype == "function_call":
+            name = item.get("name") or ""
+            if item.get("namespace"):
+                name = f"{item['namespace']}__{name}"
             msgs.append({
                 "role": "assistant",
                 "content": "",
                 "tool_calls": [{
                     "id": item.get("call_id") or item.get("id") or f"call_{len(msgs)}",
                     "type": "function",
-                    "function": {"name": item.get("name") or "",
+                    "function": {"name": name,
                                  "arguments": item.get("arguments") or "{}"},
                 }],
             })
@@ -160,17 +200,12 @@ def to_chat(body):
         msgs.insert(0, {"role": "system", "content": sys_text})
     out["messages"] = _normalize_tool_history(msgs)
 
-    tools = [t for t in (body.get("tools") or [])
-             if isinstance(t, dict) and t.get("type") == "function"]
+    tools = [{"type": "function",
+              "function": {"name": name, "description": desc or "",
+                           "parameters": params or {"type": "object", "properties": {}}}}
+             for name, desc, params in iter_response_tools(body) if name]
     if tools:
-        out["tools"] = [{
-            "type": "function",
-            "function": {
-                "name": t.get("name"),
-                "description": t.get("description", ""),
-                "parameters": t.get("parameters") or {"type": "object", "properties": {}},
-            },
-        } for t in tools]
+        out["tools"] = tools
     if body.get("tool_choice"):
         out["tool_choice"] = "auto"
     out["parallel_tool_calls"] = True
@@ -189,9 +224,10 @@ class ChatToResponsesStream:
     feed(chunk_dict) 逐 chunk 喂入，finish() 收尾；返回值都是事件字符串列表。
     """
 
-    def __init__(self, model, resp_id=None):
+    def __init__(self, model, resp_id=None, alias_map=None):
         self.model = model
         self.resp_id = resp_id or ("resp_" + uuid.uuid4().hex[:24])
+        self.alias_map = alias_map or {}   # 扁平工具名 -> (namespace, 原名)
         self.started = False
         self.item_index = -1          # 当前 output_index
         self.item_type = None         # message | reasoning | function_call
@@ -229,6 +265,7 @@ class ChatToResponsesStream:
         elif self.item_type == "function_call":
             item.update({"call_id": self.call_id, "name": self.call_name,
                          "arguments": self.acc_args, "status": "completed"})
+            self._apply_namespace(item)
         elif self.item_type == "reasoning":
             item.update({"summary": [{"type": "summary_text", "text": self.acc_text}]})
         evs = [_ev("response.output_item.done", {
@@ -240,6 +277,14 @@ class ChatToResponsesStream:
         self.acc_text = ""
         self.acc_args = ""
         return evs
+
+    def _apply_namespace(self, item):
+        """扁平工具名命中 namespace 映射时还原 (namespace, 原名) 供 codex 路由。"""
+        hit = self.alias_map.get(item.get("name"))
+        if hit:
+            item["namespace"] = hit[0]
+            item["name"] = hit[1]
+        return item
 
     def feed(self, chunk):
         """喂一个 chat.completion.chunk dict，返回 Responses 事件字符串列表。"""
@@ -270,9 +315,10 @@ class ChatToResponsesStream:
                     evs.append(_ev("response.output_item.added", {
                         "type": "response.output_item.added",
                         "output_index": self.item_index,
-                        "item": {"id": call_id, "type": "function_call",
-                                 "call_id": call_id, "name": st["name"],
-                                 "arguments": ""}}))
+                        "item": self._apply_namespace(
+                            {"id": call_id, "type": "function_call",
+                             "call_id": call_id, "name": st["name"],
+                             "arguments": ""})}))
                 if fn.get("name"):
                     st["name"] = fn["name"]
                 if fn.get("arguments"):
@@ -313,9 +359,10 @@ class ChatToResponsesStream:
             st = self.tool_items[idx]
             evs.append(_ev("response.output_item.done", {
                 "type": "response.output_item.done", "output_index": st["out"],
-                "item": {"id": st["call_id"], "type": "function_call",
-                         "call_id": st["call_id"], "name": st["name"],
-                         "arguments": st["args"], "status": "completed"}}))
+                "item": self._apply_namespace(
+                    {"id": st["call_id"], "type": "function_call",
+                     "call_id": st["call_id"], "name": st["name"],
+                     "arguments": st["args"], "status": "completed"})}))
         evs.append(_ev("response.completed", {
             "type": "response.completed", "response": {
                 "id": self.resp_id, "model": self.model,

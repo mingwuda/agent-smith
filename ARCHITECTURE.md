@@ -101,7 +101,7 @@ desktop-agent/
 │   ├── agent_helpers.py             # 图片与上下文处理、todo 守卫 hook、场景白名单、RetryableLLM
 │   ├── tool_result.py               # 工具结果状态分类（ok / empty / error / timeout）
 │   ├── claude_agent.py              # Claude Code CLI stream-json 驱动
-│   ├── codex_agent.py               # Codex CLI exec --json 驱动 + thread_id resume
+│   ├── codex_agent.py               # Codex CLI app-server 驱动 + thread_id resume
 │   ├── codex_responses.py           # OpenAI Responses → chat.completions 协议桥
 │   ├── workbuddy_gateway.py         # 独立 HTTP shim：OpenAI / Anthropic / Responses 入口
 │   ├── anthropic_compat.py / workbuddy_cred.py  # Anthropic 事件翻译、WorkBuddy 凭据与设备指纹
@@ -277,10 +277,10 @@ sequenceDiagram
 
 | 维度 | `claude_agent.py` | `codex_agent.py` |
 |---|---|---|
-| 启动 | `claude -p --output-format stream-json --verbose` | `codex exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox` |
-| 多轮 | 每轮新会话 + 最近 N 条历史摘要，存 `session_id` | `codex exec resume <thread_id>` + 最近 N 条摘要，存 `thread_id` |
-| 事件映射 | `assistant` / `thinking` / `tool_use` → `token` / `thought_delta` / `tool_start` / `tool_result` | `reasoning` / `command_execution` / `agent_message` → `thought` / `tool_start` / `tool_result` / `done` |
-| 参数与限制 | `MAX_THINKING_TOKENS`（思考预算）、`--plugin-dir` 挂项目技能、`IDLE_TIMEOUT=300s`、2s 心跳 | `-m` / `--effort` / `-C`、`CODEX_HOME` 独立目录、`IDLE_TIMEOUT=300s`、2s 心跳 |
+| 启动 | `claude -p --output-format stream-json --verbose` | `codex app-server`（stdio JSON-RPC） |
+| 多轮 | 每轮新会话 + 最近 N 条历史摘要，存 `session_id` | `thread/resume <thread_id>` + 最近 N 条摘要，存 `thread_id` |
+| 事件映射 | `assistant` / `thinking` / `tool_use` → `token` / `thought_delta` / `tool_start` / `tool_result` | `reasoning` / `commandExecution` / `mcpToolCall` / `fileChange` / `agentMessage` → `thought` / `tool_start` / `tool_result` / `done` |
+| 参数与限制 | `MAX_THINKING_TOKENS`（思考预算）、`--plugin-dir` 挂项目技能、`IDLE_TIMEOUT=300s`、2s 心跳 | `thread/start` 的 `model` / `effort` / `cwd`、`CODEX_HOME` 独立目录、`IDLE_TIMEOUT=300s`、2s 心跳 |
 | 模型路由 | `resolve_endpoint()`：WorkBuddy 等走 shim，其他 provider 直连/前缀 | 一律走 shim `/v1/responses`，由 `/p/<pid>` 前缀路由 provider |
 
 `AGENT_DEFINITIONS`（`api/routes/agents.py`）是表驱动的 4 项注册（desktop-agent / claude / codex / hermes），`_detect_cli()` 用 `which + --version` 检测并比对 npmmirror 最新版显示更新角标；`_NPM_PACKAGES` 白名单只放行 `@anthropic-ai/claude-code` 与 `@openai/codex@latest`，安装/更新始终是固定命令数组、无 shell 注入面。Hermes 目前只完成注册检测，未接安装源与运行 driver。
@@ -464,7 +464,7 @@ sequenceDiagram
 4. 三套启动契约的 host/port 不一致（源码 8899 / Docker 8080 / Electron 随机端口），另有独立 shim 15721；`start.sh` 还硬编码了一个本机 Python 绝对路径候选。
 5. `enable_todo_guard` 未接入设置页与环境变量，只能改代码；`config.json` 是唯一配置文件，历史文档里的 `config.yaml` 并不存在。
 6. `evolution_audit.sqlite3` 是全局库，未按用户隔离；checkpoint 为内存态，重启丢失。
-7. Codex 无人值守依赖官方 `--dangerously-bypass-approvals-and-sandbox`，没有细粒度权限模型，工作区目录即实际安全边界；Claude/Codex 的 `IDLE_TIMEOUT=300s` 只看 stdout 空闲，无总时长上限，靠 2s 心跳维持前端活跃判定。
+7. Codex 默认 `on-request + reviewer=user + workspace-write`（审批请求经 app-server 服务端请求挂起等前端确认，未确认超时自动拒绝），`interactive_approvals=False` 才回退全放行；Claude/Codex 的 `IDLE_TIMEOUT=300s` 只看 stdout 空闲，无总时长上限，靠 2s 心跳维持前端活跃判定。
 8. shim 凭据依赖 dsh 插件持续刷新的 vault（回退一次性快照），设备指纹盐来自 `~/.dsh/.workbuddy-device.json`；本机换账户或清掉 dsh 配置会导致上游 401，需重新同步 Token。
 
 ---

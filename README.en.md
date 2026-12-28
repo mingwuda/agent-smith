@@ -6,13 +6,13 @@ Moss Agent is a locally hosted, private desktop AI agent. It is built with FastA
 
 It works well as a personal or intranet team assistant for reading and writing workspace files, running Python, searching the web, managing Git, generating documents, analyzing images, and delegating independent tasks to subagents.
 
-**More than a single built-in agent, it is a desktop shell that hosts multiple Coding Agent Harnesses**: one set of sessions, workspaces, workbench panels, and SSE events can drive the built-in LangGraph Agent, **Claude mode** (native Claude Code CLI streaming), or **Codex mode** (Codex CLI `exec --json` plus a local Responses protocol bridge), while a table-driven registry, Skills, and plugin/MCP hooks make it straightforward to extend to **Hermes and other Agent Harnesses**.
+**More than a single built-in agent, it is a desktop shell that hosts multiple Coding Agent Harnesses**: one set of sessions, workspaces, workbench panels, and SSE events can drive the built-in LangGraph Agent, **Claude mode** (native Claude Code CLI streaming), or **Codex mode** (Codex CLI `app-server` JSON-RPC plus a local Responses protocol bridge), while a table-driven registry, Skills, and plugin/MCP hooks make it straightforward to extend to **Hermes and other Agent Harnesses**.
 
 | Mode | Status | Runtime | Best for |
 | --- | --- | --- | --- |
 | 🤖 Desktop Agent | Built-in default | LangGraph ReAct + all built-in tools, Skills, plugins, memory | General desktop tasks, file/Git/browser/terminal automation |
 | 🟠 **Claude mode** | **Fully integrated** | Switch the composer picker to Claude; CLI `stream-json` driver | Native Claude Code coding, refactoring, long investigations |
-| 🔷 **Codex mode** | **Fully integrated** | Switch the composer picker to Codex; CLI `exec --json` driver + WorkBuddy shim `/v1/responses` bridge | OpenAI Codex CLI coding and terminal tasks on the current model route |
+| 🔷 **Codex mode** | **Fully integrated** | Switch the composer picker to Codex; CLI `app-server` driver + WorkBuddy shim `/v1/responses` bridge | OpenAI Codex CLI coding and terminal tasks on the current model route |
 | 👤 Hermes | Registered, driver pending | Table-driven CLI detection in the Agent Center | Managing local CLI harnesses from one unified entry point |
 
 Both CLI chains have been verified in production on the remote deployment host. See [Multi-Agent Modes](#multi-agent-modes) and [Harness Extensibility](#harness-extensibility) below.
@@ -87,12 +87,12 @@ Select `🟠 Claude` in the composer picker; subsequent messages in that session
 
 Select `🔷 Codex` in the composer picker; subsequent messages in that session run through the local **OpenAI Codex CLI**. `codex-cli 0.180` has been verified end-to-end on the remote deployment host.
 
-- **Driver**: `agent_core/codex_agent.py` launches `codex exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox` with `-m` (model), `--effort` (reasoning effort), and `-C` (workdir). The `thread_id` from `thread.started` is stored in the session's `agent_session_id` column and reused via `codex exec resume <thread_id>`; only a recent summary of desktop history is injected per turn. The binary comes from `PATH` (`codex`) or can be pinned with `CODEX_AGENT_BIN`.
+- **Driver**: `agent_core/codex_agent.py` drives `codex app-server` (stdio JSON-RPC): `thread/start` takes model, reasoning effort and workdir with `on-request + reviewer=user + workspace-write` by default, so escalated commands suspend for a frontend confirmation card (same semantics as claude's `can_use_tool`). The `thread_id` from `thread/start` is stored in the session's `agent_session_id` column and reused via `thread/resume`; only a recent summary of desktop history is injected per turn. The binary comes from `PATH` (`codex`) or can be pinned with `CODEX_AGENT_BIN`.
 - **Model wiring**: the shim's `POST /v1/responses` bridge (`agent_core/codex_responses.py`) translates Codex's OpenAI Responses protocol into chat.completions, reusing the shim's provider routing, model fallback, and inline image handling. Before each call it rewrites an isolated `~/.desktop_agent/codex-home/config.toml` (`wire_api = "responses"`, `requires_openai_auth = false`); the child process receives only `CODEX_HOME` and `CODEX_API_KEY` and has `OPENAI_API_KEY` / `OPENAI_BASE_URL` stripped, so **no ChatGPT login is required** and the current provider/model route applies. Non-WorkBuddy providers forward via the shim's `/p/<provider>` prefix.
-- **Live experience**: `--json` JSONL events (`item.started` / `item.completed` / `turn.completed` / `turn.failed`) map to the same SSE protocol — `reasoning` → thought, `command_execution` → tool card/result, `agent_message` → final answer. A 2s heartbeat keeps the frontend liveness timer fresh during long commands. The reasoning effort chosen in the composer is passed as `--effort` (with `AGENT_REASONING_EFFORT` as fallback).
+- **Live experience**: app-server notifications map to the same SSE protocol — `reasoning` summary deltas → thought, `commandExecution` / `mcpToolCall` / `fileChange` → tool card/result, `agentMessage` (commentary) → narration, final `agentMessage` → answer. A 2s heartbeat keeps the frontend liveness timer fresh during long commands. The reasoning effort chosen in the composer is passed via `turn/start`'s `effort` (with `AGENT_REASONING_EFFORT` as fallback).
 - **Traces and replay**: shares `_cli_stream` in `agent_core/api/routes/agent.py` with Claude — a background driver consumes the CLI, events are persisted, and HTTP is only a hub subscriber, so refreshing or returning to the session replays progress without re-running.
 - **Install / update**: the Agent Center installs or upgrades `@openai/codex@latest` via npm with the same version badge.
-- **Boundaries**: streaming-only (`/run/stream`); `CODEX_AGENT_IDLE_TIMEOUT=300s` aborts stalled events; unattended execution uses the official approval/sandbox bypass flag, so the workspace directory is the practical safety boundary.
+- **Boundaries**: streaming-only (`/run/stream`); `CODEX_AGENT_IDLE_TIMEOUT=300s` aborts stalled events; by default `on-request + reviewer=user + workspace-write` suspends escalated commands for a frontend confirmation card (auto-decline on timeout), and only `interactive_approvals=False` falls back to full bypass.
 
 ### Hermes (Registered, Driver Pending)
 
@@ -100,7 +100,7 @@ Select `🔷 Codex` in the composer picker; subsequent messages in that session 
 
 | Dimension | Desktop Agent | Claude Mode | Codex Mode | Hermes |
 | --- | --- | --- | --- | --- |
-| Runtime engine | LangGraph ReAct + built-in tools | Claude Code CLI `stream-json` | Codex CLI `exec --json` | Pending CLI driver |
+| Runtime engine | LangGraph ReAct + built-in tools | Claude Code CLI `stream-json` | Codex CLI `app-server` | Pending CLI driver |
 | Session switching | Default | Composer picker / session binding | Composer picker / session binding | Visible in Agent Center, not selectable |
 | CLI detection & version badge | Built-in | ✅ npm install/update + version check | ✅ npm install/update + version check | ✅ version check; install pending |
 | Tools & Skills | All built-in tools + plugins + MCP | CLI-native tools + project Skills | CLI-native tools + project Skills | Determined by each CLI |
@@ -304,7 +304,7 @@ The composer supports:
 - `Cmd/Ctrl + Enter` to send
 - Direct image paste
 - Document attachments (PDF / Word / Excel)
-- Bind Desktop Agent, Claude, or Codex for the current session in the composer; model and reasoning effort share one expandable floating tree popover (no native select), and both apply to the current request. Agent Center detects and installs / updates the CLIs; Claude also has a thinking-budget setting in Settings, while Codex receives the selected reasoning effort as `--effort` and requires the local WorkBuddy shim
+- Bind Desktop Agent, Claude, or Codex for the current session in the composer; model and reasoning effort share one expandable floating tree popover (no native select), and both apply to the current request. Agent Center detects and installs / updates the CLIs; Claude also has a thinking-budget setting in Settings, while Codex receives the selected reasoning effort via `turn/start`'s `effort` and requires the local WorkBuddy shim
 - Text typed during a run is queued; `↑` promotes it to an immediate intervention, `×` removes it
 - If the session already has an active run, new messages enter the turn queue and are processed after the current task finishes
 - **Settings** now lives in the top-right user menu (no longer a top-bar ⚙️ button)
@@ -795,7 +795,7 @@ nohup .venv/bin/python agent_core/workbuddy_gateway.py 15721 \
 
 > **Note**: "Sync" only validates, starts the shim, and health-checks — it does **not** reverse-decrypt the WorkBuddy desktop app's encrypted auth file. When the token expires, log in again in the WorkBuddy desktop app (which regenerates the plaintext copy), then click sync.
 
-The Codex CLI uses the shim's `/v1/responses` bridge with the current provider / model (non-WorkBuddy providers route through the `/p/<provider>` prefix to their configured upstream); the reasoning effort selected in the composer is passed to Codex as `--effort` (or `AGENT_REASONING_EFFORT` supplies the default). Make sure the shim is running before using Codex.
+The Codex CLI uses the shim's `/v1/responses` bridge with the current provider / model (non-WorkBuddy providers route through the `/p/<provider>` prefix to their configured upstream); the reasoning effort selected in the composer is passed to Codex via `turn/start`'s `effort` (or `AGENT_REASONING_EFFORT` supplies the default). Make sure the shim is running before using Codex.
 
 ---
 
@@ -1048,7 +1048,7 @@ desktop-agent/
 │   ├── claude_agent.py         # Claude Code CLI stream-json driver
 │   ├── tool_result.py          # Tool result status classification
 │   ├── claude_agent.py         # Claude CLI stream-json channel
-│   ├── codex_agent.py          # Codex CLI exec --json channel
+│   ├── codex_agent.py          # Codex CLI app-server channel
 │   ├── codex_responses.py      # Responses → chat.completions bridge
 │   ├── anthropic_compat.py     # Anthropic ↔ OpenAI protocol compatibility
 │   ├── workbuddy_gateway.py    # WorkBuddy OpenAI / Anthropic / Responses shim
