@@ -917,6 +917,7 @@ Main endpoints:
 | `/agents/status` | GET | Detect built-in Agent and Claude / Codex / Hermes CLI versions |
 | `/agents/install` | POST | Install Claude / Codex CLI via npm |
 | `/agents/update` | POST | Update Claude / Codex CLI via npm |
+| `/agents/install/progress` | GET | Poll Claude / Codex CLI install/update progress (`?agent=codex`) |
 | `/update/check` / `/update/status` | GET | Check or read app update status |
 | `/update/install` | POST | Download and install an app update |
 | `/plugins` | GET | List loaded plugins |

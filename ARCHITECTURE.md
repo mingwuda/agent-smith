@@ -27,7 +27,7 @@ flowchart TB
     subgraph A["接入层 · agent_core/main.py"]
         A1["FastAPI + Uvicorn"]
         A2["CORS / 登录中间件 / 静态 no-cache"]
-        A3["19 组 APIRouter · 135 端点"]
+        A3["19 组 APIRouter · 137 端点"]
     end
     subgraph C["Agent 执行层"]
         C1["DesktopAgent（Mixin 组合壳）"]
@@ -166,7 +166,7 @@ desktop-agent/
 
 **user_id 唯一入口**是 `api/deps.get_user_id(request)`：优先复用中间件写入的 `request.state.user_id`，无 state 时回退解析 cookie；WS 与 token 登录统一走 `_user_from_token(token)`。`tests/test_architecture_guards.py` 禁止路由层自行解析。工具侧靠 `ContextVar` 隔离工作区与用户（`file_tools`、`shell_tools`、`git_tools`、`browser_tools`、`ocr_tools`、`memory`、`logger` 各自定义），但 `DesktopAgent` 是全局单例且其 `self._user_id` **不隔离**——`agent_service.py` 已记录该边界并用显式传 uid 规避。
 
-### 3.3 路由分组（19 组 / 135 端点）
+### 3.3 路由分组（19 组 / 137 端点）
 
 | Router | 端点数 | 主要职责 |
 |---|---|---|
@@ -181,11 +181,11 @@ desktop-agent/
 | `auth.py` | 5 | 登录/登出/改密/token 登录 |
 | `artifacts.py` | 4 | 制品与截图下载/预览 |
 | `update.py` | 3 | 更新检查、状态、安装 |
-| `agents.py` | 3 | `/agents/status`、`/agents/install`、`/agents/update`（CLI 检测与 npm 安装） |
+| `agents.py` | 4 | `/agents/status`、`/agents/install`、`/agents/update`、`/agents/install/progress`（CLI 检测与 npm 安装进度） |
 | `browser.py` | 2 | 浏览器实时视图与接管 |
 | `mcp.py` / `terminal.py` / `workbuddy_sync.py` | 1 / 1 / 1 | MCP 状态、`WS /ws/terminal`、WorkBuddy Token 同步与 shim 重启 |
 
-按方法：70 GET / 47 POST / 8 PUT / 8 DELETE / 2 WebSocket（统计命令见附录 A；另有独立进程 `workbuddy_gateway.py` 的 `/health`、`/v1/*` 端点不在此计）。
+按方法：71 GET / 48 POST / 8 PUT / 8 DELETE / 2 WebSocket（统计命令见附录 A；另有独立进程 `workbuddy_gateway.py` 的 `/health`、`/v1/*` 端点不在此计）。
 
 ### 3.4 端口契约
 
@@ -283,7 +283,7 @@ sequenceDiagram
 | 参数与限制 | `MAX_THINKING_TOKENS`（思考预算）、`--plugin-dir` 挂项目技能、`IDLE_TIMEOUT=300s`、2s 心跳 | `thread/start` 的 `model` / `effort` / `cwd`、`CODEX_HOME` 独立目录、`IDLE_TIMEOUT=300s`、2s 心跳 |
 | 模型路由 | `resolve_endpoint()`：WorkBuddy 等走 shim，其他 provider 直连/前缀 | 一律走 shim `/v1/responses`，由 `/p/<pid>` 前缀路由 provider |
 
-`AGENT_DEFINITIONS`（`api/routes/agents.py`）是表驱动的 4 项注册（desktop-agent / claude / codex / hermes），`_detect_cli()` 用 `which + --version` 检测并比对 npmmirror 最新版显示更新角标；`_NPM_PACKAGES` 白名单只放行 `@anthropic-ai/claude-code` 与 `@openai/codex@latest`，安装/更新始终是固定命令数组、无 shell 注入面。Hermes 目前只完成注册检测，未接安装源与运行 driver。
+`AGENT_DEFINITIONS`（`api/routes/agents.py`）是表驱动的 4 项注册（desktop-agent / claude / codex / hermes），`_detect_cli()` 用 `which + --version` 检测并比对 npmmirror 最新版显示更新角标；`_NPM_PACKAGES` 白名单只放行 `@anthropic-ai/claude-code` 与 `@openai/codex@latest`，安装/更新始终是固定命令数组、无 shell 注入面；npm 在后台任务里以 `--loglevel=silly` 运行，`_parse_npm_line` 把输出映射成只前进的阶段进度，前端每秒轮询 `GET /agents/install/progress`，超时（300s）整组终止子进程。Hermes 目前只完成注册检测，未接安装源与运行 driver。
 
 **WorkBuddy shim 网关**（`agent_core/workbuddy_gateway.py`）是独立标准库 `ThreadingHTTPServer`（默认 `127.0.0.1:15721`，不对外网开放），上游走 `copilot.tencent.com/v2/chat/completions`（强制 `stream=true`），凭据由 `workbuddy_cred.py` 从 dsh 插件持续刷新的 vault 读取（回退一次性快照），设备指纹与会话三件套按稳定盐生成。入站三协议：
 
@@ -503,7 +503,7 @@ wc -l agent_core/main.py agent_core/agent.py agent_core/agent_run.py \
 
 | 指标 | 快照值（2026-12-27 / `86b1fff`） |
 |---|---|
-| 生产端点 | 135（70 GET / 47 POST / 8 PUT / 8 DELETE / 2 WS），19 组 router；另加 shim 独立服务 3 入站路径 + `/health` |
+| 生产端点 | 137（71 GET / 48 POST / 8 PUT / 8 DELETE / 2 WS），19 组 router；另加 shim 独立服务 3 入站路径 + `/health` |
 | 基准工具 | 65（63 静态 + 2 子代理），另有插件与 MCP 动态工具，按场景裁剪 |
 | 技能 | 仓库根 `skills/` 19 个 + `agent_core/samples/` 1 个 |
 | SSE 事件 | 26 个类型（前端 25 个 case + `plugin_event`，见 `sse_schema.py`） |

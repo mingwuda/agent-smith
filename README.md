@@ -1723,6 +1723,7 @@ http://127.0.0.1:8899/docs
 | `/agents/status` | GET | 检测内置 Agent 与 Claude / Codex / Hermes CLI 版本 |
 | `/agents/install` | POST | 通过 npm 安装 Claude / Codex CLI |
 | `/agents/update` | POST | 通过 npm 更新 Claude / Codex CLI |
+| `/agents/install/progress` | GET | 轮询 Claude / Codex CLI 安装/更新进度（`?agent=codex`） |
 | `/update/check` / `/update/status` | GET | 检查或读取应用更新状态 |
 | `/update/install` | POST | 下载并安装应用更新 |
 | `/plugins` | GET | 列出已加载插件 |

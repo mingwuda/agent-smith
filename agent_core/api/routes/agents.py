@@ -5,8 +5,10 @@
 一键安装），hermes 走同一套通用检测（命令在 PATH 上即可显示版本）。
 """
 import asyncio
+import os
 import re
 import shutil
+import signal
 import subprocess
 import time
 from typing import Any
@@ -118,36 +120,191 @@ _NPM_PACKAGES = {
 
 class AgentActionRequest(BaseModel):
     agent: str
+    action: str = ""  # install | update；旧客户端不传时按 install 处理
 
 
-async def _npm_install(agent_id: str) -> dict[str, Any]:
-    """在线程池里跑 npm install -g，避免阻塞事件循环；固定命令数组无 shell 注入面。"""
-    npm = shutil.which("npm")
-    if not npm:
-        return {"ok": False, "error": "npm 不在 PATH 上，无法安装 CLI"}
-    pkg = _NPM_PACKAGES[agent_id]
-    cmd = [npm, "install", "-g", pkg]
-    logger.info("agent install: %s", " ".join(cmd))
+# ---------- 安装进度（后台任务 + 轮询） ----------
+# npm 没有真正的百分比进度，这里用 `--loglevel=silly` 的阶段行
+# （idealTree → fetch → tarball → ADD/CHANGE → exit）映射成粗粒度阶段百分比。
+# ponytail: 阶段只前进不回退；并发/交错下载时阶段标签可能滞后于最后一个包，
+# 但进度条不倒退。要精确到按包计数时再解析 tarball/placeDep 行做加权。
+# 任务按 agent 存一个，结束后保留 _NPM_JOB_TTL 秒供前端轮询收尾。
+_NPM_TIMEOUT = 300
+_NPM_JOB_TTL = 600
+_npm_jobs: dict[str, dict[str, Any]] = {}
+_npm_tasks: set[asyncio.Task] = set()
+_STAGE_PROGRESS = {"prepare": 2, "resolve": 10, "fetch": 20, "download": 45, "extract": 80, "done": 100}
+
+
+def _job_snapshot(job: dict[str, Any]) -> dict[str, Any]:
+    now = time.time()
+    end = job["finished_at"] or now
+    return {
+        "agent": job["agent"], "action": job["action"], "state": job["state"],
+        "stage": job["stage"], "detail": job["detail"], "progress": job["progress"],
+        "elapsed": round(end - job["started_at"], 1),
+        "idle": round(now - job["last_line_at"], 1) if job["state"] == "running" else 0,
+        "started_at": job["started_at"],
+        "lines": job["lines"][-5:], "error": job["error"],
+    }
+
+
+def _advance_stage(job: dict[str, Any], stage: str, detail: str = "") -> None:
+    # 阶段/进度/detail 只前进不回退；并发下载时 npm 输出会交错（先 download 后 fetch）。
+    if _STAGE_PROGRESS[stage] >= _STAGE_PROGRESS[job["stage"]]:
+        job["stage"] = stage
+        job["progress"] = max(job["progress"], _STAGE_PROGRESS[stage])
+        if detail:
+            job["detail"] = detail
+
+
+def _parse_npm_line(job: dict[str, Any], line: str) -> None:
+    """从 npm --loglevel=silly 一行输出里提取当前阶段；日志尾部保留最近几行给前端。"""
+    s = line.strip()
+    if not s:
+        return
+    job["last_line_at"] = time.time()
+    job["lines"].append(s[:200])
+    del job["lines"][:-8]
+    if "silly idealTree" in s:
+        _advance_stage(job, "resolve")
+    elif "fetch manifest " in s:
+        _advance_stage(job, "resolve", s.split("fetch manifest ", 1)[1].strip())
+    elif "placeDep ROOT " in s:
+        _advance_stage(job, "resolve", s.split("placeDep ROOT ", 1)[1].split(" ", 1)[0])
+    elif "http fetch GET " in s:
+        m = re.search(r"http fetch GET \d+ (\S+)", s)
+        if m:
+            name = m.group(1).rstrip("/").rsplit("/", 1)[-1]
+            _advance_stage(job, "download" if ".tgz" in name else "fetch", name)
+    elif "silly tarball" in s:
+        name = s.split(" for ", 1)[1].split("@http", 1)[0] if " for " in s else ""
+        _advance_stage(job, "download", name)
+    elif "silly ADD " in s or "silly CHANGE " in s:
+        _advance_stage(job, "extract")
+    elif "verbose exit 0" in s or "info ok" in s:
+        _advance_stage(job, "done")
+
+
+async def _kill_npm(proc: asyncio.subprocess.Process | None) -> None:
+    """整组终止 npm 及子进程（POSIX 用 killpg；失败回退单进程 terminate/kill），并回收子进程。"""
+    if proc is None or proc.returncode is not None:
+        return
+
+    def _signal(sig: int) -> None:
+        try:
+            if os.name != "nt":
+                os.killpg(os.getpgid(proc.pid), sig)
+            elif sig == signal.SIGKILL:
+                proc.kill()
+            else:
+                proc.terminate()
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+
+    _signal(signal.SIGTERM)
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=3)
+        return
+    except asyncio.TimeoutError:
+        _signal(signal.SIGKILL)
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=3)
+    except (asyncio.TimeoutError, OSError):
+        logger.warning("npm install %s process did not exit after SIGKILL", proc.pid)
+
+
+async def _run_npm_job(job: dict[str, Any], cmd: list[str]) -> None:
+    """跑 npm 并逐行更新 job；退出码/超时写入最终状态。"""
+    proc: asyncio.subprocess.Process | None = None
     try:
         proc = await asyncio.create_subprocess_exec(
-            *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            **({} if os.name == "nt" else {"start_new_session": True}),
         )
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=300)
-        out = ((stdout or b"") + b"\n" + (stderr or b"")).decode("utf-8", "replace").strip()
-        if proc.returncode == 0:
-            return {"ok": True, "output": out[-600:]}
-        return {"ok": False, "error": (out or f"npm exit {proc.returncode}")[-600:]}
+
+        async def _pump() -> None:
+            # 分块读再拆行：npm silly 行可能超过 StreamReader.readline 的 64KB 上限。
+            buf = b""
+            while True:
+                chunk = await proc.stdout.read(4096)
+                if not chunk:
+                    break
+                buf += chunk
+                *lines, buf = buf.split(b"\n")
+                for ln in lines:
+                    _parse_npm_line(job, ln.decode("utf-8", "replace"))
+            if buf:
+                _parse_npm_line(job, buf.decode("utf-8", "replace"))
+
+        await asyncio.wait_for(_pump(), timeout=_NPM_TIMEOUT)
+        rc = await proc.wait()
     except asyncio.TimeoutError:
-        return {"ok": False, "error": "npm install 超过 300 秒，已停止等待"}
+        await _kill_npm(proc)
+        job.update(state="error", error=f"npm install 超过 {_NPM_TIMEOUT} 秒，已终止进程", finished_at=time.time())
+        return
+    except asyncio.CancelledError:
+        await _kill_npm(proc)
+        raise
     except Exception as e:  # noqa: BLE001 - 安装失败要把原因回传前端
-        logger.warning("npm install %s failed: %s", agent_id, e)
-        return {"ok": False, "error": str(e)}
+        await _kill_npm(proc)
+        logger.warning("npm install %s failed: %s", job["agent"], e)
+        job.update(state="error", error=str(e), finished_at=time.time())
+        return
+
+    if rc == 0:
+        _advance_stage(job, "done")
+        job.update(state="done", finished_at=time.time())
+    else:
+        tail = "\n".join(job["lines"][-5:])
+        job.update(state="error", error=tail or f"npm exit {rc}", finished_at=time.time())
+
+
+def _prune_jobs() -> None:
+    now = time.time()
+    for k in [k for k, j in _npm_jobs.items() if j["finished_at"] and now - j["finished_at"] > _NPM_JOB_TTL]:
+        _npm_jobs.pop(k, None)
 
 
 @router.post("/agents/install")
 @router.post("/agents/update")
 async def agent_install_or_update(req: AgentActionRequest):
-    """安装/更新 CLI agent。安全：agent 白名单 + 固定命令，禁止任意命令执行。"""
+    """启动安装/更新后台任务并立即返回；前端轮询 /agents/install/progress 取进度。
+
+    安全：agent 白名单 + 固定命令数组，无 shell 注入面。
+    """
     if req.agent not in _NPM_PACKAGES:
         raise HTTPException(status_code=400, detail=f"当前仅支持安装/更新 {'、'.join(_NPM_PACKAGES)}，hermes 敬请期待")
-    return await _npm_install(req.agent)
+    _prune_jobs()
+    cur = _npm_jobs.get(req.agent)
+    if cur and cur["state"] == "running":
+        return {"ok": True, "running": True, "progress": _job_snapshot(cur)}
+    npm = shutil.which("npm")
+    if not npm:
+        return {"ok": False, "error": "npm 不在 PATH 上，无法安装 CLI"}
+    action = "update" if req.action == "update" else "install"
+    cmd = [npm, "install", "-g", _NPM_PACKAGES[req.agent], "--loglevel=silly", "--color=false", "--no-audit", "--no-fund"]
+    now = time.time()
+    job: dict[str, Any] = {
+        "agent": req.agent, "action": action, "state": "running",
+        "stage": "prepare", "detail": _NPM_PACKAGES[req.agent], "progress": _STAGE_PROGRESS["prepare"],
+        "lines": [], "error": "", "started_at": now, "finished_at": 0.0, "last_line_at": now,
+    }
+    _npm_jobs[req.agent] = job
+    task = asyncio.create_task(_run_npm_job(job, cmd))
+    _npm_tasks.add(task)
+    task.add_done_callback(_npm_tasks.discard)
+    logger.info("agent %s (%s) started: %s", req.agent, action, " ".join(cmd))
+    return {"ok": True, "running": True, "progress": _job_snapshot(job)}
+
+
+@router.get("/agents/install/progress")
+def agent_install_progress(agent: str):
+    """轮询安装/更新进度；无任务时返回 state=idle，结束后结果保留一段时间。"""
+    _prune_jobs()
+    job = _npm_jobs.get(agent)
+    if not job:
+        return {"state": "idle"}
+    return _job_snapshot(job)
