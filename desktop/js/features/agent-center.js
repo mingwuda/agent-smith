@@ -13,6 +13,12 @@ const AgentCenter = (function () {
     { id: 'hermes', name: 'Hermes', icon: '👤', tags: [{ text: 'CLI', kind: 'cli' }, { text: 'missing', kind: 'missing' }], status: 'missing', actions: ['settings', 'install'] }
   ];
   let loaded = false;
+  // 进行中/失败的安装任务，按 agent id 存：{ act, state, stage, detail, progress, elapsed, idle, error }
+  const installs = {};
+  const STAGE_KEYS = {
+    prepare: 'acStagePrepare', resolve: 'acStageResolve', fetch: 'acStageFetch',
+    download: 'acStageDownload', extract: 'acStageExtract', done: 'acStageDone'
+  };
 
   function _esc(x) { return (typeof escapeHtml === 'function') ? escapeHtml(String(x)) : String(x); }
   function _tag(x) { return '<span class="ac-tag ' + _esc(x.kind) + '">' + _esc(t(x.text) || x.text) + '</span>'; }
@@ -43,11 +49,44 @@ const AgentCenter = (function () {
     switch (act) {
       case 'settings': return '<button class="ac-act" onclick="AgentCenter.action(\'' + _esc(id) + '\',\'settings\')">' + _esc(t('acSettings')) + '</button>';
       case 'view':     return '<button class="ac-act" onclick="AgentCenter.action(\'' + _esc(id) + '\',\'view\')">' + _esc(t('acView')) + '</button>';
-      case 'install':  return '<button class="ac-act primary" data-id="' + _esc(id) + '" data-act="install" onclick="AgentCenter.action(\'' + _esc(id) + '\',\'install\')">' + _esc(t('acInstall')) + '</button>';
-      case 'update':   return '<button class="ac-act primary" data-id="' + _esc(id) + '" data-act="update" onclick="AgentCenter.action(\'' + _esc(id) + '\',\'update\')">' + _esc(t('acUpdateTo', { v: a.updateTo || '' })) + '</button>';
+      case 'install':  return _installBtn(id, act, t('acInstall'));
+      case 'update':   return _installBtn(id, act, t('acUpdateTo', { v: a.updateTo || '' }));
       case 'delete':   return '<button class="ac-act danger" onclick="AgentCenter.action(\'' + _esc(id) + '\',\'delete\')">' + _esc(t('acDelete')) + '</button>';
       default: return '';
     }
+  }
+
+  // 运行中禁用按钮并显示进行中文案（进度条见 _progress）。
+  function _installBtn(id, act, label) {
+    const j = installs[id];
+    const busy = j && j.state === 'running';
+    const text = busy ? t(act === 'install' ? 'acInstalling' : 'acUpdating') : label;
+    return '<button class="ac-act primary" data-id="' + _esc(id) + '" data-act="' + _esc(act) + '"' +
+      (busy ? ' disabled' : ' onclick="AgentCenter.action(\'' + _esc(id) + '\',\'' + _esc(act) + '\')"') +
+      '>' + _esc(text) + '</button>';
+  }
+
+  function _progress(j) {
+    const running = j.state === 'running';
+    const failed = j.state === 'error';
+    const pct = Math.max(0, Math.min(100, j.progress || 0));
+    const stage = failed
+      ? (t('acFailed', { act: j.act || '' }) || '')
+      : (t(STAGE_KEYS[j.stage] || 'acStagePrepare') || '');
+    let html = '<div class="ac-prog' + (failed ? ' err' : '') + '">' +
+      '<div class="ac-prog-head"><span class="ac-prog-stage">' + _esc(stage) + '</span>' +
+      '<span class="ac-prog-pct">' + pct + '%</span></div>' +
+      '<div class="ac-prog-bar"><div class="ac-prog-fill" style="width:' + pct + '%"></div></div>';
+    if (running && j.detail) html += '<div class="ac-prog-detail">' + _esc(j.detail) + '</div>';
+    if (failed && j.error) html += '<div class="ac-prog-err">' + _esc(j.error) + '</div>';
+    if (running) {
+      const idle = Number(j.idle || 0);
+      html += '<div class="ac-prog-meta' + (idle >= 15 ? ' slow' : '') + '">' +
+        _esc(t('acProgElapsed', { s: j.elapsed || 0 })) +
+        (idle >= 3 ? ' · ' + _esc(t('acProgIdle', { s: idle })) : '') +
+        '</div>';
+    }
+    return html + '</div>';
   }
 
   function _card(a) {
@@ -62,6 +101,7 @@ const AgentCenter = (function () {
       '</div>';
     if (a.version) html += '<div class="ac-version">' + _esc(a.version) + '</div>';
     if (a.status === 'missing') html += '<div class="ac-hint">' + _esc(t('acInstallHint')) + '</div>';
+    if (installs[a.id]) html += _progress(installs[a.id]);
     html += '<div class="ac-actions">' + (a.actions || []).map(x => _action(a.id, x, a)).join('') + '</div>';
     return html + '</div>';
   }
@@ -75,25 +115,89 @@ const AgentCenter = (function () {
   // 数据源入口：保留原 API，后续手动注入（如 claude cli 实装后）UI 不变。
   function setAgents(list) { agents = list || []; loaded = true; render(); }
 
-  // 安装/更新按钮点击后的真实动作：POST /agents/install|update，成功后重读版本。
-  // ponytail: claude/codex 走后端白名单（npm 分发）；hermes 后端会 400，前端先行拦掉省一次请求。
+  function _failToast(act, msg) {
+    if (typeof showToast === 'function') showToast('❌ ' + (t('acFailed', { act: act }) || (act + ' 失败')) + ': ' + msg, 'error', 6000);
+  }
+
+  function _applyProgress(id, act, data) {
+    if (!installs[id] || installs[id].state !== 'running') return;
+    installs[id] = {
+      act: data.action || act,
+      state: data.state || 'running',
+      stage: data.stage || 'prepare',
+      detail: data.detail || '',
+      progress: typeof data.progress === 'number' ? data.progress : (installs[id].progress || 0),
+      elapsed: data.elapsed || 0,
+      idle: data.idle || 0,
+      error: data.error || ''
+    };
+  }
+
+  // 定时探测安装进度：POST 立即返回，后台任务由 GET /agents/install/progress 轮询；
+  // 完成后重读版本，失败则把错误留在卡片上（按钮恢复可重试）。
+  // ponytail: 1 秒一次轮询，页面切走仍会轮询到结束；任务状态在内存里，后端重启后返回 idle 视为丢失。
   async function _runInstall(id, act) {
-    const btn = document.querySelector('#ac-body .ac-act[data-id="' + id + '"][data-act="' + act + '"]');
-    const oldText = btn ? btn.textContent : '';
-    if (btn) { btn.disabled = true; btn.textContent = act === 'install' ? (t('acInstalling') || '安装中…') : (t('acUpdating') || '更新中…'); }
+    if (installs[id] && installs[id].state === 'running') return;
+    installs[id] = { act: act, state: 'running', stage: 'prepare', detail: '', progress: 2, elapsed: 0, idle: 0, error: '' };
+    render();
     try {
       const res = await fetch('/agents/' + act, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ agent: id })
+        body: JSON.stringify({ agent: id, action: act })
       });
       const data = await res.json().catch(function () { return {}; });
       if (!res.ok || !data.ok) throw new Error(data.detail || data.error || ('HTTP ' + res.status));
-      if (typeof showToast === 'function') showToast('✅ ' + (t('acDone', { act: act }) || (id + ' ' + act + ' 完成')), 'success', 4000);
-      refresh(); // 重读 CLI 版本，卡片自动切到"已安装/查看"
+      if (data.progress) _applyProgress(id, act, data.progress);
+      _pollInstall(id, act);
+      render();
     } catch (e) {
-      if (btn) { btn.disabled = false; btn.textContent = oldText; }
-      if (typeof showToast === 'function') showToast('❌ ' + (t('acFailed', { act: act }) || (act + ' 失败')) + ': ' + e.message, 'error', 6000);
+      delete installs[id];
+      render();
+      _failToast(act, e.message);
     }
+  }
+
+  function _pollInstall(id, act) {
+    let fails = 0;
+    async function tick() {
+      const j = installs[id];
+      if (!j || j.state !== 'running') return;
+      try {
+        const r = await fetch('/agents/install/progress?agent=' + encodeURIComponent(id));
+        const data = r.ok ? await r.json() : null;
+        if (!data) throw new Error('HTTP ' + r.status);
+        fails = 0;
+        if (data.state === 'done') {
+          delete installs[id];
+          if (typeof showToast === 'function') showToast('✅ ' + (t('acDone', { act: act }) || (id + ' ' + act + ' 完成')), 'success', 4000);
+          refresh(); // 重读 CLI 版本，卡片自动切到"已安装/查看"
+          return;
+        }
+        if (data.state === 'error') {
+          _applyProgress(id, act, data);
+          render();
+          _failToast(installs[id].act || act, data.error || '');
+          return;
+        }
+        if (data.state === 'idle') {
+          delete installs[id];
+          render();
+          _failToast(act, t('acProgLost') || '');
+          return;
+        }
+        _applyProgress(id, act, data);
+        render();
+      } catch (e) {
+        if (++fails >= 5) {
+          installs[id] = { act: act, state: 'error', stage: 'prepare', progress: 100, elapsed: 0, idle: 0, detail: '', error: e.message };
+          render();
+          _failToast(act, e.message);
+          return;
+        }
+      }
+      setTimeout(tick, 1000);
+    }
+    tick();
   }
 
   function action(id, act) {
