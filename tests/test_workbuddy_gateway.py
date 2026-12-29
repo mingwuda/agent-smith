@@ -162,7 +162,7 @@ def test_upstream_ignores_proxy_env(monkeypatch):
     assert calls == [("req", 5)]
 
 def test_load_ctx_derives_stable_fingerprints(token_files):
-    acct, uid, machine, session = gw.load_ctx()
+    acct, uid, machine, session, region = gw.load_ctx()
     assert uid == UID
     assert acct["accessToken"] == TOKEN
     # sha256 前 36 位；两个 purpose 派生的值不同

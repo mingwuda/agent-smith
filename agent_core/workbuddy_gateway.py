@@ -315,15 +315,27 @@ def load_ctx(region="cn"):
 
     按 region 读对应 vault（cn / global 账号不互通，token 不能跨区用）；
     优先读 vault（插件持续刷新），回退快照；两种形态由 workbuddy_cred 归一。
+
+    ponytail: 2026-12-29 修复——目标 region 无凭据时自动回落另一区（跨区探测）。
+    背景：global 区有 vault token 而 cn 区为空，pid="" 的旧配置按 region="cn"
+    取凭据全 miss → 502。账号不互通的前提不变，只是「空区」不再让整条链路瘫痪。
+    回落后第四项返回实际生效的 region，调用方据此选网关与构造请求头
+    （global token 打 CN 网关会被 401，区必须跟着凭据走）。
     """
-    acct, src = workbuddy_cred.load(region)
+    try:
+        acct, src = workbuddy_cred.load(region)
+    except FileNotFoundError:
+        fallback = "global" if region == "cn" else "cn"
+        log(f"[shim] region={region} 无凭据，回落 {fallback}")
+        acct, src = workbuddy_cred.load(fallback)
+        region = fallback
     salt = json.load(open(DEVICE_FILE, encoding="utf-8"))["salt"]
     uid = acct["uid"]
 
     def derive(purpose):
         return hashlib.sha256(f"{NS}\0{salt}\0{purpose}\0{uid}".encode()).hexdigest()[:36]
 
-    return acct, uid, derive("machine"), derive("session")
+    return acct, uid, derive("machine"), derive("session"), region
 
 
 def build_headers(acct, uid, machine, session, region="cn"):
@@ -474,7 +486,7 @@ class Handler(BaseHTTPRequestHandler):
                 url, headers = route[0], route[1]
                 req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
             else:
-                acct, uid, machine, session = load_ctx(region)
+                acct, uid, machine, session, region = load_ctx(region)
                 req = urllib.request.Request(GATEWAY_BY_REGION[region], data=payload,
                                              headers=build_headers(acct, uid, machine, session, region),
                                              method="POST")
