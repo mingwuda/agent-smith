@@ -603,7 +603,7 @@ def resolve_endpoint(model: str = "", provider: str = "") -> tuple:
         owners = [p_id for p_id, p in providers.items()
                   if isinstance(p, dict) and model in (p.get("models") or []) and p.get("is_custom")]
         pid = "workbuddy" if "workbuddy" in owners else (owners[0] if owners else "")
-    if not pid or pid == "workbuddy":
+    if not pid or pid in ("workbuddy", "workbuddy-global"):
         return "", "", model  # shim 默认 GATEWAY
     p = providers.get(pid) or {}
     base = (p.get("base_url") or "").rstrip("/")

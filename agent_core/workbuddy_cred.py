@@ -23,29 +23,16 @@ from pathlib import Path
 from typing import Any
 
 HOME = os.path.expanduser("~")
-# vault 目录（插件持续刷新）。region 只取 cn：本 shim 面向国内网关 copilot.tencent.com。
-_VAULT_DIR = Path(HOME) / ".dsh" / "workbuddy-vault" / "cn"
+# vault 目录（插件持续刷新），按区域分家：cn 面向国内网关 copilot.tencent.com，
+# global 面向国际网关 www.workbuddy.ai。两个区账号不互通（token 不能跨区用），
+# 所以 region 是显式参数：调用方按自己对接的网关选一个。
+_VAULT_ROOT = Path(HOME) / ".dsh" / "workbuddy-vault"
+_VAULT_DIR = _VAULT_ROOT / "cn"
 # 一次性快照（历史路径，两种目录约定都被用过）
 _SNAPSHOT_CANDIDATES = (
     Path(HOME) / "workbuddy-tokens" / "workbuddy-cn-tokens.json",
     Path(HOME) / ".workbuddy-tokens" / "workbuddy-cn-tokens.json",
 )
-
-
-def _snapshot_creds() -> list[tuple[Path, dict[str, Any]]]:
-    """快照文件读出的 (path, cred) 列表（与 vault 候选一起比 exp 取最新）。"""
-    out = []
-    for p in _SNAPSHOT_CANDIDATES:
-        if not p.is_file():
-            continue
-        try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        cred = _normalize(data)
-        if cred:
-            out.append((p, cred))
-    return out
 
 
 def _vault_candidates() -> list[Path]:
@@ -60,9 +47,26 @@ def _vault_candidates() -> list[Path]:
         return []
 
 
-def candidates() -> list[Path]:
+def _vault_dir(region: str) -> Path:
+    """区域的 vault 目录。cn 走默认常量，其余区域（global）走 _VAULT_ROOT/<region>。"""
+    return _VAULT_DIR if region == "cn" else _VAULT_ROOT / region
+
+
+def candidates(region: str = "cn") -> list[Path]:
     """候选文件列表，**vault 优先**（它会被插件持续刷新），其次是陈旧快照。"""
-    return _vault_candidates() + [p for p in _SNAPSHOT_CANDIDATES if p.is_file()]
+    if region == "cn":
+        vault = _vault_candidates()
+    else:
+        vault = []
+        try:
+            vault = sorted(
+                (p for p in _vault_dir(region).glob("*.json") if p.is_file()),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+        except OSError:
+            pass
+    return vault + [p for p in _SNAPSHOT_CANDIDATES if p.is_file()]
 
 
 def _normalize(data: dict[str, Any]) -> dict[str, Any] | None:
@@ -89,7 +93,7 @@ def _normalize(data: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
-def load() -> tuple[dict[str, Any], Path]:
+def load(region: str = "cn") -> tuple[dict[str, Any], Path]:
     """返回 (凭据, 来源文件)。
 
     WB_TOKEN_FILE 显式指定时不参与探测（尊重用户/运维的显式选择，且报错能指向真实路径）。
@@ -116,7 +120,7 @@ def load() -> tuple[dict[str, Any], Path]:
         raise FileNotFoundError(f"WB_TOKEN_FILE 指定的 {env} 无可用凭据")
 
     pool = []  # (path, cred)
-    for p in _vault_candidates():
+    for p in candidates(region):
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -124,10 +128,9 @@ def load() -> tuple[dict[str, Any], Path]:
         cred = _normalize(data)
         if cred:
             pool.append((p, cred))
-    pool.extend(_snapshot_creds())
     if not pool:
         tried = ", ".join(
-            [str(_VAULT_DIR / "*.json")] + [str(p) for p in _SNAPSHOT_CANDIDATES]
+            [str(_vault_dir(region) / "*.json")] + [str(p) for p in _SNAPSHOT_CANDIDATES]
         )
         raise FileNotFoundError(f"未找到可用的 WorkBuddy 凭据，已尝试: {tried}")
     pool.sort(key=lambda t: jwt_exp(t[1]["accessToken"]) or 0, reverse=True)
@@ -135,12 +138,12 @@ def load() -> tuple[dict[str, Any], Path]:
     return cred, p
 
 
-def describe_source() -> str:
+def describe_source(region: str = "cn") -> str:
     """当前会选中的来源文件路径（供日志/同步提示展示，失败时返回首选候选）。"""
     env = os.getenv("WB_TOKEN_FILE")
     if env:
         return env
-    c = candidates()
+    c = candidates(region)
     return str(c[0]) if c else str(_SNAPSHOT_CANDIDATES[0])
 
 

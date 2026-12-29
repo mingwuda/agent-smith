@@ -14,6 +14,7 @@ import http.client
 import importlib.util
 import io
 import json
+import os
 import sys
 import threading
 import urllib.error
@@ -199,6 +200,105 @@ def test_build_headers_shape_and_fresh_ids():
     # 下次调用生成全新 id
     h2 = gw.build_headers(acct, UID, "M" * 36, "S" * 36)
     assert h2["X-Conversation-ID"] != h["X-Conversation-ID"]
+
+
+def test_global_provider_uses_global_gateway_and_catalog(shim, tmp_path, monkeypatch):
+    """workbuddy-global（dsh 国际区）走 workbuddy.ai 网关 + global 凭据 + global 目录。
+
+    回归：shim 曾经只有 CN 网关一条路，global 的 provider 会被当成直连 provider
+    （或落到 CN 网关），拿 CN token 打 workbuddy.ai 直接 401。
+    """
+    port, cap = shim
+    vault = tmp_path / "vault" / "global"
+    vault.mkdir(parents=True)
+    (vault / "acct.json").write_text(json.dumps({
+        "auth": {"accessToken": "GLOBAL-TOKEN", "domain": "www.workbuddy.ai"},
+        "account": {"uid": "u-global"},
+    }), encoding="utf-8")
+    monkeypatch.setattr(gw.workbuddy_cred, "_VAULT_ROOT", tmp_path / "vault")
+    monkeypatch.delenv("WB_TOKEN_FILE", raising=False)
+
+    cap["upstream"] = FakeUpstream([
+        'data: {"id":"1","choices":[{"delta":{"content":"ok"}}]}\n',
+        "data: [DONE]\n",
+    ])
+    status, _headers, _body = _post(
+        port,
+        {"model": "gpt-6-astra", "messages": [{"role": "user", "content": "hi"}], "stream": True},
+        path="/p/workbuddy-global/v1/chat/completions",
+    )
+    assert status == 200
+    req = cap["requests"][0]
+    assert req.full_url == gw.GATEWAY_GLOBAL
+    assert _hdr(req, "Authorization") == "Bearer GLOBAL-TOKEN"
+    assert _hdr(req, "Origin") == "https://www.workbuddy.ai"
+    assert _hdr(req, "X-Domain") == "www.workbuddy.ai"
+    assert json.loads(req.data)["model"] == "gpt-6-astra"
+
+    status, _headers, body = _request(port, "GET", "/p/workbuddy-global/v1/models")
+    assert status == 200
+    assert "gpt-6-astra" in [m["id"] for m in json.loads(body)["data"]]
+
+
+def test_global_gateway_prepends_system_head(shim, tmp_path, monkeypatch):
+    """国际版网关首条消息必须是 system（11128 first message is not system prompt）。
+
+    客户端只发 user 消息时 shim 必须补一条占位 system，否则整个 global 链路不可用。
+    """
+    port, cap = shim
+    vault = tmp_path / "vault" / "global"
+    vault.mkdir(parents=True)
+    (vault / "acct.json").write_text(json.dumps({
+        "auth": {"accessToken": "GLOBAL-TOKEN", "domain": "www.workbuddy.ai"},
+        "account": {"uid": "u-global"},
+    }), encoding="utf-8")
+    monkeypatch.setattr(gw.workbuddy_cred, "_VAULT_ROOT", tmp_path / "vault")
+    monkeypatch.delenv("WB_TOKEN_FILE", raising=False)
+
+    cap["upstream"] = FakeUpstream([
+        'data: {"id":"1","choices":[{"delta":{"content":"ok"}}]}\n',
+        "data: [DONE]\n",
+    ])
+    status, _headers, _body = _post(
+        port,
+        {"model": "deepseek-v4.1-flash",
+         "messages": [{"role": "user", "content": "hi"}], "stream": True},
+        path="/p/workbuddy-global/v1/chat/completions",
+    )
+    assert status == 200
+    sent = json.loads(cap["requests"][0].data)
+    assert sent["messages"][0]["role"] == "system"
+    assert sent["messages"][1]["role"] == "user"
+
+
+def test_httpx_client_can_read_shim_response(shim, monkeypatch):
+    """回归（2026-12-29）：shim 曾用 selectors + setblocking(False) 轮询 server，
+
+    accept 出来的连接继承非阻塞 → http.server 读半包抛 BlockingIOError →
+    连接被 RST。httpx/anyio 客户端（desktop-agent 的流式请求、/health 探测）
+    于是 ReadError('')，表现为「Connection error」。
+
+    这里用 httpx 发一次普通 GET：server 走 serve_forever（阻塞 accept）时能正常
+    读到响应；若谁把主循环改回 selectors + 非阻塞 socket，这条会立刻失败。
+    """
+    import asyncio
+
+    import httpx
+
+    port, _cap = shim
+    # 本机 shell 的 NO_PROXY 可能含 httpx 解析不了的 "[::1]"（见 config._sanitize_no_proxy），
+    # 测试里清掉代理相关变量，避免把环境问题误报成 shim 问题。
+    for name in ("NO_PROXY", "no_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+                 "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+
+    async def fetch():
+        async with httpx.AsyncClient(timeout=5) as client:
+            return await client.get(f"http://127.0.0.1:{port}/health")
+
+    response = asyncio.run(fetch())
+    assert response.status_code == 200
+    assert response.json()["ok"] is True
 
 
 # ---------- GET 端点 ----------

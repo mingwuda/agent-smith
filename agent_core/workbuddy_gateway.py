@@ -40,6 +40,10 @@ HOME = os.path.expanduser("~")
 TOKEN_FILE = workbuddy_cred.describe_source()
 DEVICE_FILE = os.path.join(HOME, ".dsh/.workbuddy-device.json")
 GATEWAY = "https://copilot.tencent.com/v2/chat/completions"
+# 国际版（dsh 的 workbuddy-global 区域）网关。两个区的账号/token 不互通：
+# 拿 CN token 调 workbuddy.ai 会被 401，反之亦然，所以 region 必须跟着 provider 走。
+GATEWAY_GLOBAL = "https://www.workbuddy.ai/v2/chat/completions"
+GATEWAY_BY_REGION = {"cn": GATEWAY, "global": GATEWAY_GLOBAL}
 UA = "CLI/2.63.2 CodeBuddy/2.63.2"
 TIMEOUT = 300
 MODELS = [
@@ -48,10 +52,22 @@ MODELS = [
     "kimi-k3.1-pro", "kimi-k3-1", "kimi-k2.8-preview", "deepseek-v4-pro",
     "step-5-preview", "mimo-v2.6-pro",
 ]
+# 国际版模型目录（取自 dsh-connect-workbuddy 的 FALLBACK_WORKBUDDY_MODELS_GLOBAL）。
+# 与 CN 目录不重合的只是少数；两个区同名模型的 id 可以共用。
+MODELS_GLOBAL = [
+    "fast-model", "balanced-model", "primary-model", "deep-model",
+    "deepseek-v4.1-flash", "gpt-6-astra", "hy4-preview", "hy3",
+    "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.4",
+    "gpt-5.3-codex", "gemini-3.5-flash", "glm-5.3", "glm-5.2",
+    "kimi-k3", "kimi-k2.6",
+]
+MODELS_BY_REGION = {"cn": MODELS, "global": MODELS_GLOBAL}
 NS = "workbuddy-device-id"
 # Claude Code 会自己发一堆模型名（主模型 + 后台小模型 haiku + 探测），上游只认 MODELS
 # 里的名字，其余一律 400。默认落到 WB_DEFAULT_MODEL。
 DEFAULT_MODEL = os.getenv("WB_DEFAULT_MODEL", "hy4flash-free")
+DEFAULT_MODEL_GLOBAL = os.getenv("WB_DEFAULT_MODEL_GLOBAL", "deepseek-v4.1-flash")
+DEFAULT_MODEL_BY_REGION = {"cn": DEFAULT_MODEL, "global": DEFAULT_MODEL_GLOBAL}
 
 # ponytail: 上游固定直连，不再让 urllib 从环境变量推断代理。
 # 历史故障：进程启动时 shell 里有 https_proxy，urllib 的全局 opener 在首次
@@ -76,8 +92,12 @@ def default_binds() -> str:
     return "127.0.0.1,172.17.0.1" if sys.platform.startswith("linux") else "127.0.0.1"
 
 
-def normalize_model(name):
-    return name if name in MODELS else DEFAULT_MODEL
+def normalize_model(name, region="cn"):
+    """模型名不在该区域白名单里时落回该区域默认模型。"""
+    catalog = MODELS_BY_REGION.get(region, MODELS)
+    if name in catalog:
+        return name
+    return DEFAULT_MODEL_BY_REGION.get(region, DEFAULT_MODEL)
 
 
 # ── 按 provider 直连上游（不再一律送 Tencent）────────────────────────
@@ -88,6 +108,44 @@ def normalize_model(name):
 # 而同一个模型名可能同时挂在 workbuddy 和 ark 上，光看 model 无法消歧）。
 CFG_FILE = os.path.join(HOME, ".desktop_agent", "config.json")
 SHIM_PATH_PREFIX = "/p/"
+
+
+def gateway_provider(pid):
+    """走 WorkBuddy 网关（而非直连 provider）的 provider id。
+
+    cn 区的 id 是 workbuddy（历史约定，空 pid 也回落它）；global 区是
+    workbuddy-global（与 dsh-connect-workbuddy 的 provider id 对齐）。两个 id
+    共用本 shim，但网关、凭据、模型目录按 region 分家。
+    """
+    return pid in ("", "workbuddy", "workbuddy-global")
+
+
+def gateway_region(pid):
+    """provider id → 网关区域（cn / global）。未知 pid 按 cn 处理（历史默认）。"""
+    return "global" if pid == "workbuddy-global" else "cn"
+
+
+# 国际版网关的渠道校验：请求 messages 首条必须是 system，否则 11128
+# 「first message is not system prompt」。dsh 插件（ensureSystemHead）也补这一条。
+FALLBACK_SYSTEM_PROMPT = "You are a helpful assistant."
+
+
+def ensure_system_head(body):
+    """给缺失 system 头的 chat 请求补一条占位 system。
+
+    只改网关路径（workbuddy / workbuddy-global），直连 provider 不动：占位内容
+    对普通 OpenAI 兼容上游无意义，而国际版 WorkBuddy 网关会直接拒。
+    """
+    messages = body.get("messages")
+    if not isinstance(messages, list) or not messages:
+        return body
+    first = messages[0]
+    if not isinstance(first, dict):
+        return body
+    if str(first.get("role") or "").strip().lower() in ("system", "developer"):
+        return body
+    messages.insert(0, {"role": "system", "content": FALLBACK_SYSTEM_PROMPT})
+    return body
 
 
 def split_pid(path):
@@ -107,7 +165,7 @@ def provider_route(pid, port, force_chat=False):
     返回 None 的两种情况：未指定 provider，或 provider 就指向本 shim 自己
     （workbuddy 的 base_url 是 http://127.0.0.1:15721/v1，照抄会自己套自己）。
     """
-    if not pid or pid == "workbuddy":
+    if gateway_provider(pid):
         return None
     try:
         cfg = json.load(open(CFG_FILE, encoding="utf-8"))
@@ -252,12 +310,13 @@ def _response_search_query(body):
     return " ".join(text.strip().split())[:200]
 
 
-def load_ctx():
+def load_ctx(region="cn"):
     """每次请求现读凭据（支持插件刷新 vault 后自动生效）。
 
+    按 region 读对应 vault（cn / global 账号不互通，token 不能跨区用）；
     优先读 vault（插件持续刷新），回退快照；两种形态由 workbuddy_cred 归一。
     """
-    acct, src = workbuddy_cred.load()
+    acct, src = workbuddy_cred.load(region)
     salt = json.load(open(DEVICE_FILE, encoding="utf-8"))["salt"]
     uid = acct["uid"]
 
@@ -267,8 +326,14 @@ def load_ctx():
     return acct, uid, derive("machine"), derive("session")
 
 
-def build_headers(acct, uid, machine, session):
-    return {
+def build_headers(acct, uid, machine, session, region="cn"):
+    """按区域构造上游请求头。
+
+    国际版（global）要求 conversation 三件套（X-Conversation-ID / -Request-ID /
+    -Message-ID），缺了会被 11128 拒；Origin/Referer 也要跟着凭据域走，否则
+    上游把它当跨站请求。CN 区保持原样（历史行为）。
+    """
+    headers = {
         "Authorization": f"Bearer {acct['accessToken']}",
         "Content-Type": "application/json",
         "Accept": "application/json, text/plain, */*",
@@ -284,6 +349,11 @@ def build_headers(acct, uid, machine, session):
         "X-Conversation-Request-ID": str(uuid.uuid4()),
         "X-Conversation-Message-ID": str(uuid.uuid4()),
     }
+    if region == "global":
+        origin = "https://www.workbuddy.ai"
+        headers["Origin"] = origin
+        headers["Referer"] = origin + "/"
+    return headers
 
 
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
@@ -380,20 +450,21 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
-        url = self.path.split("?", 1)[0]
+        pid, url = split_pid(self.path.split("?", 1)[0])
         if url == "/health":
-            return self._send_json(200, {"ok": True, "gateway": GATEWAY})
+            return self._send_json(200, {"ok": True, "gateway": GATEWAY_BY_REGION[gateway_region(pid)]})
         if url == "/v1/models":
             return self._send_json(200, {
                 "object": "list",
-                "data": [{"id": m, "object": "model", "created": 0, "owned_by": "workbuddy"} for m in MODELS],
+                "data": [{"id": m, "object": "model", "created": 0, "owned_by": "workbuddy"}
+                         for m in MODELS_BY_REGION[gateway_region(pid)]],
             })
         self._send_json(404, {"error": {"message": f"no such route: GET {url}"}})
 
-    def _upstream(self, payload, route=None):
+    def _upstream(self, payload, route=None, region="cn"):
         """发一次上游请求；返回 (response, None) 或 (None, (code, raw_bytes))。
 
-        route 为 None → WorkBuddy GATEWAY（需现读 Tencent 凭据 + 设备指纹）；
+        route 为 None → WorkBuddy GATEWAY（按 region 选网关与凭据 + 设备指纹）；
         否则走 (url, headers)，即 provider 自己的直连端点（见 provider_route）。
         """
         payload = inline_local_images(payload)
@@ -403,9 +474,9 @@ class Handler(BaseHTTPRequestHandler):
                 url, headers = route[0], route[1]
                 req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
             else:
-                acct, uid, machine, session = load_ctx()
-                req = urllib.request.Request(GATEWAY, data=payload,
-                                             headers=build_headers(acct, uid, machine, session),
+                acct, uid, machine, session = load_ctx(region)
+                req = urllib.request.Request(GATEWAY_BY_REGION[region], data=payload,
+                                             headers=build_headers(acct, uid, machine, session, region),
                                              method="POST")
             return _urlopen(req, TIMEOUT), None
         except urllib.error.HTTPError as e:
@@ -500,10 +571,10 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             upstream.close()
 
-    def handle_anthropic(self, abody, route=None, fallback_model=""):
+    def handle_anthropic(self, abody, route=None, fallback_model="", region="cn"):
         """POST /v1/messages：Anthropic 协议进来，OpenAI 协议出去，事件翻译回来。
 
-        route 非空 → 该 provider 直连（不经过 Tencent）；为空 → WorkBuddy GATEWAY。
+        route 非空 → 该 provider 直连（不经过 Tencent）；为空 → WorkBuddy GATEWAY（按 region）。
         fallback_model 非空 → 直连 provider 时，把未知模型名兜底成该值。
         """
         if os.getenv("WB_DUMP_DIR"):
@@ -522,13 +593,15 @@ class Handler(BaseHTTPRequestHandler):
         # 兜底：模型名以 claude- 开头即换成 provider 配置的 model（agy 等自定义命名
         # 的上游不受影响；无配置的 provider 保持原行为）。
         m0 = oa.get("model") or ""
-        if m0.startswith("claude-") and not any(n.startswith("claude-") for n in MODELS):
+        if m0.startswith("claude-") and not any(n.startswith("claude-") for n in MODELS_BY_REGION[region]):
             if not route:
-                oa["model"] = normalize_model(m0)
+                oa["model"] = normalize_model(m0, region)
             elif fallback_model:
                 oa["model"] = fallback_model
             else:
                 oa["model"] = m0
+        if not route:
+            ensure_system_head(oa)
         payload = json.dumps(oa, ensure_ascii=False).encode("utf-8")
         if os.getenv("WB_DUMP_DIR"):
             json.dump(oa, open(os.path.join(d, f"{n:03d}-out.json"), "w"), ensure_ascii=False, indent=1)
@@ -537,7 +610,7 @@ class Handler(BaseHTTPRequestHandler):
         log(f"[anthropic] -> model={model} msgs={len(oa.get('messages') or [])} tools={len(oa.get('tools') or [])} via={'direct' if route else 'gateway'}")
         msg_id = "msg_" + uuid.uuid4().hex[:24]
 
-        upstream, err = self._upstream(payload, route)
+        upstream, err = self._upstream(payload, route, region)
         if err:
             code, raw = err
             log(f"[anthropic] <- HTTP {code}")
@@ -600,7 +673,7 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             upstream.close()
 
-    def handle_responses(self, body, route=None, fallback_model=""):
+    def handle_responses(self, body, route=None, fallback_model="", region="cn"):
         """POST /v1/responses：Codex CLI 的 Responses 协议进来，chat.completions 出去。
 
         codex_responses 只做协议翻译；上游路由/模型兜底/图片内联复用 OpenAI 路由
@@ -629,8 +702,9 @@ class Handler(BaseHTTPRequestHandler):
                 log(f"[responses][web_search] query={q[:80]!r} chars={len(text)}")
         model = oa.get("model") or ""
         if not route:
-            oa["model"] = normalize_model(model)
-        elif fallback_model and model not in MODELS:
+            oa["model"] = normalize_model(model, region)
+            ensure_system_head(oa)
+        elif fallback_model and model not in MODELS_BY_REGION[region]:
             oa["model"] = fallback_model
         payload = json.dumps(oa, ensure_ascii=False).encode("utf-8")
         payload = inline_local_images(payload)
@@ -638,7 +712,7 @@ class Handler(BaseHTTPRequestHandler):
         log(f"[responses] -> model={oa.get('model', '(default)')} msgs={len(oa.get('messages') or [])} "
             f"tools={len(oa.get('tools') or [])} via={'direct' if route else 'gateway'}")
 
-        upstream, err = self._upstream(payload, route)
+        upstream, err = self._upstream(payload, route, region)
         if err:
             code, raw = err
             log(f"[responses] <- HTTP {code} {raw[:200]!r}")
@@ -694,6 +768,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             return self._send_json(404, {"error": {"message": f"no such route: POST {self.path}"}})
         route = provider_route(pid, self.server.server_port, force_chat=(mode == "responses"))
+        region = gateway_region(pid)
         try:
             length = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(length) or b"{}")
@@ -703,15 +778,16 @@ class Handler(BaseHTTPRequestHandler):
         # 直连 provider 时：把未知模型名兜底成 provider 配置的 model（provider_route 返回三元组）
         fallback_model = route[2] if route and len(route) > 2 else ""
         if mode == "anthropic":
-            return self.handle_anthropic(body, route, fallback_model)
+            return self.handle_anthropic(body, route, fallback_model, region)
         if mode == "responses":
-            return self.handle_responses(body, route, fallback_model)
+            return self.handle_responses(body, route, fallback_model, region)
 
         # 上游不支持非流式请求（实测 code 11101）→ 强制 stream=true。
         client_stream = body.get("stream") is True
         if not route:
-            body["model"] = normalize_model(body.get("model"))
-        elif fallback_model and body.get("model") not in MODELS:
+            body["model"] = normalize_model(body.get("model"), region)
+            ensure_system_head(body)
+        elif fallback_model and body.get("model") not in MODELS_BY_REGION[region]:
             # 直连 provider 且模型名不在已知白名单 → 用 provider 配置的 model 兜底
             body["model"] = fallback_model
         body["stream"] = True
@@ -733,7 +809,7 @@ class Handler(BaseHTTPRequestHandler):
         model = body.get("model", "(default)")
         log(f"-> model={model} msgs={len(body.get('messages') or [])} via={'direct' if route else 'gateway'}")
 
-        upstream, err = self._upstream(payload, route)
+        upstream, err = self._upstream(payload, route, region)
         if err:
             # 上游返回非 200（通常是 JSON 错误体）：原样回传，便于诊断。
             code, raw = err
@@ -835,17 +911,21 @@ if __name__ == "__main__":
     if not servers:
         log(f"❌ 所有绑定地址均不可用: {raw_binds}，退出")
         sys.exit(1)
-    log(f"listening on {', '.join(bound)}:{port} -> {GATEWAY} ({len(MODELS)} models)")
+    log(f"listening on {', '.join(bound)}:{port} -> cn={GATEWAY} ({len(MODELS)} models), "
+        f"global={GATEWAY_GLOBAL} ({len(MODELS_GLOBAL)} models)")
     try:
-        # ponytail: 单线程事件循环轮询两个 server，连接吞吐足够（本机+单容器场景）
-        import selectors
-        sel = selectors.DefaultSelector()
+        # 每个 server 一条 serve_forever 线程。
+        # 不要用 selectors + _handle_request_noblock：那条路径会把监听 socket
+        # setblocking(False)，accept 出来的连接继承非阻塞，http.server 的
+        # rfile.readline() 在读到半包时抛 BlockingIOError → 连接被直接 RST。
+        # 实测（2026-12-29）：httpx/anyio 客户端（desktop-agent 的流式请求、
+        # 健康检查）几乎每次都 ReadError('')，而 curl 这种「一次 write 完整个
+        # 请求」的客户端才偶然成功。多 server 用多线程即可，ThreadingHTTPServer
+        # 本身每个连接也已开线程。
+        import threading
         for s in servers:
-            s.socket.setblocking(False)
-            sel.register(s, selectors.EVENT_READ)
-        while True:
-            for key, _ in sel.select():
-                key.fileobj._handle_request_noblock()
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+        threading.Event().wait()  # 主线程保持运行，Ctrl-C 走下面的 except
     except KeyboardInterrupt:
         pass
     finally:
