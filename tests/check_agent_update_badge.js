@@ -30,6 +30,14 @@ ok('update 按钮文案用 acUpdateTo', JS.includes("t('acUpdateTo'"));
 ok('update 点击走 _runInstall（npm install -g @latest 即更新）',
    JS.includes("if (act === 'install' || act === 'update')"));
 
+console.log('\n[2b] 主动检查更新 + 最新版本号展示');
+ok('后端提供 POST /agents/check-updates', PY.includes('@router.post("/agents/check-updates")'));
+ok('check-updates 强制刷新 latest 缓存', PY.includes('_attach_update(item, detected, force=True)'));
+ok('_attach_update 返回 latestVersion', PY.includes('d["latestVersion"] = latest'));
+ok('前端调用 check-updates 接口', JS.includes("fetch('/agents/check-updates', { method: 'POST' })"));
+ok('卡片展示最新版本号', JS.includes('acLatestVersion'));
+ok('工具栏有检查更新按钮', fs.readFileSync(path.join(__dirname, '..', 'desktop', 'index.html'), 'utf8').includes('AgentCenter.checkUpdates()'));
+
 console.log('\n[3] i18n');
 ok('zh 包有 acUpdateTo', I18N.includes("acUpdateTo: '更新到 {v}'"));
 ok('en 包有 acUpdateTo', I18N.includes('acUpdateTo: \'Update to {v}\''));

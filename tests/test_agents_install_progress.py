@@ -148,3 +148,79 @@ def test_run_npm_job_timeout_kills_process_group(tmp_path, monkeypatch):
         pass
     else:
         pytest.fail(f"超时后 npm 子进程 {pid} 仍存活")
+
+
+def test_check_updates_route_forces_latest_and_attaches_update(monkeypatch):
+    """POST /agents/check-updates 绕过缓存重查 latest，给卡片带 latestVersion/updateTo。"""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    agents._pkg_latest_cache.clear()
+    monkeypatch.setattr(agents, "_detect_cli", lambda cmd: {
+        "installed": True, "version": "1.0.0", "path": "/usr/bin/" + cmd, "error": "",
+    })
+    monkeypatch.setattr(agents, "_npm_latest_version", lambda pkg, force=False: "2.0.0")
+    app = FastAPI()
+    app.include_router(agents.router)
+    with TestClient(app) as client:
+        r = client.post("/agents/check-updates")
+        assert r.status_code == 200
+        data = {a["id"]: a for a in r.json()["agents"]}
+    claude = data["claude"]
+    assert claude["latestVersion"] == "2.0.0"
+    assert claude["updateTo"] == "2.0.0"
+    assert claude["version"] == "1.0.0"
+    # builtin 不查 latest、不带 updateTo
+    assert "updateTo" not in data["desktop-agent"]
+
+
+def test_check_updates_force_bypasses_ttl(monkeypatch):
+    """force=True 必须绕过 10 分钟缓存，force=False 命中缓存不重复请求。"""
+    calls = {"n": 0}
+
+    class FakeResp:
+        status_code = 200
+
+        def json(self):
+            calls["n"] += 1
+            return {"version": f"9.9.{calls['n']}"}
+
+    agents._pkg_latest_cache.clear()
+    monkeypatch.setattr(agents.requests, "get", lambda *a, **k: FakeResp())
+    v1 = agents._npm_latest_version("pkg-x")
+    v2 = agents._npm_latest_version("pkg-x")          # 命中缓存
+    v3 = agents._npm_latest_version("pkg-x", True)    # 强制刷新
+    assert v1 == v2 == "9.9.1"
+    assert v3 == "9.9.2"
+
+
+def test_scoped_package_latest_lookup_uses_rsplit(monkeypatch):
+    """回归：@scope/name@latest 用 split('@')[0] 会切成空串 → 永远查不到 latest。"""
+    calls = []
+
+    class FakeResp:
+        status_code = 200
+
+        def json(self):
+            return {"version": "2.1.358"}
+
+    monkeypatch.setattr(agents.requests, "get",
+                        lambda url, **k: (calls.append(url), FakeResp())[1])
+    agents._pkg_latest_cache.clear()
+    d = {"id": "claude"}
+    det = {"installed": True, "version": "2.1.352"}
+    agents._attach_update(d, det, force=True)
+    assert calls and calls[0].endswith("/@anthropic-ai/claude-code/latest"), calls
+    assert d["latestVersion"] == "2.1.358"
+    assert d["updateTo"] == "2.1.358"
+
+
+def test_failed_latest_lookup_does_not_poison_cache(monkeypatch):
+    """回归：一次网络失败不应把空值写进 10 分钟缓存。"""
+    def boom(*a, **k):
+        raise RuntimeError("net down")
+
+    agents._pkg_latest_cache.clear()
+    monkeypatch.setattr(agents.requests, "get", boom)
+    assert agents._npm_latest_version("@anthropic-ai/claude-code", True) == ""
+    assert agents._pkg_latest_cache["@anthropic-ai/claude-code"]["at"] == 0.0

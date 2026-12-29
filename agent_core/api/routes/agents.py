@@ -68,10 +68,10 @@ _LATEST_TTL = 600
 _pkg_latest_cache: dict[str, dict[str, Any]] = {}
 
 
-def _npm_latest_version(pkg: str) -> str:
+def _npm_latest_version(pkg: str, force: bool = False) -> str:
     cache = _pkg_latest_cache.setdefault(pkg, {"v": "", "at": 0.0})
     now = time.time()
-    if cache["v"] and now - cache["at"] < _LATEST_TTL:
+    if not force and cache["v"] and now - cache["at"] < _LATEST_TTL:
         return cache["v"]
     try:
         r = requests.get(f"{_NPM_REGISTRY}/{pkg}/latest", timeout=8)
@@ -79,16 +79,24 @@ def _npm_latest_version(pkg: str) -> str:
     except Exception as e:  # noqa: BLE001 - 查不到最新版不算故障，只是不提示更新
         logger.warning("npm latest %s failed: %s", pkg, e)
         v = ""
-    cache.update(v=v, at=now)
+    if v:
+        cache.update(v=v, at=now)
+    else:
+        # 查询失败不写缓存（否则一次网络抖动会让卡片 10 分钟都看不到更新）。
+        # ponytail: 失败后每次请求都会重试，代价是一次 8s 超时；用户主动点「检查更新」时这反而是期望行为。
+        cache["at"] = 0.0
     return v
 
 
-def _attach_update(d: dict[str, Any], detected: dict[str, Any]) -> None:
+def _attach_update(d: dict[str, Any], detected: dict[str, Any], force: bool = False) -> None:
     """有更新时给卡片加 updateTo 字段；查不到 latest 则不加（宁可不提示）。"""
     pkg = _NPM_PACKAGES.get(d["id"])
     if not pkg or not detected.get("installed"):
         return
-    latest = _npm_latest_version(pkg.split("@")[0])
+    # scoped 包（@scope/name@latest）必须 rsplit，split("@")[0] 会把开头的 @ 切掉变空串。
+    latest = _npm_latest_version(pkg.rsplit("@", 1)[0], force)
+    if latest:
+        d["latestVersion"] = latest
     cur = detected.get("version", "")
     if latest and cur and _ver_key(latest) > _ver_key(cur):
         d["updateTo"] = latest
@@ -106,6 +114,22 @@ def agents_status():
             detected = _detect_cli(d["command"])
             item.update(detected)
             _attach_update(item, detected)
+        agents.append(item)
+    return {"agents": agents}
+
+
+@router.post("/agents/check-updates")
+def agents_check_updates():
+    """主动检查各 agent 最新版本（绕过 10 分钟缓存），返回与 /agents/status 同结构 + updateTo。"""
+    agents: list[dict[str, Any]] = []
+    for d in AGENT_DEFINITIONS:
+        item = dict(d)
+        if d["status"] == "builtin":
+            item.update({"installed": True, "version": "", "path": "", "error": ""})
+        else:
+            detected = _detect_cli(d["command"])
+            item.update(detected)
+            _attach_update(item, detected, force=True)
         agents.append(item)
     return {"agents": agents}
 

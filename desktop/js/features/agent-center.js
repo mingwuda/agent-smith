@@ -39,7 +39,7 @@ const AgentCenter = (function () {
       id: r.id, name: r.name, icon: r.icon || '🤖', tags: tags,
       version: r.version ? 'v' + r.version : '',
       status: status, path: r.path || '', error: r.error || '',
-      updateTo: r.updateTo || '',
+      updateTo: r.updateTo || '', latestVersion: r.latestVersion || '',
       actions: status === 'missing' ? ['settings', 'install']
         : (r.updateTo ? ['settings', 'update', 'view'] : ['settings', 'view'])
     };
@@ -100,6 +100,7 @@ const AgentCenter = (function () {
         '</div>' +
       '</div>';
     if (a.version) html += '<div class="ac-version">' + _esc(a.version) + '</div>';
+    if (a.updateTo) html += '<div class="ac-latest">' + _esc(t('acLatestVersion', { v: a.updateTo })) + '</div>';
     if (a.status === 'missing') html += '<div class="ac-hint">' + _esc(t('acInstallHint')) + '</div>';
     if (installs[a.id]) html += _progress(installs[a.id]);
     html += '<div class="ac-actions">' + (a.actions || []).map(x => _action(a.id, x, a)).join('') + '</div>';
@@ -224,9 +225,25 @@ const AgentCenter = (function () {
       .catch(function (e) { console.warn('[AgentCenter] status fetch failed', e); });
   }
 
+  // 主动检查更新：POST /agents/check-updates 绕过 10 分钟 latest 缓存，重新检测并附带 updateTo。
+  async function checkUpdates() {
+    try {
+      const res = await fetch('/agents/check-updates', { method: 'POST' });
+      const d = res.ok ? await res.json() : null;
+      if (!d || !Array.isArray(d.agents)) throw new Error('HTTP ' + res.status);
+      agents = d.agents.map(_fromApi); loaded = true; render();
+      const n = agents.filter(function (a) { return a.updateTo; }).length;
+      if (typeof showToast === 'function') {
+        showToast(n ? t('acUpdatesFound', { n: n }) : t('acUpToDate'), 'success', 4000);
+      }
+    } catch (e) {
+      if (typeof showToast === 'function') showToast('❌ ' + t('acCheckUpdateFailed') + ': ' + e.message, 'error', 5000);
+    }
+  }
+
   function askAI() {
     if (typeof IconRail !== 'undefined') IconRail.go('chat');
   }
 
-  return { render: render, setAgents: setAgents, action: action, setAutoUpdate: setAutoUpdate, refresh: refresh, askAI: askAI };
+  return { render: render, setAgents: setAgents, action: action, setAutoUpdate: setAutoUpdate, refresh: refresh, checkUpdates: checkUpdates, askAI: askAI };
 })();
