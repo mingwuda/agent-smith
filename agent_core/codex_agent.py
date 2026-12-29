@@ -122,7 +122,11 @@ def _provider_base_url(provider: str) -> str:
 
     shim 的 provider_route 会剥前缀做直连/网关路由；空 provider = shim 默认网关。
     """
-    if not provider or provider in ("workbuddy", "workbuddy-global"):
+    if provider == "workbuddy-global":
+        # ponytail: 带 /p/workbuddy-global 才能让 shim 按 global 区取凭据/网关；
+        # 裸 SHIM_BASE_URL 的 shim pid="" → 默认 cn 区。
+        return f"{SHIM_BASE_URL}/p/{provider}"
+    if not provider or provider == "workbuddy":
         return SHIM_BASE_URL
     return f"{SHIM_BASE_URL}/p/{provider}"
 

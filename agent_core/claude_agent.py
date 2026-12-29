@@ -603,8 +603,12 @@ def resolve_endpoint(model: str = "", provider: str = "") -> tuple:
         owners = [p_id for p_id, p in providers.items()
                   if isinstance(p, dict) and model in (p.get("models") or []) and p.get("is_custom")]
         pid = "workbuddy" if "workbuddy" in owners else (owners[0] if owners else "")
-    if not pid or pid in ("workbuddy", "workbuddy-global"):
-        return "", "", model  # shim 默认 GATEWAY
+    if pid == "workbuddy-global":
+        # ponytail: 必须带 /p/workbuddy-global，裸 SHIM_BASE_URL 在 shim 侧 pid="" →
+        # 默认落 cn 区。cn 账密不通用的机器（如只登录了 global）会 502 未找到凭据。
+        return f"{SHIM_BASE_URL}/p/{pid}", "", model
+    if not pid or pid == "workbuddy":
+        return "", "", model  # shim 默认 GATEWAY（cn）
     p = providers.get(pid) or {}
     base = (p.get("base_url") or "").rstrip("/")
     key = p.get("api_key") or ""
