@@ -779,7 +779,11 @@ class Handler(BaseHTTPRequestHandler):
             mode = "responses"
         else:
             return self._send_json(404, {"error": {"message": f"no such route: POST {self.path}"}})
-        route = provider_route(pid, self.server.server_port, force_chat=(mode == "responses"))
+        # OpenAI 路由（dsh / ekko 走这条）本身发的是 chat.completions 协议，
+        # 不能发给 anthropic_native provider 的 /messages 端点（实测 lightvela 返回
+        # 400 400002 tools[0].name invalid → dsh 报「DeepSeek API request failed」）。
+        # 只有 anthropic 路由才能走原生 /messages 透传。
+        route = provider_route(pid, self.server.server_port, force_chat=(mode != "anthropic"))
         region = gateway_region(pid)
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -895,9 +899,14 @@ class Handler(BaseHTTPRequestHandler):
                 if not line:
                     break
                 self.wfile.write(line)
-                self.wfile.flush()
                 if line.strip() == b"data: [DONE]":
+                    # SSE 事件以空行收尾：上游是 "data: [DONE]\n\n"，逐行读只拿到
+                    # 第一行；不补空行的话严格解析器（如 dsh 的 eventsource-parser）
+                    # 不会派发 [DONE]，报 "SSE stream ended without [DONE]"。
+                    self.wfile.write(b"\n")
+                    self.wfile.flush()
                     break
+                self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
             pass  # 客户端断开（用户点停止），正常收尾
         finally:

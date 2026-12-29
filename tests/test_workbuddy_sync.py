@@ -450,3 +450,27 @@ def test_live_check_probe_model_not_quota_shared(monkeypatch):
     assert ok is True and kind == ""
     assert captured["body"]["model"] == wbs._PROBE_MODEL
     assert "free" not in wbs._PROBE_MODEL
+
+
+# ---------- 启动自检 ensure_shim_on_boot ----------
+
+def test_ensure_shim_on_boot_skips_when_alive(monkeypatch):
+    """shim 活着时不再系统性拉起（避免每次重启后端都 restart 一遍 shim）。"""
+    called = []
+    monkeypatch.setattr(wbs, "_shim_alive", lambda: True)
+    monkeypatch.setattr(wbs, "_ensure_shim_running",
+                        lambda restart=False: called.append(restart) or (True, "x"))
+    import asyncio
+    asyncio.run(wbs.ensure_shim_on_boot())
+    assert called == []
+
+
+def test_ensure_shim_on_boot_starts_when_dead(monkeypatch):
+    """回归（2026-12-30）：后端重启按 cgroup 杀掉 nohup 的 shim，启动时须自己拉起。"""
+    calls = []
+    monkeypatch.setattr(wbs, "_shim_alive", lambda: False)
+    monkeypatch.setattr(wbs, "_ensure_shim_running",
+                        lambda restart=False: calls.append(restart) or (True, "started"))
+    import asyncio
+    asyncio.run(wbs.ensure_shim_on_boot())
+    assert calls == [False]

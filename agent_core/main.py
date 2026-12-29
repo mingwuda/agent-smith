@@ -153,6 +153,8 @@ async def lifespan(app):
     except Exception:
         logger.exception("启动时更新检查失败")
 
+    # 后台确保 shim 网关存活（后端重启按 cgroup 杀掉 nohup 的 shim，见 workbuddy_sync）
+    asyncio.create_task(ensure_shim_on_boot())
     # 后台加载 MCP 工具（不阻塞启动）
     try:
         config = app_state.get_agent_config()
@@ -562,7 +564,7 @@ from api.routes.skills import router as skills_router
 from api.routes.artifacts import router as artifacts_router
 from api.routes.db import router as db_router
 from api.routes.system import router as system_router
-from api.routes.workbuddy_sync import router as workbuddy_sync_router
+from api.routes.workbuddy_sync import ensure_shim_on_boot, router as workbuddy_sync_router
 from api.routes.wechat import router as wechat_router
 from api.routes.monitoring import router as monitoring_router
 from api.routes.update import router as update_router

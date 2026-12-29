@@ -105,12 +105,23 @@ def _norm_ver(v: str) -> str:
 
 
 def _ver_key(v: str) -> tuple:
-    """将版本号转为可比元组（'0.1.12' -> (0, 1, 12)），非数字段原样保留。"""
-    parts = _norm_ver(v).split(".")
-    out = []
-    for p in parts:
-        out.append(int(p) if p.isdigit() else p)
-    return tuple(out)
+    """将版本号转为可比元组（'0.1.12' -> (0, 1, 12)），非数字段原样保留。
+
+    预发布（0.4.0-rc.2 / 0.1.5-rc.1）按 semver 语义：数字段 + 稳定标记（正式版
+    (1,0) 高于预发布 (0, 段列表)）+ 预发布段列表，保证同长度比较时不出现
+    int 与 str 混比（旧实现 '0.4.0' > '0.4.0-rc.2' 会 TypeError）。
+    """
+    s = _norm_ver(v)
+    main, _, pre = s.partition("-")
+    main = main.split("+", 1)[0]
+
+    def _seg(p: str):
+        return (0, int(p)) if p.isdigit() else (1, p)
+
+    base_k = tuple(_seg(p) for p in main.split("."))
+    pre_k = tuple(_seg(p) for p in pre.split(".")) if pre else ()
+    tag = (1,) if not pre else (0, pre_k)
+    return (base_k, tag)
 
 
 # ---------- 网络请求 ----------

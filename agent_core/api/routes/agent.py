@@ -201,8 +201,8 @@ def _session_agent(uid: str, session_id: str, req_agent: str = "") -> str:
     return (req_agent or sess.get("agent") or "desktop-agent").strip()
 
 
-# 走 CLI 子进程的 agent 白名单（各自模块见 agent_core/claude_agent.py / codex_agent.py）
-CLI_AGENTS = {"claude", "codex"}
+# 走 CLI 子进程的 agent 白名单（各自模块见 agent_core/claude_agent.py / codex_agent.py / deepseek_agent.py）
+CLI_AGENTS = {"claude", "codex", "deepseek"}
 
 
 def _cli_prepare_message(uid: str, cli: str, req_message: str,
@@ -260,6 +260,8 @@ async def _cli_stream(uid: str, session_id: str, message: str, workdir: str,
     """
     if cli == "codex":
         import codex_agent as cli_mod
+    elif cli == "deepseek":
+        import deepseek_agent as cli_mod
     else:
         import claude_agent as cli_mod
 
@@ -309,7 +311,7 @@ async def _cli_stream(uid: str, session_id: str, message: str, workdir: str,
             direct = bool(base_url)
         else:
             run_kwargs.update({"provider": provider,
-                               # codex 审批受阻回执的归属键（同 claude 的 ask_key 语义）
+                               # codex/dsh 审批受阻回执的归属键（同 claude 的 ask_key 语义）
                                "ask_key": f"{uid}:{session_id}"})
         stream_log.mark_running(uid, session_id, message_id)
         logger.info(
@@ -404,7 +406,7 @@ async def _cli_stream(uid: str, session_id: str, message: str, workdir: str,
             if not final_text:
                 final_text = "\n\n".join(text_blocks).strip()
             if not final_text:
-                raise RuntimeError("claude 无返回内容")
+                raise RuntimeError(f"{cli} 无返回内容")
             _save_assistant_result(uid, session_id, display_text or message, final_text,
                                    steps=collected_steps or None, model=cli)
             saved = True
@@ -901,13 +903,18 @@ async def resolve_session_permission(session_id: str, ask_id: str,
         raise HTTPException(404, "会话不存在或无权访问")
     import claude_agent
     import codex_agent
+    import deepseek_agent
     # claude 通道：唤醒挂起的 can_use_tool 询问。
     # codex 通道：唤醒 app-server 的审批服务端请求（reviewer=user）；
-    # 两边都在同一轮内继续执行（或拒绝）。
+    # deepseek 通道：唤醒 ACP session/request_permission 服务端请求；
+    # 均在同一轮内继续执行（或拒绝）。
     resolved = claude_agent.resolve_permission(
         ask_id, f"{uid}:{session_id}", req.decision, req.message)
     if not resolved:
         resolved = codex_agent.resolve_approval(
+            ask_id, f"{uid}:{session_id}", req.decision, req.message)
+    if not resolved:
+        resolved = deepseek_agent.resolve_approval(
             ask_id, f"{uid}:{session_id}", req.decision, req.message)
     return {"ok": resolved, "resolved": resolved, "decision": req.decision}
 

@@ -1,7 +1,7 @@
 """Agent 状态查询接口。
 
 参考 ekko studio 的 coding-agents registry/definitions 模式：
-表驱动定义 + `command --version` 检测。claude/codex 为正式集成（聊天区可选 +
+表驱动定义 + `command --version` 检测。claude/codex/deepseek 为正式集成（聊天区可选 +
 一键安装），hermes 走同一套通用检测（命令在 PATH 上即可显示版本）。
 """
 import asyncio
@@ -29,6 +29,7 @@ AGENT_DEFINITIONS: list[dict[str, Any]] = [
     {"id": "desktop-agent", "name": "Desktop Agent", "provider": "Desktop Agent", "icon": "🤖", "command": "", "status": "builtin", "tags": ["builtin"]},
     {"id": "claude", "name": "Claude", "provider": "Anthropic", "icon": "🟠", "command": "claude", "status": "cli", "tags": ["Anthropic", "CLI"]},
     {"id": "codex", "name": "Codex", "provider": "OpenAI", "icon": "🔷", "command": "codex", "status": "cli", "tags": ["OpenAI", "CLI"]},
+    {"id": "deepseek", "name": "DeepSeek", "provider": "DeepSeek AI", "icon": "🐋", "command": "dsh", "status": "cli", "tags": ["DeepSeek", "CLI"]},
     {"id": "hermes", "name": "Hermes", "provider": "Nous Research", "icon": "👤", "command": "hermes", "status": "cli", "tags": ["CLI"]},
 ]
 
@@ -41,9 +42,18 @@ def _detect_cli(command: str) -> dict[str, Any]:
     path = shutil.which(command)
     if not path:
         return {"installed": False, "version": "", "path": "", "error": ""}
+    env = None
+    if command == "dsh":
+        # dsh 是 Node 应用，系统 node 可能还是 18（parseEnv 缺失 → 启动即 SyntaxError）。
+        # 用 deepseek_agent 的 node 探测把兼容 node 前置到 PATH，检测走同一环境。
+        try:
+            import deepseek_agent
+            env = deepseek_agent.runtime_env(os.environ)
+        except Exception:
+            env = None
     try:
         out = subprocess.run(
-            [path, "--version"], capture_output=True, text=True, timeout=8, check=False
+            [path, "--version"], capture_output=True, text=True, timeout=8, check=False, env=env
         )
         raw = ((out.stdout or "") + "\n" + (out.stderr or "")).strip()
         version = _VERSION_RE.search(raw)
@@ -104,7 +114,7 @@ def _attach_update(d: dict[str, Any], detected: dict[str, Any], force: bool = Fa
 
 @router.get("/agents/status")
 def agents_status():
-    """返回 Agent 卡片数据：内置 Desktop Agent + CLI 检测（claude/codex/hermes）。"""
+    """返回 Agent 卡片数据：内置 Desktop Agent + CLI 检测（claude/codex/deepseek/hermes）。"""
     agents: list[dict[str, Any]] = []
     for d in AGENT_DEFINITIONS:
         item = dict(d)
@@ -139,6 +149,7 @@ def agents_check_updates():
 _NPM_PACKAGES = {
     "claude": "@anthropic-ai/claude-code@latest",
     "codex": "@openai/codex@latest",
+    "deepseek": "@deepseek-ai/dsh@latest",
 }
 
 
@@ -300,7 +311,7 @@ async def agent_install_or_update(req: AgentActionRequest):
     安全：agent 白名单 + 固定命令数组，无 shell 注入面。
     """
     if req.agent not in _NPM_PACKAGES:
-        raise HTTPException(status_code=400, detail=f"当前仅支持安装/更新 {'、'.join(_NPM_PACKAGES)}，hermes 敬请期待")
+        raise HTTPException(status_code=400, detail=f"当前仅支持安装/更新 {'、'.join(_NPM_PACKAGES)}")
     _prune_jobs()
     cur = _npm_jobs.get(req.agent)
     if cur and cur["state"] == "running":

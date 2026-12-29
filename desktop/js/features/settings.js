@@ -28,6 +28,7 @@ const COMPOSER_AGENTS = [
   { id: 'desktop-agent', name: 'Desktop Agent', icon: '🤖' },
   { id: 'claude', name: 'Claude', icon: '🟠', svg: COMPOSER_AGENT_ICONS.claude },
   { id: 'codex', name: 'Codex', icon: '🔷', svg: COMPOSER_AGENT_ICONS.codex },
+  { id: 'deepseek', name: 'DeepSeek', icon: '🐋' },
 ];
 var composerAgent = 'desktop-agent';
 try {
@@ -1364,7 +1365,7 @@ function setComposerAgent(agentId, notify) {
   if (typeof currentSessionAgent !== 'undefined') currentSessionAgent = composerAgent;
   if (notify && typeof showToast === 'function') {
     const info = composerAgentInfo(composerAgent);
-    const names = { 'claude': '本会话后续消息将由 Claude 响应', 'codex': '本会话后续消息将由 Codex 响应' };
+    const names = { 'claude': '本会话后续消息将由 Claude 响应', 'codex': '本会话后续消息将由 Codex 响应', 'deepseek': '本会话后续消息将由 DeepSeek 响应' };
     showToast(info.icon + ' ' + (names[composerAgent] || '已切回 Desktop Agent'), 'info', 2500);
   }
 }

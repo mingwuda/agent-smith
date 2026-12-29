@@ -206,6 +206,25 @@ def _ensure_shim_running(restart: bool = False) -> tuple[bool, str]:
         return False, "shim 启动超时（>30s）"
 
 
+async def ensure_shim_on_boot() -> None:
+    """后端启动自检：shim 没活就拉起（不阻塞启动）。
+
+    历史故障（2026-12-30）：shim 可能是经 run_shell nohup 起的（非 systemd 托管），
+    落在 desktop-agent.service 的 cgroup 里；后端重启时 systemd KillMode=control-group
+    会把它一起杀掉，之后没人再拉起 → 所有走 shim 的 provider（lightvela/ark/dsh）
+    报 upstream error。这里保证重启后 shim 自己回来。
+    复用 _ensure_shim_running：有 systemd 单元走 systemctl start，否则回退 start-shim.sh。
+    """
+    import asyncio
+    try:
+        if _shim_alive():
+            return
+        ok, msg = await asyncio.to_thread(_ensure_shim_running, False)
+        print(f"[shim] 启动自检: {'已拉起' if ok else '未就绪'} {msg}", flush=True)
+    except Exception as e:  # 自检失败不能拖垮后端启动
+        print(f"[shim] 启动自检异常: {e!r}", flush=True)
+
+
 def _live_check() -> tuple[bool, str, str]:
     """打一次真实 chat 请求验证端到端链路。返回 (ok, 消息, 失败类别)。
 

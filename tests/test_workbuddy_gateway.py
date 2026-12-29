@@ -510,6 +510,33 @@ def test_anthropic_native_provider_passthrough(shim, monkeypatch, tmp_path):
     assert _hdr(cap["requests"][0], "Authorization") == "Bearer k"
 
 
+def test_anthropic_native_provider_openai_route_uses_chat_completions(shim, monkeypatch, tmp_path):
+    """anthropic_native provider 的 /v1/chat/completions 不得走 /messages。
+
+    回归（2026-12-30）：dsh（DeepSeek harness）用 chat.completions 协议请求
+    lightvela（anthropic_native），shim 把请求发到了上游 /messages 端点 →
+    上游 400 400002 tools[0].name invalid → dsh 报
+    「DeepSeek API request to .../p/<pid>/v1 failed」。
+    """
+    port, cap = shim
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text(json.dumps({"providers": {"lv": {
+        "base_url": "https://lv.example/v1", "api_key": "k", "model": "auto",
+        "anthropic_native": True}}}), encoding="utf-8")
+    monkeypatch.setattr(gw, "CFG_FILE", str(cfg))
+
+    chat_sse = [b'data: {"choices":[{"delta":{"content":"hi"}}]}\n',
+                b'data: [DONE]\n']
+    cap["upstream"] = FakeUpstream(chat_sse, content_type="text/event-stream")
+    status, _h, body = _post(port, {
+        "model": "auto", "stream": True,
+        "messages": [{"role": "user", "content": "hi"}],
+    }, path="/p/lv/v1/chat/completions")
+    assert status == 200
+    assert cap["requests"][0].full_url == "https://lv.example/v1/chat/completions"
+    assert b"hi" in body
+
+
 # ---------- Codex Responses 服务端 web_search（与 Claude 共用本地检索） ----------
 
 def test_responses_web_search_injected(shim, monkeypatch):

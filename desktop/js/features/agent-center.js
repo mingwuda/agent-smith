@@ -10,6 +10,7 @@ const AgentCenter = (function () {
     { id: 'desktop-agent', name: 'Desktop Agent', icon: '🤖', tags: [{ text: 'builtin', kind: 'builtin' }], version: '', status: 'builtin', actions: ['settings'] },
     { id: 'claude', name: 'Claude', icon: '🟠', tags: [{ text: 'Anthropic', kind: 'vendor' }, { text: 'missing', kind: 'missing' }], status: 'missing', actions: ['settings', 'install'] },
     { id: 'codex', name: 'Codex', icon: '🔷', tags: [{ text: 'OpenAI', kind: 'vendor' }, { text: 'missing', kind: 'missing' }], status: 'missing', actions: ['settings', 'install'] },
+    { id: 'deepseek', name: 'DeepSeek', icon: '🐋', tags: [{ text: 'DeepSeek', kind: 'vendor' }, { text: 'missing', kind: 'missing' }], status: 'missing', actions: ['settings', 'install'] },
     { id: 'hermes', name: 'Hermes', icon: '👤', tags: [{ text: 'CLI', kind: 'cli' }, { text: 'missing', kind: 'missing' }], status: 'missing', actions: ['settings', 'install'] }
   ];
   let loaded = false;
@@ -203,7 +204,7 @@ const AgentCenter = (function () {
 
   function action(id, act) {
     if (act === 'install' || act === 'update') {
-      if (id !== 'claude' && id !== 'codex') {
+      if (id !== 'claude' && id !== 'codex' && id !== 'deepseek') {
         if (typeof showToast === 'function') showToast(t('acPending', { name: id, act: act }) || (id + ' · ' + act));
         return;
       }

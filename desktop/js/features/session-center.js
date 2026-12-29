@@ -102,6 +102,7 @@ const SessionCenter = (function () {
     { id: 'desktop-agent', name: 'Desktop Agent', icon: '🤖', vendor: 'builtin' },
     { id: 'claude', name: 'Claude', icon: '🟠', vendor: 'Anthropic' },
     { id: 'codex', name: 'Codex', icon: '🔷', vendor: 'OpenAI' },
+    { id: 'deepseek', name: 'DeepSeek', icon: '🐋', vendor: 'DeepSeek AI' },
   ];
   function _agentMeta(id) {
     return AGENTS.find(function (a) { return a.id === (id || 'desktop-agent'); }) || AGENTS[0];

@@ -211,7 +211,7 @@ async function loadSessionMessages(sessionId, source, options = {}) {
 
 function _messageAgent(msg) {
   const model = String((msg && msg.model) || '').trim().toLowerCase();
-  return (model === 'claude' || model === 'codex') ? model : 'desktop-agent';
+  return (model === 'claude' || model === 'codex' || model === 'deepseek') ? model : 'desktop-agent';
 }
 
 // 历史消息占位卡片（带步骤但尚未展开详情）
