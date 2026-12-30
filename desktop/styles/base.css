@@ -530,6 +530,7 @@ body[data-theme="dark"] .chat-tab:hover { background:rgba(255,255,255,.05); }
   .agent-avatar.has-svg {
     background: #fff; border: 1px solid #e5e5ea; color: #1f2937;
   }
+  .agent-avatar.is-deepseek { background: transparent; }
   .agent-avatar.has-svg svg { width: 18px; height: 18px; display: block; }
   .agent-toggle-arrow {
     font-size: 9px; color: #999; transition: transform .2s;

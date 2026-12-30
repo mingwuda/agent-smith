@@ -61,6 +61,9 @@ ok(settings.includes('function agentAvatarHtml(agentId)') &&
   sessions.includes('_messageAgent(msg)') && sessions.includes("agentAvatarHtml(agent || 'desktop-agent')") &&
   css.includes('.agent-avatar.has-svg svg'),
   'A8 聊天区对话卡片图标按所选 Agent 模式渲染');
+ok(settings.includes("agent.id === 'deepseek' ? ' is-deepseek'") &&
+  css.includes('.agent-avatar.is-deepseek { background: transparent; }'),
+  'A8b DeepSeek 模式对话头像背景透明');
 ok(agentCenter.includes('COMPOSER_AGENT_ICONS') && agentCenter.includes('_brandSvg(a.id)') &&
   agentCenter.includes('has-svg') && css.includes('.ac-avatar.has-svg svg'),
   'A9 Agent 管理页 Claude / Codex 使用真实品牌 SVG 图标');

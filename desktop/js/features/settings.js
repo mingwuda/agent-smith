@@ -157,7 +157,9 @@ function composerAgentIconHtml(agent) {
 
 function agentAvatarHtml(agentId) {
   const agent = composerAgentInfo(agentId);
+  // DeepSeek 是蓝色鲸鱼 emoji，默认紫色渐变底会与图标本身颜色接近，故去掉背景。
   return '<div class="agent-avatar' + (agent.svg ? ' has-svg' : '') +
+    (agent.id === 'deepseek' ? ' is-deepseek' : '') +
     '" title="' + escapeHtml(agent.name) + '">' + composerAgentIconHtml(agent) + '</div>';
 }
 
