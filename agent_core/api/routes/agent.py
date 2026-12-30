@@ -205,13 +205,31 @@ def _session_agent(uid: str, session_id: str, req_agent: str = "") -> str:
 CLI_AGENTS = {"claude", "codex", "deepseek"}
 
 
-def _cli_prepare_message(uid: str, cli: str, req_message: str,
-                         attachments: list[Any]) -> tuple[str, str]:
+def _deepseek_image_notes(img_paths: list[str]) -> str:
+    """DeepSeek(dsh) 通道当前模型不支持图片输入：用视觉模型把图片转成文字描述。
+
+    dsh 的 read 工具只接受 UTF-8 文本（图片直接报 binary file），read_image 又要求
+    模型声明 image 输入；而 DeepSeek 文本模型（deepseek-v4-flash / v4.1-flash 等）
+    在 dsh 目录里默认只有 text 模态，因此 CLI 通道无法直接看图。这里复用 desktop-agent
+    已有的 vision_router，把图片交给用户标记的视觉模型生成中文描述，再把文本喂给 dsh。
+    """
+    from tools.vision_router import describe_image_file, _NO_VISION_TEXT
+    parts = []
+    for idx, p in enumerate(img_paths, 1):
+        desc = describe_image_file(p) or _NO_VISION_TEXT
+        parts.append(f"[图片 {idx} 描述]\n{desc}")
+    return "\n\n".join(parts)
+
+
+async def _cli_prepare_message(uid: str, cli: str, req_message: str,
+                               attachments: list[Any]) -> tuple[str, str]:
     """CLI 分支的附件预处理：保存图片/文档，返回 (发给 CLI 的消息, 落库展示文本)。
 
     图片以本地绝对路径注入消息，claude 用 Read 工具读图（原生视觉能力，实测 2.1.337
-    可解析 png 截图），codex 用其文件读取能力读同一路径；display_text 与 desktop-agent
-    分支同构（JSON 含 images 路径），session_store 回放时转 data_url，历史里缩略图可见。
+    可解析 png 截图），codex 用其文件读取能力读同一路径；deepseek(dsh) 模型不支持
+    直接读图，改用视觉模型生成文字描述（见 _deepseek_image_notes）。display_text 与
+    desktop-agent 分支同构（JSON 含 images 路径），session_store 回放时转 data_url，
+    历史里缩略图可见。
     """
     atts = _safe_attachments(attachments)
     display_text = _display_user_message(uid, req_message, atts)
@@ -221,7 +239,12 @@ def _cli_prepare_message(uid: str, cli: str, req_message: str,
         if isinstance(parsed, dict):
             cli_msg = parsed.get("text") or req_message
             img_paths = parsed.get("images") or []
-            if img_paths:
+            if img_paths and cli == "deepseek":
+                notes = await asyncio.to_thread(_deepseek_image_notes, img_paths)
+                cli_msg += (
+                    f"\n\n[用户上传了图片，当前模型不支持直接读图，已由视觉模型转为文字描述：]\n{notes}"
+                )
+            elif img_paths:
                 path_lines = "\n".join(f"- {p}" for p in img_paths)
                 cli_msg += (
                     f"\n\n[用户上传了图片，已保存在服务器本地，请用 Read 工具读取并解析：]\n{path_lines}"
@@ -611,7 +634,7 @@ async def run_agent_stream(req: RunRequest, request: Request):
         if req.agent in CLI_AGENTS:
             await _ensure_session(uid, session_id)
             session_store.set_agent(uid, session_id, req.agent)
-        cli_msg, _display = _cli_prepare_message(uid, cli, req.message, req.attachments)
+        cli_msg, _display = await _cli_prepare_message(uid, cli, req.message, req.attachments)
         return await _cli_stream(uid, session_id, cli_msg, _resolve_workdir(uid, session_id, req.project_id),
                                  cli=cli, display_text=_display, model=req.model, provider=req.provider,
                                  reasoning_effort=reasoning_effort)
